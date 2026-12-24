@@ -36,6 +36,7 @@ async-trait = "0.1"
 
 # Serialization
 serde = { version = "1", features = ["derive", "rc"] }
+indexmap = { version = "2", features = ["serde"] }
 # IMPORTANT: preserve_order feature is required for ABI compatibility between
 # extension-runner and extension binaries. This ensures serde_json::Value uses
 # IndexMap instead of HashMap, which has a stable memory layout across versions.

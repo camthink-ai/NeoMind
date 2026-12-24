@@ -34,6 +34,9 @@ pub struct ListBackendsQuery {
     /// non-chat backend they would try to activate. Settings surfaces that
     /// manage the companion pass ?include_vlm=true.
     pub include_vlm: Option<bool>,
+    /// Include decision-companion instances (builtin-decision-*) — hidden by
+    /// DEFAULT so chat pickers never try to activate a `/v1/systemone` engine.
+    pub include_decision: Option<bool>,
 }
 
 /// Request to create/update an LLM backend instance
@@ -158,8 +161,8 @@ pub struct BackendInstanceDto {
     pub api_key_configured: bool,
     pub is_active: bool,
     pub is_builtin: bool,
-    /// `"vlm"` = vision companion (describe-only, never a chat backend);
-    /// null = regular backend. Derived from the id prefix.
+    /// `"vlm"` = vision companion (describe-only), `"decision"` = `/v1/systemone`
+    /// decision engine (decision-only); null = regular chat backend.
     pub role: Option<String>,
     pub thinking_is_integral: bool,
     pub temperature: f32,
@@ -177,10 +180,17 @@ pub struct BackendInstanceDto {
 impl From<LlmBackendInstance> for BackendInstanceDto {
     fn from(instance: LlmBackendInstance) -> Self {
         let backend_type = instance.backend_name().to_string();
-        // Role is derived, never stored — the builtin-vlm- id prefix IS the
-        // marker, so no schema can drift it.
-        let role = crate::builtin_llm::handlers::is_companion_instance_id(&instance.id)
-            .then(|| "vlm".to_string());
+        // Role is derived, never stored — id prefix or `decision_only` capability
+        // marks non-chat engines so no schema migration can drift it.
+        let role = if crate::builtin_llm::handlers::is_companion_instance_id(&instance.id) {
+            Some("vlm".to_string())
+        } else if crate::builtin_llm::handlers::is_decision_instance_id(&instance.id)
+            || instance.capabilities.is_decision_only()
+        {
+            Some("decision".to_string())
+        } else {
+            None
+        };
         Self {
             id: instance.id,
             name: instance.name,
@@ -304,9 +314,19 @@ pub async fn list_backends_handler(
 
     // Companions are hidden unless explicitly requested — the default list
     // feeds chat pickers and activation flows that must never see them.
-    if !query.include_vlm.unwrap_or(false) {
-        instances.retain(|inst| !crate::builtin_llm::handlers::is_companion_instance_id(&inst.id));
-    }
+    let include_vlm = query.include_vlm.unwrap_or(false);
+    let include_decision = query.include_decision.unwrap_or(false);
+    instances.retain(|inst| {
+        if crate::builtin_llm::handlers::is_companion_instance_id(&inst.id) {
+            return include_vlm;
+        }
+        if crate::builtin_llm::handlers::is_decision_instance_id(&inst.id)
+            || inst.capabilities.is_decision_only()
+        {
+            return include_decision;
+        }
+        true
+    });
 
     // Apply filters
     if let Some(type_filter) = query.r#type {
@@ -450,11 +470,39 @@ pub async fn create_backend_handler(
         let mut caps = req
             .capabilities
             .unwrap_or_else(|| LlmBackendInstance::default_capabilities(&backend_type));
+        let pre_decision = caps.decision.clone();
         adjust_capabilities_for_model(&req.model, &mut caps);
+        if pre_decision.is_some() {
+            caps.decision = pre_decision;
+            normalize_decision_only_capabilities(&mut caps);
+        }
         caps
     };
-    // Explicit context override wins in both branches — the review caught that
-    // create dropped it (only the update handler merged it).
+    // Best-effort `/v1/models` probe for external `/v1/systemone` decision backends
+    // (llama-server / neomind-rkllm-server --mode decision). Fail-open for normal
+    // chat backends or offline endpoints.
+    let mut is_rknn3 = false;
+    let probe_outcome = maybe_probe_external_decision_caps(
+        &backend_type,
+        req.endpoint.as_deref(),
+        req.api_key.as_deref(),
+        &mut capabilities,
+        &mut is_rknn3,
+    )
+    .await;
+    if matches!(
+        probe_outcome,
+        neomind_agent::llm_backends::DecisionProbeOutcome::Unsupported
+    ) && capabilities.decision.is_some()
+    {
+        capabilities = LlmBackendInstance::default_capabilities(&backend_type);
+        adjust_capabilities_for_model(&req.model, &mut capabilities);
+        capabilities.decision = None;
+        is_rknn3 = false;
+    }
+    // Explicit context override wins in both branches — applied after probing so
+    // an explicit user `max_context` overrides the server's reported window while
+    // omitted `max_context` inherits the probed `max_ctx`.
     if let Some(ctx) = req.max_context.filter(|&v| v > 0) {
         capabilities.max_context = ctx;
     }
@@ -468,7 +516,7 @@ pub async fn create_backend_handler(
         api_key: req.api_key,
         is_active: false,
         is_builtin: false,
-        is_rknn3: false,
+        is_rknn3,
         thinking_is_integral: false,
         temperature: req.temperature,
         top_p: req.top_p,
@@ -530,11 +578,13 @@ pub async fn update_backend_handler(
     // Note: the instance ID keeps its historical type prefix (e.g.
     // `anthropic_…` after switching to openai) — IDs are opaque and
     // referenced by active_id / sessions, so they never change.
+    let mut type_changed = false;
     if let Some(new_type_str) = req.backend_type.as_deref() {
         let new_type = LlmBackendType::from_name(new_type_str).ok_or_else(|| {
             ErrorResponse::bad_request(format!("Unknown backend type: {new_type_str}"))
         })?;
         if new_type != instance.backend_type {
+            type_changed = true;
             tracing::info!(
                 backend_id = %id,
                 from = ?instance.backend_type,
@@ -551,6 +601,19 @@ pub async fn update_backend_handler(
         }
     }
 
+    let endpoint_changed = req
+        .endpoint
+        .as_deref()
+        .is_some_and(|e| instance.endpoint.as_deref() != Some(e));
+    let model_changed = req
+        .model
+        .as_deref()
+        .is_some_and(|m| instance.model != m);
+    let endpoint_or_model_changed = type_changed || endpoint_changed || model_changed;
+    let was_decision_only = instance.capabilities.is_decision_only();
+    let saved_decision_before = instance.capabilities.decision.clone();
+    let req_had_capabilities = req.capabilities.is_some();
+
     // Update fields
     if let Some(name) = req.name {
         instance.name = name;
@@ -560,45 +623,50 @@ pub async fn update_backend_handler(
     }
     if let Some(model) = req.model {
         instance.model = model.clone();
-        // Re-detect capabilities when model changes
-        // For Ollama, try API detection first
-        if matches!(instance.backend_type, LlmBackendType::Ollama) {
-            let endpoint = instance
-                .endpoint
-                .as_deref()
-                .unwrap_or("http://localhost:11434");
-            let show_url = format!("{}/api/show", endpoint.trim_end_matches('/'));
-            let probe_result =
-                match build_safe_llm_probe_client(endpoint, std::time::Duration::from_secs(10))
-                    .await
-                {
-                    Ok(client) => {
-                        get_model_capabilities_from_show(&client, &show_url, &model).await
+        // Only re-detect capabilities when the model actually changed; a
+        // partial PUT repeating the same model without `capabilities` must
+        // not clobber runtime-probed decision or multimodal flags.
+        if model_changed {
+            // Re-detect capabilities when model changes
+            // For Ollama, try API detection first
+            if matches!(instance.backend_type, LlmBackendType::Ollama) {
+                let endpoint = instance
+                    .endpoint
+                    .as_deref()
+                    .unwrap_or("http://localhost:11434");
+                let show_url = format!("{}/api/show", endpoint.trim_end_matches('/'));
+                let probe_result =
+                    match build_safe_llm_probe_client(endpoint, std::time::Duration::from_secs(10))
+                        .await
+                    {
+                        Ok(client) => {
+                            get_model_capabilities_from_show(&client, &show_url, &model).await
+                        }
+                        Err(e) => Err(e.to_string()),
+                    };
+                match probe_result {
+                    Ok(caps) => {
+                        tracing::info!(
+                            model = %model,
+                            multimodal = caps.supports_multimodal,
+                            thinking = caps.supports_thinking,
+                            tools = caps.supports_tools,
+                            "Updated Ollama model capabilities via API"
+                        );
+                        instance.capabilities = caps;
                     }
-                    Err(e) => Err(e.to_string()),
-                };
-            match probe_result {
-                Ok(caps) => {
-                    tracing::info!(
-                        model = %model,
-                        multimodal = caps.supports_multimodal,
-                        thinking = caps.supports_thinking,
-                        tools = caps.supports_tools,
-                        "Updated Ollama model capabilities via API"
-                    );
-                    instance.capabilities = caps;
+                    Err(e) => {
+                        tracing::warn!(
+                            model = %model,
+                            error = %e,
+                            "Failed to get Ollama capabilities, using name-based detection"
+                        );
+                        adjust_capabilities_for_model(&model, &mut instance.capabilities);
+                    }
                 }
-                Err(e) => {
-                    tracing::warn!(
-                        model = %model,
-                        error = %e,
-                        "Failed to get Ollama capabilities, using name-based detection"
-                    );
-                    adjust_capabilities_for_model(&model, &mut instance.capabilities);
-                }
+            } else {
+                adjust_capabilities_for_model(&model, &mut instance.capabilities);
             }
-        } else {
-            adjust_capabilities_for_model(&model, &mut instance.capabilities);
         }
     }
     if let Some(api_key) = req.api_key {
@@ -651,6 +719,8 @@ pub async fn update_backend_handler(
         let saved_user_override = instance.capabilities.multimodal_user_override;
         let saved_source = instance.capabilities.multimodal_source.clone();
         let saved_multimodal = instance.capabilities.supports_multimodal;
+        let saved_decision = instance.capabilities.decision.clone();
+        let saved_max_context = instance.capabilities.max_context;
 
         // Adjust capabilities based on model name
         adjust_capabilities_for_model(&instance.model, &mut capabilities);
@@ -687,10 +757,76 @@ pub async fn update_backend_handler(
             // else: leave source alone — adjust_capabilities_for_model set it.
         }
 
+        if !endpoint_or_model_changed {
+            let effective_dec = capabilities.decision.clone().or(saved_decision);
+            if let Some(dec) = effective_dec {
+                let dec_has_ctx = dec.max_ctx.filter(|&v| v > 0).is_some();
+                capabilities.decision = Some(dec);
+                normalize_decision_only_capabilities(&mut capabilities);
+                if !dec_has_ctx {
+                    capabilities.max_context = saved_max_context;
+                }
+            }
+        } else if capabilities.decision.is_some() {
+            normalize_decision_only_capabilities(&mut capabilities);
+        }
+
         instance.capabilities = capabilities;
     }
+    if endpoint_or_model_changed {
+        let outcome = maybe_probe_external_decision_caps(
+            &instance.backend_type,
+            instance.endpoint.as_deref(),
+            instance.api_key.as_deref(),
+            &mut instance.capabilities,
+            &mut instance.is_rknn3,
+        )
+        .await;
+        match outcome {
+            neomind_agent::llm_backends::DecisionProbeOutcome::Supported(_) => {}
+            neomind_agent::llm_backends::DecisionProbeOutcome::Unsupported => {
+                let had_decision = instance.capabilities.decision.is_some() || was_decision_only;
+                instance.capabilities.decision = None;
+                instance.is_rknn3 = false;
+                if had_decision {
+                    let saved_override = instance.capabilities.multimodal_user_override;
+                    let mut restored = LlmBackendInstance::default_capabilities(&instance.backend_type);
+                    restored.multimodal_user_override = saved_override;
+                    adjust_capabilities_for_model(&instance.model, &mut restored);
+                    if let Some(override_val) = saved_override {
+                        restored.supports_multimodal = override_val;
+                        restored.multimodal_source = Some("user_override".to_string());
+                    }
+                    instance.capabilities = restored;
+                }
+            }
+            neomind_agent::llm_backends::DecisionProbeOutcome::Unreachable => {
+                let stale_carried_over = !req_had_capabilities
+                    || (saved_decision_before.is_some()
+                        && instance.capabilities.decision == saved_decision_before);
+                if stale_carried_over && (instance.capabilities.decision.is_some() || was_decision_only)
+                {
+                    instance.capabilities.decision = None;
+                    instance.is_rknn3 = false;
+                    if was_decision_only {
+                        let saved_override = instance.capabilities.multimodal_user_override;
+                        let mut restored =
+                            LlmBackendInstance::default_capabilities(&instance.backend_type);
+                        restored.multimodal_user_override = saved_override;
+                        adjust_capabilities_for_model(&instance.model, &mut restored);
+                        if let Some(override_val) = saved_override {
+                            restored.supports_multimodal = override_val;
+                            restored.multimodal_source = Some("user_override".to_string());
+                        }
+                        instance.capabilities = restored;
+                    }
+                }
+            }
+        }
+    }
     // Explicit context override (custom backends): the user knows their real
-    // ctx (e.g. RKLLM3 -c 16384); a user-set value wins over name-detection.
+    // ctx (e.g. RKLLM3 -c 16384); a user-set value wins over name-detection
+    // and decision `/v1/models` probing.
     if let Some(ctx) = req.max_context.filter(|&v| v > 0) {
         instance.capabilities.max_context = ctx;
     }
@@ -905,12 +1041,11 @@ pub async fn activate_backend_handler(
 ) -> HandlerResult<serde_json::Value> {
     let manager = get_manager()?;
 
-    // Vision companions are describe-only engines (vision tool / image
-    // delegation), not chat backends — activating one would strand every
-    // session on a model that can't hold a conversation.
-    if crate::builtin_llm::handlers::is_companion_instance_id(&id) {
+    // Companions (vision describe-only, decision `/v1/systemone`) are never
+    // conversational chat backends — activating one would strand every session.
+    if crate::builtin_llm::handlers::is_any_companion_instance_id(&id) {
         return Err(ErrorResponse::bad_request(format!(
-            "{id} is a vision companion (describe-only) — activate a main chat backend instead"
+            "{id} is a companion backend — activate a main chat backend instead"
         )));
     }
 
@@ -918,6 +1053,12 @@ pub async fn activate_backend_handler(
     let instance = manager
         .get_instance(&id)
         .ok_or_else(|| ErrorResponse::not_found(format!("Backend instance {}", id)))?;
+
+    if instance.capabilities.is_decision_only() {
+        return Err(ErrorResponse::bad_request(format!(
+            "{id} is a decision-only backend (/v1/systemone) — activate a main chat backend instead"
+        )));
+    }
 
     // Set active in the instance manager
     manager
@@ -1036,6 +1177,55 @@ pub async fn test_backend_handler(
     Path(id): Path<String>,
 ) -> HandlerResult<serde_json::Value> {
     let manager = get_manager()?;
+
+    // Probe external `/v1/models` decision capabilities BEFORE calling
+    // `test_connection` so a previously unprobed decision-only server is
+    // routed to `/v1/systemone` instead of failing `/v1/chat/completions`.
+    if let Some(mut instance) = manager.get_instance(&id)
+        && !instance.is_builtin
+    {
+        let prev_decision = instance.capabilities.decision.clone();
+        let prev_mm = instance.capabilities.supports_multimodal;
+        let prev_tools = instance.capabilities.supports_tools;
+        let prev_streaming = instance.capabilities.supports_streaming;
+        let prev_thinking = instance.capabilities.supports_thinking;
+        let prev_max_ctx = instance.capabilities.max_context;
+        let prev_is_rknn3 = instance.is_rknn3;
+        let outcome = maybe_probe_external_decision_caps(
+            &instance.backend_type,
+            instance.endpoint.as_deref(),
+            instance.api_key.as_deref(),
+            &mut instance.capabilities,
+            &mut instance.is_rknn3,
+        )
+        .await;
+        if matches!(
+            outcome,
+            neomind_agent::llm_backends::DecisionProbeOutcome::Unsupported
+        ) && prev_decision.is_some()
+        {
+            let saved_override = instance.capabilities.multimodal_user_override;
+            let mut restored = LlmBackendInstance::default_capabilities(&instance.backend_type);
+            restored.multimodal_user_override = saved_override;
+            adjust_capabilities_for_model(&instance.model, &mut restored);
+            if let Some(override_val) = saved_override {
+                restored.supports_multimodal = override_val;
+                restored.multimodal_source = Some("user_override".to_string());
+            }
+            instance.capabilities = restored;
+            instance.is_rknn3 = false;
+        }
+        let changed = instance.capabilities.decision != prev_decision
+            || instance.capabilities.supports_multimodal != prev_mm
+            || instance.capabilities.supports_tools != prev_tools
+            || instance.capabilities.supports_streaming != prev_streaming
+            || instance.capabilities.supports_thinking != prev_thinking
+            || instance.capabilities.max_context != prev_max_ctx
+            || instance.is_rknn3 != prev_is_rknn3;
+        if changed {
+            let _ = manager.upsert_instance(instance).await;
+        }
+    }
 
     let result = manager.test_connection(&id).await.map_err(|e| match &e {
         // A missing instance surfaces as BackendUnavailable("Backend
@@ -1220,6 +1410,9 @@ async fn build_safe_llm_probe_client(
     let mut builder = reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
+    if resolved_addrs.iter().all(|a| a.ip().is_loopback()) {
+        builder = builder.no_proxy();
+    }
     if host_unbracketed.parse::<std::net::IpAddr>().is_err() {
         builder = builder.resolve_to_addrs(host_unbracketed, &resolved_addrs);
     }
@@ -1904,6 +2097,8 @@ pub async fn list_llamacpp_server_info_handler(
     };
 
     if is_healthy {
+        let mut probed_decision: Option<neomind_core::decision::DecisionCapabilities> = None;
+
         // 1. Fetch /v1/models FIRST — small, clean response for model name and n_ctx_train
         let models_url = format!("{}/v1/models", base_url);
         let mut req = client.get(&models_url);
@@ -1916,6 +2111,9 @@ pub async fn list_llamacpp_server_info_handler(
             && let Ok(body) = resp.text().await
             && let Ok(models_resp) = serde_json::from_str::<serde_json::Value>(&body)
         {
+            probed_decision =
+                neomind_agent::llm_backends::parse_models_decision_capabilities(&models_resp);
+
             // Model name from data[0].id
             if let Some(model_id) = models_resp
                 .get("data")
@@ -1996,6 +2194,25 @@ pub async fn list_llamacpp_server_info_handler(
                 // Version from build_info
                 server_details.version = props.build_info.clone();
             }
+        }
+
+        // Apply decision capabilities AFTER /props so `/props` cannot re-enable
+        // chat/tool flags on a decision-only server.
+        if let Some(probed) = probed_decision {
+            if probed.supports_vision {
+                capabilities.supports_multimodal = true;
+            }
+            if probed.decision_only {
+                capabilities.supports_tools = false;
+                capabilities.supports_streaming = false;
+                capabilities.supports_thinking = false;
+            }
+            capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+                decision_only: probed.decision_only,
+                supports_vision: probed.supports_vision,
+                max_ctx: probed.max_ctx,
+                primitives: probed.primitives,
+            });
         }
     }
 
@@ -2129,5 +2346,923 @@ mod cloud_context_tests {
         assert_eq!(detect_model_context("phi2"), 2_048);
         assert_eq!(detect_model_context("codellama"), 16_384);
         assert_eq!(detect_model_context("mistral-large"), 128_000);
+    }
+
+    #[test]
+    fn decision_only_backend_reports_role_and_blocks_activation() {
+        use super::{BackendInstanceDto, LlmBackendInstance, LlmBackendType};
+        let mut inst = LlmBackendInstance::new(
+            "ext-decision".to_string(),
+            "External Decision".to_string(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into(), "choice".into(), "score".into()],
+        });
+        assert!(inst.capabilities.supports_decision());
+        assert!(inst.capabilities.is_decision_only());
+        let dto = BackendInstanceDto::from(inst);
+        assert_eq!(dto.role.as_deref(), Some("decision"));
+
+        let builtin = LlmBackendInstance::new(
+            "builtin-decision-intern-decision-0.8b".to_string(),
+            "Intern-Decision-0.8B".to_string(),
+            LlmBackendType::LlamaCpp,
+        );
+        assert!(crate::builtin_llm::handlers::is_any_companion_instance_id(
+            &builtin.id
+        ));
+        let bdto = BackendInstanceDto::from(builtin);
+        assert_eq!(bdto.role.as_deref(), Some("decision"));
+    }
+}
+
+/// Enforce consistent capability flags for `/v1/systemone` decision backends.
+fn normalize_decision_only_capabilities(caps: &mut neomind_storage::llm_backends::BackendCapabilities) {
+    let Some(dec) = caps.decision.as_ref() else {
+        return;
+    };
+    if dec.decision_only {
+        caps.supports_tools = false;
+        caps.supports_streaming = false;
+        caps.supports_thinking = false;
+        if caps.multimodal_user_override.is_none() {
+            caps.supports_multimodal = dec.supports_vision;
+            caps.multimodal_source = Some("runtime_api".to_string());
+        }
+    } else if dec.supports_vision && caps.multimodal_user_override.is_none() {
+        caps.supports_multimodal = true;
+        caps.multimodal_source = Some("runtime_api".to_string());
+    }
+    if let Some(ctx) = dec.max_ctx.filter(|&v| v > 0) {
+        caps.max_context = ctx;
+    }
+}
+
+fn is_commercial_cloud_openai_host(endpoint: &str) -> bool {
+    const COMMERCIAL_HOSTS: &[&str] = &[
+        "api.openai.com",
+        "openrouter.ai",
+        "api.anthropic.com",
+        "generativelanguage.googleapis.com",
+        "api.x.ai",
+        "dashscope.aliyuncs.com",
+        "api.deepseek.com",
+        "open.bigmodel.cn",
+        "api.minimax.chat",
+        "api.minimax.io",
+        "api.groq.com",
+        "api.together.xyz",
+        "api.mistral.ai",
+        "api.siliconflow.cn",
+    ];
+    let Ok(url) = reqwest::Url::parse(endpoint) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    COMMERCIAL_HOSTS
+        .iter()
+        .any(|c| h == *c || h.ends_with(&format!(".{c}")))
+}
+
+/// Best-effort SSRF-hardened `/v1/models` probe for external `/v1/systemone`
+/// decision backends. Fail-open: returns `Unreachable` for blocked/offline
+/// endpoints or well-known commercial cloud hosts.
+async fn maybe_probe_external_decision_caps(
+    backend_type: &LlmBackendType,
+    endpoint: Option<&str>,
+    api_key: Option<&str>,
+    caps: &mut neomind_storage::llm_backends::BackendCapabilities,
+    is_rknn3: &mut bool,
+) -> neomind_agent::llm_backends::DecisionProbeOutcome {
+    use neomind_agent::llm_backends::DecisionProbeOutcome;
+    if !matches!(backend_type, LlmBackendType::LlamaCpp | LlmBackendType::OpenAi) {
+        return DecisionProbeOutcome::Unreachable;
+    }
+    let Some(ep) = endpoint.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DecisionProbeOutcome::Unreachable;
+    };
+    if matches!(backend_type, LlmBackendType::OpenAi) && is_commercial_cloud_openai_host(ep) {
+        return DecisionProbeOutcome::Unreachable;
+    }
+    let Ok(client) = build_safe_llm_probe_client(ep, std::time::Duration::from_secs(3)).await else {
+        return DecisionProbeOutcome::Unreachable;
+    };
+    let outcome =
+        neomind_agent::llm_backends::probe_decision_capabilities_with_client(&client, ep, api_key)
+            .await;
+    if let DecisionProbeOutcome::Supported(ref probed) = outcome {
+        if let Some(detected_rknn3) =
+            neomind_agent::llm_backends::probe_props_is_rknn3_with_client(&client, ep, api_key)
+                .await
+        {
+            *is_rknn3 = detected_rknn3;
+        }
+        caps.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: probed.decision_only,
+            supports_vision: probed.supports_vision,
+            max_ctx: probed.max_ctx,
+            primitives: probed.primitives.clone(),
+        });
+        normalize_decision_only_capabilities(caps);
+    }
+    outcome
+}
+
+/// Request payload for `POST /api/llm/decision` (proxied to `/v1/systemone`).
+#[derive(utoipa::ToSchema, Debug, Deserialize)]
+pub struct DecisionApiRequest {
+    /// Optional explicit decision backend instance ID.
+    #[serde(default)]
+    pub backend_id: Option<String>,
+    /// Optional model name override forwarded to `/v1/systemone`.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Shared input state (text string, JSON object, or messages array).
+    pub state: serde_json::Value,
+    /// Map of question key -> typed decision question (`noul`, `choice`, `score`).
+    #[schema(value_type = Object)]
+    pub questions: neomind_core::decision::IndexMap<String, neomind_core::decision::DecisionQuestion>,
+    /// Optional image attachments forwarded via top-level `files` as data URLs.
+    #[serde(default)]
+    #[schema(value_type = Vec<Object>)]
+    pub images: Vec<neomind_core::decision::DecisionImage>,
+    /// Optional temperature override for probability calibration.
+    #[serde(default)]
+    pub temperature: Option<f32>,
+}
+
+/// Response payload for `POST /api/llm/decision`.
+#[derive(utoipa::ToSchema, Debug, Serialize)]
+pub struct DecisionApiResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub model: String,
+    /// Normalized answers keyed by question name, each annotated with unified
+    /// `certainty` in `0.0..=1.0` (`|2p-1|` for `noul`).
+    #[schema(value_type = Object)]
+    pub answers: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub usage: Option<neomind_core::decision::DecisionUsage>,
+    pub latency_ms: u64,
+}
+
+/// Run a structured `/v1/systemone` decision request against the resolved
+/// decision backend (explicit `backend_id`, user-configured decision backend,
+/// or `builtin-decision-*` companion).
+#[utoipa::path(
+    post,
+    path = "/api/llm/decision",
+    tag = "llm-backends",
+    request_body = DecisionApiRequest,
+    responses(
+        (status = 200, description = "Decision probabilities", body = DecisionApiResponse),
+        (status = 400, description = "Invalid request"),
+        (status = 502, description = "Decision backend error"),
+        (status = 503, description = "No decision backend configured"),
+    )
+)]
+pub async fn decision_handler(
+    State(_state): State<ServerState>,
+    Json(req): Json<DecisionApiRequest>,
+) -> HandlerResult<serde_json::Value> {
+    if req.questions.is_empty() {
+        return Err(ErrorResponse::bad_request(
+            "questions must not be empty".to_string(),
+        ));
+    }
+    let manager = get_manager()?;
+    let runtime = manager
+        .resolve_decision_runtime(req.backend_id.as_deref())
+        .ok_or_else(|| {
+            ErrorResponse::service_unavailable(
+                "No /v1/systemone decision backend configured or running".to_string(),
+            )
+        })?;
+    let dec_req = neomind_core::decision::DecisionRequest {
+        model: req.model,
+        state: req.state,
+        questions: req.questions,
+        images: req.images,
+        temperature: req.temperature,
+        timeout_ms: None,
+    };
+    let resp = runtime.decide(dec_req).await.map_err(|e| match e {
+        neomind_core::decision::DecisionError::InvalidRequest(msg) => {
+            ErrorResponse::bad_request(msg)
+        }
+        neomind_core::decision::DecisionError::Unavailable(msg) => {
+            ErrorResponse::service_unavailable(msg)
+        }
+        neomind_core::decision::DecisionError::UnsupportedModel(msg) => {
+            ErrorResponse::bad_request(msg)
+        }
+        other => ErrorResponse::new(
+            "BAD_GATEWAY",
+            other.to_string(),
+            axum::http::StatusCode::BAD_GATEWAY,
+        ),
+    })?;
+
+    let mut answers = serde_json::Map::new();
+    for (k, ans) in resp.answers {
+        let certainty = ans.certainty();
+        let mut obj = serde_json::to_value(&ans).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("certainty".to_string(), serde_json::json!(certainty));
+        }
+        answers.insert(k, obj);
+    }
+    let body = DecisionApiResponse {
+        id: resp.id,
+        model: resp.model,
+        answers,
+        usage: resp.usage,
+        latency_ms: resp.latency_ms,
+    };
+    ok(serde_json::to_value(body).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+#[cfg(test)]
+mod decision_api_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_systemone(body: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn maybe_probe_external_decision_caps_marks_decision_only_backend() {
+        let models_body = serde_json::json!({
+            "data": [{
+                "id": "Intern-Decision-0.8B",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["decisions"]
+                },
+                "meta": { "n_ctx_train": 4096, "modalities": { "vision": true } }
+            }]
+        })
+        .to_string();
+        let ep = spawn_mock_systemone(models_body).await;
+        let mut caps = neomind_storage::llm_backends::BackendCapabilities {
+            supports_streaming: true,
+            supports_multimodal: false,
+            multimodal_user_override: None,
+            multimodal_source: None,
+            supports_thinking: true,
+            supports_tools: true,
+            decision: None,
+            max_context: 128000,
+            reasoning: None,
+        };
+        let mut is_rknn3 = false;
+        maybe_probe_external_decision_caps(
+            &LlmBackendType::LlamaCpp,
+            Some(&ep),
+            None,
+            &mut caps,
+            &mut is_rknn3,
+        )
+        .await;
+        assert!(caps.is_decision_only());
+        assert!(caps.supports_multimodal);
+        assert!(!caps.supports_tools);
+        assert!(!caps.supports_streaming);
+        assert!(!caps.supports_thinking);
+        assert_eq!(caps.max_context, 4096);
+    }
+
+    #[tokio::test]
+    async fn decision_handler_rejects_empty_questions_with_400() {
+        let state = ServerState::new_for_testing().await;
+        let req = DecisionApiRequest {
+            backend_id: None,
+            model: None,
+            state: serde_json::json!("temp=80"),
+            questions: neomind_core::decision::IndexMap::new(),
+            images: vec![],
+            temperature: None,
+        };
+        let err = decision_handler(State(state), Json(req))
+            .await
+            .expect_err("empty questions must 400");
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn decision_handler_returns_200_with_unified_certainty() {
+        let state = ServerState::new_for_testing().await;
+        let body = serde_json::json!({
+            "id": "sysone-t1",
+            "model": "mock-decision",
+            "answers": {
+                "is_alert": { "type": "noul", "noul": 0.9 }
+            },
+            "usage": { "input_tokens": 20, "output_tokens": 0 }
+        })
+        .to_string();
+        let ep = spawn_mock_systemone(body).await;
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-mock-decision".into(),
+            "Mock Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some(ep);
+        inst.model = "mock-decision".into();
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: false,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into()],
+        });
+        manager.upsert_instance(inst).await.unwrap();
+
+        let mut questions = neomind_core::decision::IndexMap::new();
+        questions.insert(
+            "is_alert".into(),
+            neomind_core::decision::DecisionQuestion::Noul {
+                instructions: "Alert?".into(),
+                criteria: None,
+            },
+        );
+        let resp = decision_handler(
+            State(state.clone()),
+            Json(DecisionApiRequest {
+                backend_id: Some("ext-mock-decision".into()),
+                model: None,
+                state: serde_json::json!("temp=90"),
+                questions,
+                images: vec![],
+                temperature: None,
+            }),
+        )
+        .await
+        .expect("decision_handler 200");
+        let json = resp.0.data.unwrap();
+        let cert = json["answers"]["is_alert"]["certainty"].as_f64().unwrap();
+        assert!((cert - 0.8).abs() < 1e-4, "expected |2*0.9 - 1|=0.8, got {cert}");
+
+        // External decision-only backend must be hidden by default, shown with ?include_decision=true.
+        let hidden = list_backends_handler(
+            State(state.clone()),
+            Query(ListBackendsQuery {
+                r#type: None,
+                active_only: None,
+                include_vlm: None,
+                include_decision: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !hidden.0.data.unwrap()["backends"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == "ext-mock-decision")
+        );
+        let shown = list_backends_handler(
+            State(state),
+            Query(ListBackendsQuery {
+                r#type: None,
+                active_only: None,
+                include_vlm: None,
+                include_decision: Some(true),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            shown.0.data.unwrap()["backends"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == "ext-mock-decision")
+        );
+    }
+
+    async fn spawn_mock_router_server(
+        handler: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = std::sync::Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req_line = String::from_utf8_lossy(&buf[..n]);
+                    let path = req_line
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, body) = handler(path);
+                    let reason = match status {
+                        200 => "OK",
+                        404 => "Not Found",
+                        501 => "Not Implemented",
+                        _ => "Error",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn test_backend_handler_succeeds_for_unprobed_decision_only_server() {
+        let state = ServerState::new_for_testing().await;
+        let models_body = serde_json::json!({
+            "data": [{
+                "id": "Intern-Decision-0.8B",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["decisions"]
+                },
+                "meta": { "n_ctx_train": 4096 }
+            }]
+        })
+        .to_string();
+        let sysone_body = serde_json::json!({
+            "id": "sysone-health",
+            "model": "Intern-Decision-0.8B",
+            "answers": {
+                "health": { "type": "noul", "noul": 0.99 }
+            },
+            "usage": { "input_tokens": 5, "output_tokens": 0 }
+        })
+        .to_string();
+        let ep = spawn_mock_router_server(move |path| match path {
+            "/v1/models" => (200, models_body.clone()),
+            "/v1/systemone" => (200, sysone_body.clone()),
+            "/v1/chat/completions" => (501, r#"{"error":"decision-only"}"#.to_string()),
+            _ => (404, "{}".to_string()),
+        })
+        .await;
+
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-unprobed-decision".into(),
+            "Unprobed Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some(ep);
+        inst.model = "Intern-Decision-0.8B".into();
+        manager.upsert_instance(inst).await.unwrap();
+
+        let resp = test_backend_handler(State(state), Path("ext-unprobed-decision".into()))
+            .await
+            .expect("test_backend_handler should succeed for decision-only server");
+        let data = resp.0.data.unwrap();
+        assert_eq!(data["result"]["success"].as_bool(), Some(true));
+
+        let updated = manager.get_instance("ext-unprobed-decision").unwrap();
+        assert!(updated.capabilities.is_decision_only());
+        assert!(updated.capabilities.supports_multimodal);
+        assert!(!updated.capabilities.supports_tools);
+        assert!(!updated.capabilities.supports_streaming);
+        assert!(!updated.capabilities.supports_thinking);
+    }
+
+    #[tokio::test]
+    async fn list_llamacpp_server_info_detects_decision_only_server() {
+        let models_body = serde_json::json!({
+            "data": [{
+                "id": "Intern-Decision-0.8B",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["decisions"]
+                },
+                "meta": { "n_ctx_train": 4096 }
+            }]
+        })
+        .to_string();
+        let ep = spawn_mock_router_server(move |path| match path {
+            "/health" => (200, r#"{"status":"ok"}"#.to_string()),
+            "/v1/models" => (200, models_body.clone()),
+            "/props" => (404, "{}".to_string()),
+            _ => (404, "{}".to_string()),
+        })
+        .await;
+
+        let resp = list_llamacpp_server_info_handler(Query(LlamaCppServerInfoQuery {
+            endpoint: Some(ep),
+            api_key: None,
+        }))
+        .await
+        .expect("server info should succeed");
+        let data = resp.0.data.unwrap();
+        assert_eq!(
+            data["capabilities"]["decision"]["decision_only"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            data["capabilities"]["supports_multimodal"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(data["capabilities"]["supports_tools"].as_bool(), Some(false));
+        assert_eq!(
+            data["capabilities"]["supports_thinking"].as_bool(),
+            Some(false)
+        );
+        assert_eq!(
+            data["capabilities"]["supports_streaming"].as_bool(),
+            Some(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_backend_handler_detects_external_rknn3_decision_server() {
+        let state = ServerState::new_for_testing().await;
+        let models_body = serde_json::json!({
+            "data": [{
+                "id": "Intern-Decision-0.8B",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["decisions"]
+                },
+                "meta": { "n_ctx_train": 4096 }
+            }]
+        })
+        .to_string();
+        let props_body = serde_json::json!({
+            "runtime": "rknn3",
+            "mode": "decision",
+            "build_info": "neomind-rkllm-server 0.5.6 (rknn3)"
+        })
+        .to_string();
+        let sysone_body = serde_json::json!({
+            "id": "sysone-rk-health",
+            "model": "Intern-Decision-0.8B",
+            "answers": {
+                "health": { "type": "noul", "noul": 0.99 }
+            },
+            "usage": { "input_tokens": 5, "output_tokens": 0 }
+        })
+        .to_string();
+        let ep = spawn_mock_router_server(move |path| match path {
+            "/v1/models" => (200, models_body.clone()),
+            "/props" => (200, props_body.clone()),
+            "/v1/systemone" => (200, sysone_body.clone()),
+            _ => (404, "{}".to_string()),
+        })
+        .await;
+
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-rknn3-decision".into(),
+            "External RKNN3 Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some(ep);
+        inst.model = "Intern-Decision-0.8B".into();
+        manager.upsert_instance(inst).await.unwrap();
+
+        let resp = test_backend_handler(State(state), Path("ext-rknn3-decision".into()))
+            .await
+            .expect("test_backend_handler should succeed for RKNN3 decision server");
+        let data = resp.0.data.unwrap();
+        assert_eq!(data["result"]["success"].as_bool(), Some(true));
+
+        let updated = manager.get_instance("ext-rknn3-decision").unwrap();
+        assert!(updated.is_rknn3, "expected external RKNN3 decision server to set is_rknn3=true");
+        assert!(updated.capabilities.is_decision_only());
+        assert!(updated.capabilities.supports_multimodal);
+        assert_eq!(updated.capabilities.max_context, 4096);
+    }
+
+    #[tokio::test]
+    async fn update_backend_handler_preserves_decision_capabilities_when_omitted() {
+        let state = ServerState::new_for_testing().await;
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-preserve-decision".into(),
+            "External Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some("http://127.0.0.1:18080".into());
+        inst.model = "vllm-d3-lite".into();
+        inst.capabilities.supports_streaming = false;
+        inst.capabilities.supports_tools = false;
+        inst.capabilities.supports_thinking = false;
+        inst.capabilities.supports_multimodal = true;
+        inst.capabilities.max_context = 4096;
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into(), "choice".into(), "score".into()],
+        });
+        manager.upsert_instance(inst).await.unwrap();
+
+        let req = UpdateBackendRequest {
+            name: Some("Renamed Decision".into()),
+            endpoint: None,
+            model: None,
+            api_key: None,
+            backend_type: None,
+            temperature: Some(0.2),
+            top_p: None,
+            top_k: None,
+            thinking_enabled: None,
+            thinking_effort: None,
+            capabilities: Some(neomind_storage::llm_backends::BackendCapabilities {
+                supports_streaming: true,
+                supports_multimodal: false,
+                multimodal_user_override: None,
+                multimodal_source: None,
+                supports_thinking: true,
+                supports_tools: true,
+                decision: None,
+                max_context: 4096,
+                reasoning: None,
+            }),
+            max_context: None,
+        };
+        let _ = update_backend_handler(
+            State(state),
+            Path("ext-preserve-decision".into()),
+            Json(req),
+        )
+        .await
+        .expect("update_backend_handler should succeed");
+
+        let updated = manager.get_instance("ext-preserve-decision").unwrap();
+        assert_eq!(updated.name, "Renamed Decision");
+        assert!(updated.capabilities.is_decision_only(), "caps={:?}", updated.capabilities);
+        assert!(updated.capabilities.supports_multimodal, "caps={:?}", updated.capabilities);
+        assert!(!updated.capabilities.supports_tools);
+        assert!(!updated.capabilities.supports_streaming);
+        assert!(!updated.capabilities.supports_thinking);
+        assert_eq!(
+            updated.capabilities.decision.as_ref().and_then(|d| d.max_ctx),
+            Some(4096)
+        );
+        assert_eq!(updated.capabilities.max_context, 4096);
+    }
+
+    #[tokio::test]
+    async fn update_with_unchanged_endpoint_and_model_preserves_decision_caps_offline() {
+        let state = ServerState::new_for_testing().await;
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-offline-preserve".into(),
+            "Offline Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some("http://127.0.0.1:1".into());
+        inst.model = "vllm-d3-lite".into();
+        inst.capabilities.supports_streaming = false;
+        inst.capabilities.supports_tools = false;
+        inst.capabilities.supports_thinking = false;
+        inst.capabilities.supports_multimodal = true;
+        inst.capabilities.max_context = 4096;
+        let dec = neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into(), "choice".into(), "score".into()],
+        };
+        inst.capabilities.decision = Some(dec.clone());
+        manager.upsert_instance(inst).await.unwrap();
+
+        let req = UpdateBackendRequest {
+            name: Some("Offline Renamed".into()),
+            endpoint: Some("http://127.0.0.1:1".into()),
+            model: Some("vllm-d3-lite".into()),
+            api_key: None,
+            backend_type: None,
+            temperature: Some(0.1),
+            top_p: None,
+            top_k: None,
+            thinking_enabled: None,
+            thinking_effort: None,
+            capabilities: Some(neomind_storage::llm_backends::BackendCapabilities {
+                supports_streaming: true,
+                supports_multimodal: true,
+                multimodal_user_override: None,
+                multimodal_source: None,
+                supports_thinking: true,
+                supports_tools: true,
+                decision: Some(dec),
+                max_context: 4096,
+                reasoning: None,
+            }),
+            max_context: None,
+        };
+        let _ = update_backend_handler(
+            State(state),
+            Path("ext-offline-preserve".into()),
+            Json(req),
+        )
+        .await
+        .expect("update_backend_handler should succeed offline");
+
+        let updated = manager.get_instance("ext-offline-preserve").unwrap();
+        assert_eq!(updated.name, "Offline Renamed");
+        assert!(updated.capabilities.is_decision_only());
+        assert!(updated.capabilities.supports_multimodal);
+        assert!(!updated.capabilities.supports_tools);
+        assert!(!updated.capabilities.supports_streaming);
+        assert!(!updated.capabilities.supports_thinking);
+        assert_eq!(updated.capabilities.max_context, 4096);
+    }
+
+    #[tokio::test]
+    async fn update_endpoint_to_chat_server_clears_stale_decision_caps() {
+        let state = ServerState::new_for_testing().await;
+        let chat_models = serde_json::json!({
+            "data": [{
+                "id": "qwen-chat",
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text"]
+                }
+            }]
+        })
+        .to_string();
+        let chat_ep = spawn_mock_router_server(move |path| match path {
+            "/v1/models" => (200, chat_models.clone()),
+            _ => (404, "{}".to_string()),
+        })
+        .await;
+
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-switch-to-chat".into(),
+            "Was Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some("http://127.0.0.1:1".into());
+        inst.model = "vllm-d3-lite".into();
+        inst.is_rknn3 = true;
+        inst.capabilities.supports_streaming = false;
+        inst.capabilities.supports_tools = false;
+        inst.capabilities.supports_thinking = false;
+        inst.capabilities.supports_multimodal = true;
+        inst.capabilities.max_context = 4096;
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into()],
+        });
+        manager.upsert_instance(inst).await.unwrap();
+
+        let req = UpdateBackendRequest {
+            name: None,
+            endpoint: Some(chat_ep),
+            model: Some("qwen-chat".into()),
+            api_key: None,
+            backend_type: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            thinking_enabled: None,
+            thinking_effort: None,
+            capabilities: None,
+            max_context: None,
+        };
+        let _ = update_backend_handler(
+            State(state),
+            Path("ext-switch-to-chat".into()),
+            Json(req),
+        )
+        .await
+        .expect("update_backend_handler should clear decision caps");
+
+        let updated = manager.get_instance("ext-switch-to-chat").unwrap();
+        assert!(updated.capabilities.decision.is_none());
+        assert!(!updated.is_rknn3);
+        assert!(updated.capabilities.supports_streaming);
+    }
+
+    #[tokio::test]
+    async fn maybe_probe_blocks_metadata_ssrf_and_commercial_hosts() {
+        let mut caps = LlmBackendInstance::default_capabilities(&LlmBackendType::LlamaCpp);
+        let mut is_rknn3 = false;
+        let ssrf = maybe_probe_external_decision_caps(
+            &LlmBackendType::LlamaCpp,
+            Some("http://169.254.169.254/latest/meta-data"),
+            None,
+            &mut caps,
+            &mut is_rknn3,
+        )
+        .await;
+        assert_eq!(
+            ssrf,
+            neomind_agent::llm_backends::DecisionProbeOutcome::Unreachable
+        );
+        assert!(caps.decision.is_none());
+
+        let cloud = maybe_probe_external_decision_caps(
+            &LlmBackendType::OpenAi,
+            Some("https://api.openai.com/v1"),
+            None,
+            &mut caps,
+            &mut is_rknn3,
+        )
+        .await;
+        assert_eq!(
+            cloud,
+            neomind_agent::llm_backends::DecisionProbeOutcome::Unreachable
+        );
+        assert!(caps.decision.is_none());
+    }
+
+    #[tokio::test]
+    async fn update_with_unchanged_model_and_no_capabilities_preserves_decision_flags() {
+        let state = ServerState::new_for_testing().await;
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-partial-put-decision".into(),
+            "Partial PUT Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some("http://127.0.0.1:1".into());
+        inst.model = "vllm-d3-lite".into();
+        inst.capabilities.supports_streaming = false;
+        inst.capabilities.supports_tools = false;
+        inst.capabilities.supports_thinking = false;
+        inst.capabilities.supports_multimodal = true;
+        inst.capabilities.max_context = 4096;
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into(), "choice".into(), "score".into()],
+        });
+        manager.upsert_instance(inst).await.unwrap();
+
+        let req = UpdateBackendRequest {
+            name: Some("Partial PUT Renamed".into()),
+            endpoint: None,
+            model: Some("vllm-d3-lite".into()),
+            api_key: None,
+            backend_type: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            thinking_enabled: None,
+            thinking_effort: None,
+            capabilities: None,
+            max_context: None,
+        };
+        let _ = update_backend_handler(
+            State(state),
+            Path("ext-partial-put-decision".into()),
+            Json(req),
+        )
+        .await
+        .expect("partial PUT with unchanged model should succeed");
+
+        let updated = manager.get_instance("ext-partial-put-decision").unwrap();
+        assert_eq!(updated.name, "Partial PUT Renamed");
+        assert!(updated.capabilities.is_decision_only());
+        assert!(updated.capabilities.supports_multimodal);
+        assert!(!updated.capabilities.supports_tools);
+        assert!(!updated.capabilities.supports_streaming);
+        assert!(!updated.capabilities.supports_thinking);
+        assert_eq!(updated.capabilities.max_context, 4096);
     }
 }

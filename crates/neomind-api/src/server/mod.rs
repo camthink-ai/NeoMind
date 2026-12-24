@@ -1161,6 +1161,23 @@ pub async fn run_with_shutdown(
                                             "builtin llm bootstrap: vision companion spawn skipped/failed"
                                         );
                                     }
+                                    if !cfg.stopped
+                                        && cfg.decision_enabled
+                                        && crate::builtin_llm::handlers::installed_decision_companion(&mdir)
+                                            .is_some()
+                                        && !crate::builtin_llm::server::health_check(cfg.decision_port)
+                                            .await
+                                        && let Err(reason) =
+                                            crate::builtin_llm::handlers::ensure_decision_companion(
+                                                &data_dir, &cfg, &manager,
+                                            )
+                                            .await
+                                    {
+                                        tracing::warn!(
+                                            ?reason,
+                                            "builtin llm bootstrap: decision companion spawn skipped/failed"
+                                        );
+                                    }
                                 }
                             }
                             break;
@@ -1192,6 +1209,8 @@ pub async fn run_with_shutdown(
                     let mut vlm_pinned_failures: u32 = 0;
                     let mut vlm_wedged_since: Option<tokio::time::Instant> = None;
                     let mut vlm_backoff_until: Option<tokio::time::Instant> = None;
+                    let mut decision_wedged_since: Option<tokio::time::Instant> = None;
+                    let mut decision_backoff_until: Option<tokio::time::Instant> = None;
                     let mut recovery = crate::builtin_llm::config::WatchdogRecovery::new(&cfg);
                     loop {
                         tokio::select! {
@@ -1217,6 +1236,8 @@ pub async fn run_with_shutdown(
                             // timers so a later restart starts clean.
                             vlm_wedged_since = None;
                             vlm_backoff_until = None;
+                            decision_wedged_since = None;
+                            decision_backoff_until = None;
                             main_wedged_since = None;
                             continue;
                         }
@@ -1317,6 +1338,76 @@ pub async fn run_with_shutdown(
                         } else {
                             vlm_wedged_since = None;
                             vlm_backoff_until = None;
+                        }
+
+                        // Monitor the decision companion (`/v1/systemone`) independently.
+                        if cfg.decision_enabled
+                            && crate::builtin_llm::handlers::installed_decision_companion(&mdir)
+                                .is_some()
+                        {
+                            if crate::builtin_llm::server::health_check(cfg.decision_port).await {
+                                decision_wedged_since = None;
+                                decision_backoff_until = None;
+                            } else {
+                                let dec_alive =
+                                    crate::builtin_llm::server::is_llama_server_alive_on_port(
+                                        cfg.decision_port,
+                                    );
+                                let should_respawn = if dec_alive {
+                                    let since = *decision_wedged_since
+                                        .get_or_insert_with(tokio::time::Instant::now);
+                                    if since.elapsed() >= Duration::from_secs(300) {
+                                        tracing::warn!(
+                                            port = cfg.decision_port,
+                                            "builtin llm watchdog: decision companion unresponsive for >=5min — killing and respawning"
+                                        );
+                                        crate::builtin_llm::server::stop_llama_server_on_port_and_wait(
+                                            cfg.decision_port,
+                                            Duration::from_secs(5),
+                                        )
+                                        .await;
+                                        decision_wedged_since = None;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    decision_wedged_since = None;
+                                    true
+                                };
+                                if should_respawn
+                                    && decision_backoff_until
+                                        .is_none_or(|t| tokio::time::Instant::now() >= t)
+                                    && let Ok(manager) = neomind_agent::get_instance_manager()
+                                {
+                                    match crate::builtin_llm::handlers::ensure_decision_companion(
+                                        &data_dir, &cfg, &manager,
+                                    )
+                                    .await
+                                    {
+                                        Ok(ep) => {
+                                            tracing::info!(
+                                                endpoint = %ep,
+                                                "builtin llm watchdog: decision companion revived"
+                                            );
+                                            decision_backoff_until = None;
+                                        }
+                                        Err(reason) => {
+                                            tracing::warn!(
+                                                ?reason,
+                                                "builtin llm watchdog: decision companion respawn skipped/failed"
+                                            );
+                                            decision_backoff_until = Some(
+                                                tokio::time::Instant::now()
+                                                    + Duration::from_secs(120),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            decision_wedged_since = None;
+                            decision_backoff_until = None;
                         }
 
                         if !cfg.enabled {

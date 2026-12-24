@@ -265,6 +265,7 @@ async fn llm_list_tags_use_backend_capabilities_keys() {
         multimodal_source: Some("registry".into()),
         supports_thinking: false,
         reasoning: None,
+        decision: None,
         supports_tools: true,
         max_context: 8192,
     };

@@ -21,6 +21,12 @@ pub use backends::ollama::{OllamaConfig, OllamaRuntime};
 
 #[cfg(feature = "cloud")]
 pub use backends::openai::{CloudConfig, CloudProvider, CloudRuntime};
+pub use backends::systemone::{
+    DEFAULT_SYSTEMONE_MAX_IMAGE_DIM, DEFAULT_SYSTEMONE_TIMEOUT, DecisionProbeOutcome,
+    SystemOneClient, SystemOneConfig, is_rknn3_props_fields, parse_models_decision_capabilities,
+    parse_props_is_rknn3, probe_decision_capabilities, probe_decision_capabilities_with_client,
+    probe_props_is_rknn3, probe_props_is_rknn3_with_client,
+};
 
 // Instance manager
 pub use instance_manager::{

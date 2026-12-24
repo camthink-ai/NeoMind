@@ -483,6 +483,12 @@ pub(crate) fn ensure_instance_capabilities(mut instance: LlmBackendInstance) -> 
         return instance;
     }
 
+    // Decision backends derive vision support from `/v1/models` `input_modalities`
+    // or RKNN3 package files — never overwrite them with chat-model name heuristics.
+    if instance.capabilities.decision.is_some() {
+        return instance;
+    }
+
     // No user override, no live runtime probe — sync to layered detection. Both upgrade and downgrade
     // are allowed; the legacy "only upgrade" behavior caused sticky false
     // positives (e.g. qwen3.5:2b-mlx misclassified as multimodal).
@@ -546,6 +552,10 @@ pub struct LlmBackendInstanceManager {
     /// Runtime cache (LlmRuntime instances) - using DashMap for concurrent access
     runtime_cache: Arc<DashMap<String, Arc<dyn LlmRuntime>>>,
 
+    /// Cached `/v1/systemone` clients (reuse HTTP keep-alive pools per instance).
+    decision_runtime_cache:
+        Arc<DashMap<String, Arc<dyn neomind_core::decision::DecisionRuntime>>>,
+
     /// Health check results cache
     health_cache: Arc<DashMap<String, (bool, Instant)>>,
 
@@ -583,6 +593,7 @@ impl LlmBackendInstanceManager {
             instances: Arc::new(DashMap::from_iter(instances)),
             active_id: Arc::new(RwLock::new(active_id)),
             runtime_cache: Arc::new(DashMap::new()),
+            decision_runtime_cache: Arc::new(DashMap::new()),
             health_cache: Arc::new(DashMap::new()),
             probing_ids: Arc::new(DashMap::new()),
         }
@@ -629,6 +640,12 @@ impl LlmBackendInstanceManager {
             .get(id)
             .map(|item| ensure_instance_capabilities(item.value().clone()))
             .ok_or_else(|| LlmError::BackendUnavailable(format!("Backend instance {}", id)))?;
+
+        if instance.capabilities.is_decision_only() || id.starts_with("builtin-decision-") {
+            return Err(LlmError::InvalidInput(format!(
+                "Backend instance {id} is decision-only (/v1/systemone) and cannot be used as a chat/VLM runtime"
+            )));
+        }
 
         let config_updated_at = instance.updated_at;
 
@@ -1072,13 +1089,20 @@ impl LlmBackendInstanceManager {
         let id = neomind_core::builtin_llm::manifest::normalize_builtin_instance_id(id);
         // Atomically verify instance exists via DashMap reference guard.
         // Holding the guard prevents concurrent removal until we finish.
-        let _guard = self
+        let guard = self
             .instances
             .get(id)
             .ok_or_else(|| LlmError::BackendUnavailable(format!("Backend instance {}", id)))?;
+        if guard.capabilities.is_decision_only() {
+            return Err(LlmError::InvalidInput(format!(
+                "Backend instance {id} is decision-only (/v1/systemone) and cannot be activated for chat"
+            )));
+        }
+        drop(guard);
 
         // Clear runtime cache when switching
         self.runtime_cache.clear();
+        self.decision_runtime_cache.clear();
 
         // Update storage
         self.storage
@@ -1101,6 +1125,7 @@ impl LlmBackendInstanceManager {
     pub async fn clear_active(&self) -> Result<(), LlmError> {
         // Clear runtime cache when switching
         self.runtime_cache.clear();
+        self.decision_runtime_cache.clear();
 
         // Update storage
         self.storage
@@ -1147,6 +1172,7 @@ impl LlmBackendInstanceManager {
 
         // Clear runtime and health caches for this instance so config edits are reflected immediately
         self.runtime_cache.remove(&id);
+        self.decision_runtime_cache.remove(&id);
         self.health_cache.remove(&id);
 
         Ok(())
@@ -1176,6 +1202,7 @@ impl LlmBackendInstanceManager {
 
         // Clear runtime cache
         self.runtime_cache.remove(id);
+        self.decision_runtime_cache.remove(id);
 
         // Clear health cache
         self.health_cache.remove(id);
@@ -1217,6 +1244,63 @@ impl LlmBackendInstanceManager {
             .map(|item| ensure_instance_capabilities(item.value().clone()))
     }
 
+    /// Resolve a `/v1/systemone` decision runtime.
+    ///
+    /// Priority:
+    /// 1. Explicit `preferred_id` (if present and `supports_decision()`).
+    /// 2. Non-builtin decision-capable instance.
+    /// 3. Builtin decision companion (`builtin-decision-*`).
+    pub fn resolve_decision_runtime(
+        &self,
+        preferred_id: Option<&str>,
+    ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
+        let inst = if let Some(pid) = preferred_id.filter(|s| !s.trim().is_empty()) {
+            self.get_instance(pid)
+                .filter(|i| i.capabilities.supports_decision())?
+        } else {
+            let mut all = self.list_instances();
+            all.sort_by(|a, b| a.id.cmp(&b.id));
+            all.iter()
+                .find(|i| !i.is_builtin && i.capabilities.supports_decision())
+                .or_else(|| {
+                    all.iter().find(|i| {
+                        i.id.starts_with("builtin-decision-") && i.capabilities.supports_decision()
+                    })
+                })
+                .or_else(|| all.iter().find(|i| i.capabilities.supports_decision()))?
+                .clone()
+        };
+        let endpoint = inst.endpoint.clone()?;
+        if let Some(cached) = self.decision_runtime_cache.get(&inst.id) {
+            return Some(cached.value().clone());
+        }
+        let caps = inst
+            .capabilities
+            .decision
+            .as_ref()
+            .map(|d| neomind_core::decision::DecisionCapabilities {
+                decision_only: d.decision_only,
+                supports_vision: d.supports_vision,
+                max_ctx: d.max_ctx,
+                primitives: d.primitives.clone(),
+            })
+            .unwrap_or_default();
+        let mut cfg = super::backends::systemone::SystemOneConfig::new(endpoint, inst.model);
+        cfg.api_key = inst.api_key;
+        cfg.max_image_dim = if inst.is_rknn3 {
+            384
+        } else {
+            super::backends::systemone::DEFAULT_SYSTEMONE_MAX_IMAGE_DIM
+        };
+        cfg.capabilities = caps;
+        let client = super::backends::systemone::SystemOneClient::new(cfg)
+            .ok()
+            .map(|c| Arc::new(c) as Arc<dyn neomind_core::decision::DecisionRuntime>)?;
+        self.decision_runtime_cache
+            .insert(inst.id.clone(), client.clone());
+        Some(client)
+    }
+
     /// Test connection to a backend instance
     pub async fn test_connection(&self, id: &str) -> Result<ConnectionTestResult, LlmError> {
         let id = neomind_core::builtin_llm::manifest::normalize_builtin_instance_id(id);
@@ -1228,6 +1312,97 @@ impl LlmBackendInstanceManager {
             .ok_or_else(|| LlmError::BackendUnavailable(format!("Backend instance {}", id)))?;
 
         let expected_updated_at = instance.updated_at;
+
+        // Decision-only and builtin decision companions do not serve chat
+        // completions — test them with a minimal `/v1/systemone` round-trip.
+        if instance.capabilities.is_decision_only() || id.starts_with("builtin-decision-") {
+            let Some(endpoint) = instance.endpoint.clone().filter(|s| !s.trim().is_empty()) else {
+                record_health_if_version_matches(
+                    &self.instances,
+                    &self.health_cache,
+                    id,
+                    expected_updated_at,
+                    false,
+                );
+                return Ok(ConnectionTestResult::failed(
+                    "Missing endpoint for decision backend".to_string(),
+                ));
+            };
+            let caps = instance
+                .capabilities
+                .decision
+                .as_ref()
+                .map(|d| neomind_core::decision::DecisionCapabilities {
+                    decision_only: d.decision_only,
+                    supports_vision: d.supports_vision,
+                    max_ctx: d.max_ctx,
+                    primitives: d.primitives.clone(),
+                })
+                .unwrap_or_default();
+            let mut cfg =
+                super::backends::systemone::SystemOneConfig::new(endpoint, instance.model.clone());
+            cfg.api_key = instance.api_key.clone();
+            cfg.capabilities = caps;
+
+            let client = match super::backends::systemone::SystemOneClient::new(cfg) {
+                Ok(c) => c,
+                Err(e) => {
+                    record_health_if_version_matches(
+                        &self.instances,
+                        &self.health_cache,
+                        id,
+                        expected_updated_at,
+                        false,
+                    );
+                    return Ok(ConnectionTestResult::failed(e.to_string()));
+                }
+            };
+
+            let mut questions = neomind_core::decision::IndexMap::new();
+            questions.insert(
+                "health".to_string(),
+                neomind_core::decision::DecisionQuestion::Noul {
+                    instructions: "Respond yes.".to_string(),
+                    criteria: None,
+                },
+            );
+            let req = neomind_core::decision::DecisionRequest {
+                model: if instance.model.trim().is_empty() {
+                    None
+                } else {
+                    Some(instance.model.clone())
+                },
+                state: serde_json::json!("ping"),
+                questions,
+                images: vec![],
+                temperature: None,
+                timeout_ms: None,
+            };
+
+            return match neomind_core::decision::DecisionRuntime::decide(&client, req).await {
+                Ok(_) => {
+                    let latency = start.elapsed().as_millis() as u64;
+                    record_health_if_version_matches(
+                        &self.instances,
+                        &self.health_cache,
+                        id,
+                        expected_updated_at,
+                        true,
+                    );
+                    Ok(ConnectionTestResult::success(latency))
+                }
+                Err(e) => {
+                    record_health_if_version_matches(
+                        &self.instances,
+                        &self.health_cache,
+                        id,
+                        expected_updated_at,
+                        false,
+                    );
+                    Ok(ConnectionTestResult::failed(e.to_string()))
+                }
+            };
+        }
 
         // Try to create runtime and test with a simple request
         match self.create_runtime(&instance).await {
@@ -1771,6 +1946,7 @@ impl LlmBackendInstanceManager {
     /// Clear the runtime cache (e.g., after configuration change)
     pub fn clear_cache(&self) {
         self.runtime_cache.clear();
+        self.decision_runtime_cache.clear();
     }
 
     /// Record a health observation for a configured instance.
@@ -2012,6 +2188,7 @@ impl LlmBackendInstanceManager {
             // a cached OllamaRuntime would keep its old `capabilities_override`
             // and the running session would see stale vision capability.
             self.runtime_cache.clear();
+            self.decision_runtime_cache.clear();
             // Also clear health cache to force re-evaluation.
             self.health_cache.clear();
         }
@@ -2211,6 +2388,7 @@ mod tests {
                 multimodal_source: None,
                 supports_thinking: false,
                 supports_tools: true,
+                decision: None,
                 max_context: 128000,
                 reasoning: None,
             },
@@ -2265,6 +2443,7 @@ mod tests {
                 multimodal_source: Some("user_override".to_string()),
                 supports_thinking: false,
                 supports_tools: true,
+                decision: None,
                 max_context: 128000,
                 reasoning: None,
             },
@@ -2939,5 +3118,64 @@ mod tests {
             manager.get_active_instance().map(|i| i.id).as_deref(),
             Some(BUILTIN_INSTANCE_ID)
         );
+    }
+
+    #[tokio::test]
+    async fn get_runtime_rejects_decision_only_and_resolve_is_deterministic() {
+        let manager = LlmBackendInstanceManager::new(test_store("decision-guards"));
+
+        let mut dec_b = LlmBackendInstance::new(
+            "ext-decision-b".into(),
+            "Decision B".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        dec_b.endpoint = Some("http://127.0.0.1:29991".into());
+        dec_b.model = "model-b".into();
+        dec_b.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into()],
+        });
+        dec_b.capabilities.supports_multimodal = true;
+        manager.upsert_instance(dec_b).await.unwrap();
+
+        let mut dec_a = LlmBackendInstance::new(
+            "ext-decision-a".into(),
+            "Decision A".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        dec_a.endpoint = Some("http://127.0.0.1:29992".into());
+        dec_a.model = "model-a".into();
+        dec_a.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: false,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into()],
+        });
+        manager.upsert_instance(dec_a).await.unwrap();
+
+        let mut builtin_dec = LlmBackendInstance::new(
+            "builtin-decision-test".into(),
+            "Builtin Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        builtin_dec.is_builtin = true;
+        builtin_dec.endpoint = Some("http://127.0.0.1:29993".into());
+        manager.upsert_instance(builtin_dec).await.unwrap();
+
+        assert!(matches!(
+            manager.get_runtime("ext-decision-b").await,
+            Err(LlmError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            manager.get_runtime("builtin-decision-test").await,
+            Err(LlmError::InvalidInput(_))
+        ));
+
+        let resolved = manager
+            .resolve_decision_runtime(None)
+            .expect("should resolve deterministic external decision instance");
+        assert_eq!(resolved.model_name(), "model-a");
     }
 }

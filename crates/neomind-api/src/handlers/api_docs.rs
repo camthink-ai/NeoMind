@@ -1110,6 +1110,11 @@ pub static ROUTES: &[RouteDoc] = &[
         auth: "jwt-or-api-key",
     },
     RouteDoc {
+        method: "POST",
+        path: "/api/llm/decision",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
         method: "GET",
         path: "/api/settings/timezone",
         auth: "jwt-or-api-key",

@@ -54,6 +54,16 @@ pub struct BuiltinConfig {
     pub vlm_ngl: Option<u16>,
     /// Explicit companion auto must not inherit a main-model NGL pin.
     pub vlm_ngl_auto: bool,
+    /// Decision-companion (`/v1/systemone`, `role="decision"`) feature switch.
+    /// Disable with `NEOMIND_BUILTIN_DECISION=off`.
+    pub decision_enabled: bool,
+    /// Decision-companion server port. Default 29395 (clear of main 29375 and
+    /// VLM 29385). Override with `NEOMIND_BUILTIN_DECISION_PORT`.
+    pub decision_port: u16,
+    /// Decision-companion ctx (and `--ubatch-size` for GGUF) override.
+    pub decision_ctx: Option<usize>,
+    /// Decision-companion GPU-layer override (`NEOMIND_BUILTIN_DECISION_NGL`).
+    pub decision_ngl: Option<u16>,
 }
 
 impl Default for BuiltinConfig {
@@ -81,6 +91,10 @@ impl Default for BuiltinConfig {
             vlm_kv_quant: None,
             vlm_ngl: None,
             vlm_ngl_auto: false,
+            decision_enabled: true,
+            decision_port: 29395,
+            decision_ctx: None,
+            decision_ngl: None,
         }
     }
 }
@@ -161,6 +175,28 @@ impl BuiltinConfig {
             && let Ok(n) = v.trim().parse()
         {
             c.vlm_ngl = Some(n);
+        }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_DECISION") {
+            let v = v.trim().to_ascii_lowercase();
+            if matches!(v.as_str(), "off" | "0" | "false" | "disable" | "disabled") {
+                c.decision_enabled = false;
+            }
+        }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_DECISION_PORT")
+            && let Ok(p) = v.trim().parse()
+        {
+            c.decision_port = p;
+        }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_DECISION_CTX")
+            && let Ok(n) = v.trim().parse::<usize>()
+            && n >= 512
+        {
+            c.decision_ctx = Some(n);
+        }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_DECISION_NGL")
+            && let Ok(n) = v.trim().parse()
+        {
+            c.decision_ngl = Some(n);
         }
         apply_persisted_overrides(&mut c);
         c

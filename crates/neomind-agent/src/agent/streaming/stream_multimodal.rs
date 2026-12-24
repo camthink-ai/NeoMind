@@ -58,7 +58,7 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         max_dim: u32,
     ) -> (String, String, String) {
         let (final_bytes, model_mime) =
-            crate::toolkit::vision::resize_image_if_needed(bytes, &orig_mime, max_dim);
+            crate::image_utils::resize_image_if_needed(bytes, &orig_mime, max_dim);
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &final_bytes);
         (b64, model_mime, orig_mime)
     }

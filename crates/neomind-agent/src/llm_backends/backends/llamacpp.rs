@@ -1794,33 +1794,18 @@ pub struct LlamaCppProps {
 /// Authoritative RKNN3 server detection from live `/props` metadata and model
 /// file extension rules (`.rknn` / `.rkllm`), independent of display model names.
 pub fn detect_props_is_rknn3(props: &LlamaCppProps) -> bool {
-    if props
-        .runtime
-        .as_deref()
-        .is_some_and(|r| r.trim().eq_ignore_ascii_case("rknn3"))
-    {
-        return true;
-    }
-    if props.build_info.as_deref().is_some_and(|b| {
-        let lower = b.to_ascii_lowercase();
-        lower.contains("neomind-rkllm-server") || lower.contains("(rknn3)")
-    }) {
-        return true;
-    }
-    [
+    is_rknn3_props_fields(
+        props.runtime.as_deref(),
+        props.build_info.as_deref(),
         props.model_path.as_deref(),
         props
             .default_generation_settings
             .as_ref()
             .and_then(|s| s.model.as_deref()),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|path| {
-        let lower = path.trim().to_ascii_lowercase();
-        lower.ends_with(".rknn") || lower.ends_with(".rkllm")
-    })
+    )
 }
+
+pub use super::systemone::is_rknn3_props_fields;
 
 /// Supported modalities reported by llama.cpp server.
 #[derive(Debug, Clone, Deserialize)]

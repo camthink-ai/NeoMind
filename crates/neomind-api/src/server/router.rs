@@ -761,6 +761,7 @@ pub fn create_router_with_state(state: ServerState) -> Router {
         )
         // LLM Generation API (one-shot, no session)
         .route("/api/llm/generate", post(settings::llm_generate_handler))
+        .route("/api/llm/decision", post(llm_backends::decision_handler))
         // Global Timezone Settings API (read-only; mutations require Admin below)
         .route("/api/settings/timezone", get(settings::get_timezone))
         .route("/api/settings/timezones", get(settings::list_timezones))

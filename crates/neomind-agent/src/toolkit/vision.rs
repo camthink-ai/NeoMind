@@ -161,6 +161,10 @@ fn is_local_companion(id: &str) -> bool {
     id.starts_with(LOCAL_COMPANION_PREFIX)
 }
 
+fn is_decision_only_instance(inst: &neomind_storage::llm_backends::LlmBackendInstance) -> bool {
+    inst.capabilities.is_decision_only() || inst.id.starts_with("builtin-decision-")
+}
+
 fn is_single_slot_vlm_candidate(id: &str, backend_id: &str) -> bool {
     is_local_companion(id) || matches!(backend_id, "llamacpp" | "ollama" | "rknn" | "rknn3")
 }
@@ -275,7 +279,8 @@ impl VisionTool {
         if let Some(m) = model {
             let needle = m.to_lowercase();
             for inst in self.llm_manager.list_instances() {
-                if inst.model.to_lowercase().contains(&needle)
+                if !is_decision_only_instance(&inst)
+                    && inst.model.to_lowercase().contains(&needle)
                     && !seen.contains(&inst.id)
                     && let Ok(rt) = self.llm_manager.get_runtime(&inst.id).await
                 {
@@ -301,6 +306,7 @@ impl VisionTool {
         //     multi-image comparisons use the active model's full capability,
         //     falling back to companions below if it fails or rate-limits.
         if let Some(ref active) = active_inst
+            && !is_decision_only_instance(active)
             && is_verified_multimodal(active)
             && !seen.contains(&active.id)
             && let Ok(rt) = self.llm_manager.get_runtime(&active.id).await
@@ -311,12 +317,15 @@ impl VisionTool {
 
         // 2b. Dedicated multimodal-capable instances — LOCAL companions
         //     (`builtin-vlm-*`) come before other cloud/local VLMs.
+        //     Decision-only multimodal models (`/v1/systemone`) accept images
+        //     for probability classification, never `/v1/chat/completions`.
         let mut multimodal: Vec<_> = self
             .llm_manager
             .list_instances()
             .into_iter()
             .filter(|inst| {
                 inst.capabilities.supports_multimodal
+                    && !is_decision_only_instance(inst)
                     && !seen.contains(&inst.id)
                     && Some(&inst.id) != active_id.as_ref()
             })
@@ -333,6 +342,7 @@ impl VisionTool {
         //    `supports_multimodal`): tried last so false positives never
         //    preempt dedicated VLMs, and demoted after one failure.
         if let Some(active) = active_inst
+            && !is_decision_only_instance(&active)
             && active.capabilities.supports_multimodal
             && !seen.contains(&active.id)
             && let Ok(rt) = self.llm_manager.get_runtime(&active.id).await
@@ -407,7 +417,8 @@ impl VisionTool {
                 .with_guessed_format()
                 .ok()
                 .and_then(|r| r.into_dimensions().ok());
-            let (final_bytes, mime) = resize_image_if_needed(bytes, &mime_owned, max_dim);
+            let (final_bytes, mime) =
+                crate::image_utils::resize_image_if_needed(bytes, &mime_owned, max_dim);
             let sent_dims = image::ImageReader::new(std::io::Cursor::new(&final_bytes))
                 .with_guessed_format()
                 .ok()
@@ -1604,60 +1615,6 @@ fn validate_url(url: &reqwest::Url) -> Result<()> {
     Ok(())
 }
 
-/// Resize image bytes if either dimension exceeds `max_dim`.
-///
-/// - If `max_dim == 0` or the image is already within bounds, returns the
-///   original bytes with the detected MIME unchanged.
-/// - Otherwise resizes with Lanczos3 and re-encodes as JPEG (mime → `image/jpeg`).
-/// - **Fail-open**: any decode/encode error logs a warning and returns the
-///   original bytes so the VLM still receives the image. This covers
-///   formats the `image` crate can't decode (e.g. TIFF/BMP/HEIC when the
-///   feature isn't enabled) without blocking the analysis.
-pub(crate) fn resize_image_if_needed(
-    bytes: Vec<u8>,
-    detected_mime: &str,
-    max_dim: u32,
-) -> (Vec<u8>, String) {
-    if max_dim == 0 || bytes.is_empty() {
-        return (bytes, detected_mime.to_string());
-    }
-    let img = match image::load_from_memory(&bytes) {
-        Ok(img) => img,
-        Err(e) => {
-            tracing::debug!(
-                error = %e, mime = %detected_mime, bytes = bytes.len(),
-                "Image decode failed for resize; sending original bytes"
-            );
-            return (bytes, detected_mime.to_string());
-        }
-    };
-    let (w, h) = (img.width(), img.height());
-    if w <= max_dim && h <= max_dim {
-        return (bytes, detected_mime.to_string());
-    }
-    let resized = img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3);
-    let mut buf = std::io::Cursor::new(Vec::new());
-    match resized.write_to(&mut buf, image::ImageFormat::Jpeg) {
-        Ok(()) => {
-            let new_bytes = buf.into_inner();
-            tracing::info!(
-                orig_w = w,
-                orig_h = h,
-                new_w = resized.width(),
-                new_h = resized.height(),
-                orig_bytes = bytes.len(),
-                new_bytes = new_bytes.len(),
-                "Resized image for VLM dispatch"
-            );
-            (new_bytes, "image/jpeg".to_string())
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "JPEG re-encode failed after resize; sending original bytes");
-            (bytes, detected_mime.to_string())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1691,57 +1648,6 @@ mod tests {
     fn test_validate_url_allows_public() {
         let url = reqwest::Url::parse("https://example.com/photo.jpg").unwrap();
         assert!(validate_url(&url).is_ok());
-    }
-
-    // --- resize_image_if_needed tests ---
-
-    /// Helper: create a solid-color PNG of the given dimensions.
-    fn make_test_png(w: u32, h: u32) -> Vec<u8> {
-        let img = image::RgbImage::from_pixel(w, h, image::Rgb([200, 50, 50]));
-        let mut buf = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(img)
-            .write_to(&mut buf, image::ImageFormat::Png)
-            .expect("write test PNG");
-        buf.into_inner()
-    }
-
-    #[test]
-    fn test_resize_skips_when_within_limit() {
-        let bytes = make_test_png(800, 600);
-        let (out, mime) = resize_image_if_needed(bytes.clone(), "image/png", 1280);
-        assert_eq!(mime, "image/png", "no resize → original mime preserved");
-        assert_eq!(out, bytes, "no resize → bytes unchanged");
-    }
-
-    #[test]
-    fn test_resize_downscales_large_image() {
-        let bytes = make_test_png(3000, 2000);
-        let orig_len = bytes.len();
-        let (out, mime) = resize_image_if_needed(bytes, "image/png", 1280);
-        assert_eq!(mime, "image/jpeg", "resized → re-encoded as JPEG");
-        let img = image::load_from_memory(&out).expect("decoded resized output");
-        assert!(
-            img.width() <= 1280 && img.height() <= 1280,
-            "dims within 1280 box"
-        );
-        assert!(out.len() < orig_len, "resized output smaller than original");
-    }
-
-    #[test]
-    fn test_resize_disabled_when_max_dim_zero() {
-        let bytes = make_test_png(3000, 2000);
-        let (out, mime) = resize_image_if_needed(bytes.clone(), "image/png", 0);
-        assert_eq!(out, bytes, "max_dim=0 → no resize");
-        assert_eq!(mime, "image/png");
-    }
-
-    #[test]
-    fn test_resize_fail_open_on_undecodable() {
-        // Garbage bytes that aren't a valid image → fail-open, return original
-        let bytes = b"not-an-image-at-all!!".to_vec();
-        let (out, mime) = resize_image_if_needed(bytes.clone(), "image/jpeg", 1280);
-        assert_eq!(out, bytes, "decode failure → original bytes returned");
-        assert_eq!(mime, "image/jpeg");
     }
 
     // --- VlmHealthTable: candidate failure cool-down ---
@@ -2026,6 +1932,52 @@ mod candidate_tests {
             .expect("candidates");
         let text_ids: Vec<&str> = text_cands.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(text_ids, vec!["builtin-vlm-x", "openai-cloud"]);
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn resolve_vlm_candidates_excludes_decision_only_but_keeps_hybrid() {
+        let (ep_cloud, _h1) = fake_vlm("\"cloud\"").await;
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("skip-dec-only")));
+
+        let mut builtin_dec = vlm_instance(
+            "builtin-decision-intern-0.8b",
+            "Intern-Decision-0.8B",
+            &ep_cloud,
+        );
+        builtin_dec.capabilities.decision =
+            Some(neomind_storage::llm_backends::DecisionCapabilities {
+                decision_only: true,
+                supports_vision: true,
+                max_ctx: Some(4096),
+                primitives: vec!["noul".into()],
+            });
+        manager.upsert_instance(builtin_dec).await.unwrap();
+
+        let mut ext_dec = vlm_instance("ext-d3-lite", "vllm-d3-lite", &ep_cloud);
+        ext_dec.capabilities.decision =
+            Some(neomind_storage::llm_backends::DecisionCapabilities {
+                decision_only: true,
+                supports_vision: true,
+                max_ctx: Some(4096),
+                primitives: vec!["noul".into(), "choice".into(), "score".into()],
+            });
+        manager.upsert_instance(ext_dec).await.unwrap();
+
+        let mut hybrid = vlm_instance("ext-hybrid-vlm", "hybrid-vl", &ep_cloud);
+        hybrid.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: false,
+            supports_vision: true,
+            max_ctx: Some(8192),
+            primitives: vec!["noul".into()],
+        });
+        manager.upsert_instance(hybrid).await.unwrap();
+
+        set_instance_manager(manager.clone());
+        let tool = VisionTool::new(VisionConfig::default(), manager);
+        let cands = tool.resolve_vlm_candidates(None).await.expect("candidates");
+        let ids: Vec<&str> = cands.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["ext-hybrid-vlm"]);
     }
 
     #[serial_test::serial]

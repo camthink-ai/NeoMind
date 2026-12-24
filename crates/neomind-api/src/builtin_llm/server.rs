@@ -17,6 +17,14 @@ pub struct Rknn3LaunchFiles {
     pub device_id: Option<String>,
     pub model_alias: String,
     pub thinking: bool,
+    /// Optional server mode (e.g. `Some("decision")` for `/v1/systemone` RKNN3 servers).
+    pub mode: Option<String>,
+    /// Keep the vision encoder resident across requests in decision mode
+    /// (recommended on RK1828 coprocessors with spare DDR; keep `false` on 4GB native hosts).
+    pub keep_vision: bool,
+    /// Optional calibration temperature for `--mode decision` (`--decision-temp`).
+    /// When `None`, `neomind-rkllm-server` uses its checkpoint-calibrated default.
+    pub decision_temp: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +73,9 @@ pub struct LlamaServerConfig {
     /// Minimum chunk size for llama-server KV-shift cache reuse (`--cache-reuse N`).
     /// `None` or `Some(0)` omits the flag.
     pub cache_reuse: Option<usize>,
+    /// Optional `--ubatch-size N` override (required by non-autoregressive
+    /// decision models such as `vllm-d3`/`laya` when prompts exceed 512 tokens).
+    pub ubatch_size: Option<usize>,
     /// Non-empty when spawning `neomind-rkllm-server` (`format == "rknn3"`).
     /// `None` uses the standard llama-server argv dialect.
     pub rknn3: Option<Rknn3LaunchFiles>,
@@ -582,6 +593,10 @@ fn build_llama_args(cfg: &LlamaServerConfig) -> Vec<String> {
         args.push("--cache-reuse".into());
         args.push(cr.to_string());
     }
+    if let Some(ub) = cfg.ubatch_size.filter(|&n| n > 0) {
+        args.push("--ubatch-size".into());
+        args.push(ub.to_string());
+    }
     args
 }
 
@@ -617,6 +632,21 @@ pub(crate) fn build_rknn3_args(cfg: &LlamaServerConfig, rk: &Rknn3LaunchFiles) -
         args.push("--device-id".into());
         args.push(device_id.clone());
     }
+    if let Some(mode) = &rk.mode {
+        args.push("--mode".into());
+        args.push(mode.clone());
+    }
+    let is_decision = rk.mode.as_deref() == Some("decision");
+    if is_decision {
+        if rk.keep_vision {
+            args.push("--keep-vision".into());
+            args.push("on".into());
+        }
+        if let Some(dt) = rk.decision_temp.filter(|t| t.is_finite() && *t > 0.0) {
+            args.push("--decision-temp".into());
+            args.push(format!("{dt:.4}"));
+        }
+    }
     args.extend([
         "--host".into(),
         "127.0.0.1".into(),
@@ -629,31 +659,33 @@ pub(crate) fn build_rknn3_args(cfg: &LlamaServerConfig, rk: &Rknn3LaunchFiles) -
         "--thinking".into(),
         if rk.thinking { "on" } else { "off" }.into(),
     ]);
-    if let Some(t) = cfg.temperature {
-        args.push("--temp".into());
-        args.push(format!("{t:.2}"));
+    if !is_decision {
+        if let Some(t) = cfg.temperature {
+            args.push("--temp".into());
+            args.push(format!("{t:.2}"));
+        }
+        if let Some(p) = cfg.top_p {
+            args.push("--top-p".into());
+            args.push(format!("{p:.2}"));
+        }
+        if let Some(k) = cfg.top_k {
+            args.push("--top-k".into());
+            args.push(k.to_string());
+        }
+        if let Some(r) = cfg.repeat_penalty {
+            args.push("--repeat-penalty".into());
+            args.push(format!("{r:.2}"));
+        }
+        if let Some(b) = cfg.reasoning_budget.filter(|&v| v > 0) {
+            args.push("--reasoning-budget".into());
+            args.push(b.to_string());
+        }
+        // Do not force `--ckpt-interval`: on <= 4 GB hosts (e.g. RK3572),
+        // librknn3_api_rkcp's SAVE_CHECKPOINT leaks host RAM per checkpoint, and
+        // neomind-rkllm-server v0.5.1+ automatically disables checkpoints there
+        // only when `--ckpt-interval` is omitted.
+        args.extend(["--default-max-tokens".into(), "4096".into()]);
     }
-    if let Some(p) = cfg.top_p {
-        args.push("--top-p".into());
-        args.push(format!("{p:.2}"));
-    }
-    if let Some(k) = cfg.top_k {
-        args.push("--top-k".into());
-        args.push(k.to_string());
-    }
-    if let Some(r) = cfg.repeat_penalty {
-        args.push("--repeat-penalty".into());
-        args.push(format!("{r:.2}"));
-    }
-    if let Some(b) = cfg.reasoning_budget.filter(|&v| v > 0) {
-        args.push("--reasoning-budget".into());
-        args.push(b.to_string());
-    }
-    // Do not force `--ckpt-interval`: on <= 4 GB hosts (e.g. RK3572),
-    // librknn3_api_rkcp's SAVE_CHECKPOINT leaks host RAM per checkpoint, and
-    // neomind-rkllm-server v0.5.1+ automatically disables checkpoints there
-    // only when `--ckpt-interval` is omitted.
-    args.extend(["--default-max-tokens".into(), "4096".into()]);
     args
 }
 
@@ -895,6 +927,7 @@ mod tests {
             mmproj,
             reasoning_budget: Some(1536),
             cache_reuse: Some(256),
+            ubatch_size: None,
             rknn3: None,
         }
     }
@@ -919,6 +952,9 @@ mod tests {
             device_id: None,
             model_alias: "Spark-X2.6-1.7B".into(),
             thinking: true,
+            mode: None,
+            keep_vision: false,
+            decision_temp: None,
         };
         let joined = build_rknn3_args(&cfg, &rk).join(" ");
         assert!(joined.contains("--model /data/models/spark/model.rknn"));
@@ -959,6 +995,9 @@ mod tests {
             device_id: Some("native".into()),
             model_alias: "MiniCPM-V-4.7-1B".into(),
             thinking: false,
+            mode: None,
+            keep_vision: false,
+            decision_temp: None,
         };
         let joined = build_rknn3_args(&cfg, &rk).join(" ");
         assert!(joined.contains("--vision /data/models/vlm/vision.rknn"));
@@ -967,6 +1006,51 @@ mod tests {
         assert!(joined.contains("--device-id native"));
         assert!(joined.contains("--thinking off"));
         assert!(!joined.contains("--repeat-penalty"));
+        assert!(!joined.contains("--keep-vision"));
+    }
+
+    #[test]
+    fn build_rknn3_args_emits_keep_vision_on_for_rk1828_decision_only() {
+        let mut cfg = test_server_config(None);
+        cfg.port = 29395;
+        cfg.ctx = 4096;
+        cfg.temperature = Some(0.6);
+        cfg.top_p = Some(0.85);
+        cfg.top_k = Some(20);
+        cfg.repeat_penalty = Some(1.05);
+        let rk_rk1828 = Rknn3LaunchFiles {
+            model: PathBuf::from("/data/models/dec/llm.rknn"),
+            weight: PathBuf::from("/data/models/dec/llm.weight"),
+            tokenizer: PathBuf::from("/data/models/dec/tokenizer.gguf"),
+            embed: PathBuf::from("/data/models/dec/embed.bin"),
+            rope: None,
+            vision: Some(PathBuf::from("/data/models/dec/vision.rknn")),
+            vision_weight: Some(PathBuf::from("/data/models/dec/vision.weight")),
+            audio: None,
+            device_id: Some("0001:11:00.0".into()),
+            model_alias: "Intern-Decision-0.8B".into(),
+            thinking: false,
+            mode: Some("decision".into()),
+            keep_vision: true,
+            decision_temp: Some(2.7478),
+        };
+        let joined = build_rknn3_args(&cfg, &rk_rk1828).join(" ");
+        assert!(joined.contains("--mode decision"));
+        assert!(joined.contains("--keep-vision on"));
+        assert!(joined.contains("--decision-temp 2.7478"));
+        assert!(!joined.contains("--temp "));
+        assert!(!joined.contains("--top-p "));
+        assert!(!joined.contains("--top-k "));
+        assert!(!joined.contains("--repeat-penalty "));
+        assert!(!joined.contains("--reasoning-budget "));
+
+        let mut rk_native = rk_rk1828;
+        rk_native.device_id = Some("native".into());
+        rk_native.keep_vision = false;
+        rk_native.decision_temp = None;
+        let native_joined = build_rknn3_args(&cfg, &rk_native).join(" ");
+        assert!(!native_joined.contains("--keep-vision"));
+        assert!(!native_joined.contains("--decision-temp"));
     }
 
     #[test]

@@ -100,9 +100,10 @@ pub use extensions::{
 };
 // LLM Backends API
 pub use llm_backends::{
-    activate_backend_handler, create_backend_handler, delete_backend_handler, get_backend_handler,
-    get_backend_schema_handler, get_backend_stats_handler, list_backend_types_handler,
-    list_backends_handler, test_backend_handler, update_backend_handler,
+    activate_backend_handler, create_backend_handler, decision_handler, delete_backend_handler,
+    get_backend_handler, get_backend_schema_handler, get_backend_stats_handler,
+    list_backend_types_handler, list_backends_handler, test_backend_handler,
+    update_backend_handler,
 };
 // Instances API
 pub use instances::{

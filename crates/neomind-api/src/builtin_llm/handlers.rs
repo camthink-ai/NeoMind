@@ -156,6 +156,61 @@ pub(crate) fn is_companion_instance_id(id: &str) -> bool {
     id.starts_with("builtin-vlm-")
 }
 
+/// Stable instance id for the decision companion (`/v1/systemone`) running
+/// `model_id` (e.g. `builtin-decision-intern-decision-0.8b`).
+pub(crate) fn decision_instance_id(model_id: &str) -> String {
+    format!("builtin-decision-{model_id}")
+}
+
+/// True when an instance id names a decision companion (not a chat backend).
+pub(crate) fn is_decision_instance_id(id: &str) -> bool {
+    id.starts_with("builtin-decision-")
+}
+
+/// True when an instance id names any non-chat companion (`vlm` or `decision`).
+pub(crate) fn is_any_companion_instance_id(id: &str) -> bool {
+    is_companion_instance_id(id) || is_decision_instance_id(id)
+}
+
+/// True when a model id names a decision-companion entry (registry or catalog
+/// role == "decision").
+pub(crate) fn is_decision_model(model_id: &str) -> bool {
+    model_def(model_id)
+        .map(|d| d.role == Some("decision"))
+        .unwrap_or(false)
+        || super::catalog::catalog_model(model_id)
+            .map(|m| m.role.as_deref() == Some("decision"))
+            .unwrap_or(false)
+}
+
+fn is_installed_decision(mdir: &Path, id: &str) -> bool {
+    is_decision_model(id)
+        || installed_catalog_metadata(mdir, id).is_some_and(|m| m.role.as_deref() == Some("decision"))
+}
+
+fn is_companion_role(role: Option<&str>) -> bool {
+    matches!(role, Some("vlm") | Some("decision"))
+}
+
+/// The installed decision companion (`role == "decision"`), if any.
+/// Honors `.active-decision` when multiple decision models coexist on disk,
+/// falling back to the first installed decision entry from directory scan.
+pub(crate) fn installed_decision_companion(mdir: &Path) -> Option<InstalledModel> {
+    let chosen_id = read_active_decision(mdir)
+        .filter(|id| is_installed_decision(mdir, id))
+        .and_then(|id| installed_model_by_id(mdir, &id));
+    let mut companion = chosen_id.or_else(|| {
+        installed_model_ids(mdir)
+            .into_iter()
+            .find(|id| is_installed_decision(mdir, id))
+            .and_then(|id| installed_model_by_id(mdir, &id))
+    })?;
+    if let Some(def) = model_def(&companion.manifest.id) {
+        companion.display_name = def.display_name.to_string();
+    }
+    Some(companion)
+}
+
 /// True when a model id names a vision-companion entry (registry or catalog
 /// role == "vlm").
 pub(crate) fn is_vlm_model(model_id: &str) -> bool {
@@ -206,8 +261,8 @@ pub(crate) enum CompanionSkip {
 impl std::fmt::Display for CompanionSkip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CompanionSkip::Disabled => write!(f, "disabled (NEOMIND_BUILTIN_VLM=off)"),
-            CompanionSkip::NotInstalled => write!(f, "no vision companion installed"),
+            CompanionSkip::Disabled => write!(f, "companion disabled"),
+            CompanionSkip::NotInstalled => write!(f, "no companion installed"),
             CompanionSkip::LowRam {
                 available_mb,
                 need_mb,
@@ -598,7 +653,7 @@ pub fn installed_model(mdir: &Path) -> Option<(BuiltinModelDef, ModelManifest)> 
             .find(|d| d.manifest.id == active)
             .cloned()
             .or_else(|| catalog_only_def(mdir, &active));
-        if let Some(def) = def.filter(|d| d.role != Some("vlm"))
+        if let Some(def) = def.filter(|d| !is_companion_role(d.role))
             && let Ok(Some(manifest)) = load_manifest(mdir, &def.manifest.id)
             && manifest.all_required_files_exist(mdir)
         {
@@ -611,7 +666,7 @@ pub fn installed_model(mdir: &Path) -> Option<(BuiltinModelDef, ModelManifest)> 
     }
     BUILTIN_MODELS
         .iter()
-        .filter(|d| d.role != Some("vlm"))
+        .filter(|d| !is_companion_role(d.role))
         .find_map(|def| {
             let manifest = load_manifest(mdir, &def.manifest.id).ok().flatten()?;
             manifest
@@ -654,7 +709,8 @@ pub fn installed_model(mdir: &Path) -> Option<(BuiltinModelDef, ModelManifest)> 
                     .and_then(|m| m.modified())
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                 if best.as_ref().is_none_or(|(_, _, best_t)| mtime >= *best_t)
-                    && let Some(def) = catalog_only_def(mdir, &id).filter(|d| d.role != Some("vlm"))
+                    && let Some(def) =
+                        catalog_only_def(mdir, &id).filter(|d| !is_companion_role(d.role))
                 {
                     best = Some((def, manifest, mtime));
                 }
@@ -685,6 +741,26 @@ pub fn write_active_model(mdir: &Path, id: &str) {
 
 pub fn clear_active_model(mdir: &Path) {
     let _ = std::fs::remove_file(mdir.join(ACTIVE_MODEL_FILE));
+}
+
+/// The id of the active decision companion (`/v1/systemone`) when multiple
+/// decision models are installed on disk.
+const ACTIVE_DECISION_FILE: &str = ".active-decision";
+
+pub fn read_active_decision(mdir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(mdir.join(ACTIVE_DECISION_FILE)).ok()?;
+    let id = raw.trim().to_string();
+    (!id.is_empty()).then_some(id)
+}
+
+pub fn write_active_decision(mdir: &Path, id: &str) {
+    if let Err(e) = std::fs::write(mdir.join(ACTIVE_DECISION_FILE), format!("{id}\n")) {
+        tracing::warn!(error = %e, id, "builtin llm: failed to persist active-decision pointer");
+    }
+}
+
+pub fn clear_active_decision(mdir: &Path) {
+    let _ = std::fs::remove_file(mdir.join(ACTIVE_DECISION_FILE));
 }
 
 /// Every builtin model whose files are on disk (for the status/picker UI).
@@ -798,8 +874,8 @@ pub fn installed_model_any(mdir: &Path) -> Option<InstalledModel> {
                 continue;
             }
             if builtin_ids.contains(id)
-                || installed_catalog_metadata(mdir, id)
-                    .is_some_and(|c| c.role.as_deref() == Some("vlm"))
+                || is_installed_vlm(mdir, id)
+                || is_installed_decision(mdir, id)
             {
                 continue;
             }
@@ -1187,7 +1263,12 @@ pub async fn import_local_handler(
             "not a file or model directory: {path}"
         )));
     }
-    import_gguf_from_path(&state, src).await
+    let role = req
+        .get("role")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    import_gguf_from_path(&state, src, role).await
 }
 
 /// Discover constituent files of an RKNN3 model directory (`*.rknn`, `*.weight`,
@@ -1345,6 +1426,8 @@ async fn import_rknn3_from_dir(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let is_vlm_companion = role.as_deref() == Some("vlm");
+    let is_decision_companion = role.as_deref() == Some("decision");
+    let is_any_companion = is_vlm_companion || is_decision_companion;
     let device_id = req
         .get("device_id")
         .and_then(|v| v.as_str())
@@ -1354,7 +1437,7 @@ async fn import_rknn3_from_dir(
     let default_thinking = req
         .get("thinking")
         .and_then(|v| v.as_bool())
-        .unwrap_or(!is_vlm_companion);
+        .unwrap_or(!is_any_companion);
     let display_name = req
         .get("name")
         .and_then(|v| v.as_str())
@@ -1452,9 +1535,21 @@ async fn import_rknn3_from_dir(
         },
         notes: format!("Rockchip RKNPU3 local package ({})", src.display()),
         recommended: false,
-        temperature: Some(if is_vlm_companion { 0.1 } else { 0.6 }),
-        top_p: Some(if is_vlm_companion { 0.95 } else { 0.85 }),
-        top_k: Some(if is_vlm_companion { 40 } else { 20 }),
+        temperature: if is_decision_companion {
+            None
+        } else {
+            Some(if is_vlm_companion { 0.1 } else { 0.6 })
+        },
+        top_p: if is_decision_companion {
+            None
+        } else {
+            Some(if is_vlm_companion { 0.95 } else { 0.85 })
+        },
+        top_k: if is_decision_companion {
+            None
+        } else {
+            Some(if is_vlm_companion { 40 } else { 20 })
+        },
         min_p: None,
         repeat_penalty: None,
         mmproj: None,
@@ -1476,11 +1571,53 @@ async fn import_rknn3_from_dir(
     let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
     let cfg = BuiltinConfig::from_env();
     let spawned_endpoint = if cfg.stopped {
-        if !is_vlm_companion {
+        if !is_any_companion {
             write_active_model(&mdir, &id);
+        } else if is_decision_companion {
+            write_active_decision(&mdir, &id);
         }
         let _ = std::fs::remove_dir_all(&backup_dir);
         None
+    } else if is_decision_companion {
+        let prev_active_decision = read_active_decision(&mdir);
+        write_active_decision(&mdir, &id);
+        if super::server::health_check(cfg.decision_port).await {
+            kill_process_on_port(cfg.decision_port);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        match get_instance_manager() {
+            Ok(manager) => {
+                match spawn_decision_companion_server(&state.data_dir, &cfg, &manager).await {
+                    Ok(endpoint) => {
+                        let _ = std::fs::remove_dir_all(&backup_dir);
+                        Some(endpoint)
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_dir_all(&model_dir);
+                        if had_existing {
+                            let _ = std::fs::rename(&backup_dir, &model_dir);
+                        }
+                        if let Some(prev) = prev_active_decision.as_deref() {
+                            write_active_decision(&mdir, prev);
+                        } else {
+                            clear_active_decision(&mdir);
+                        }
+                        if let Ok(manager) = get_instance_manager() {
+                            let _ =
+                                ensure_decision_companion(&state.data_dir, &cfg, &manager).await;
+                        }
+                        return Err(ErrorResponse::internal(format!(
+                            "imported rknn3 decision companion could not start ({e}) — rolled back"
+                        )));
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(ErrorResponse::internal(format!(
+                    "instance manager unavailable ({e}) — rknn3 decision companion installed but not started"
+                )));
+            }
+        }
     } else if is_vlm_companion {
         if super::server::health_check(cfg.vlm_port).await {
             kill_process_on_port(cfg.vlm_port);
@@ -1567,7 +1704,13 @@ async fn import_rknn3_from_dir(
         "role": role,
         "vision": has_vision,
         "device_id": device_id,
-        "port": if is_vlm_companion { cfg.vlm_port } else { cfg.port },
+        "port": if is_decision_companion {
+            cfg.decision_port
+        } else if is_vlm_companion {
+            cfg.vlm_port
+        } else {
+            cfg.port
+        },
         "ctx": ctx,
         "quant": manifest.quant,
         "installed": true,
@@ -1657,7 +1800,7 @@ pub async fn upload_model_handler(
 
     // Import from the temp path; drop guard cleans up `tmp_guard.0` if it was
     // copied (or if import failed before rename).
-    let result = import_gguf_from_path(&state, &tmp_guard.0).await;
+    let result = import_gguf_from_path(&state, &tmp_guard.0, None).await;
     drop(tmp_guard);
     // Also sweep any leftovers from failed older uploads (best-effort).
     // Expire only STALE leftovers (>24h by mtime). Sweeping every file in
@@ -1679,13 +1822,36 @@ pub async fn upload_model_handler(
     result
 }
 
+/// Normalize and validate the optional `role` parameter for single-file GGUF imports.
+fn normalize_gguf_import_role(requested_role: Option<&str>) -> Result<Option<String>, String> {
+    match requested_role
+        .map(|r| r.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("") | Some("main") => Ok(None),
+        Some("decision") => Ok(Some("decision".to_string())),
+        Some("vlm") => Err(
+            "importing a single GGUF file as a vision companion (vlm) is not supported without a \
+             matching mmproj projector — download a VLM from the catalog or import an RKNN3 directory"
+                .to_string(),
+        ),
+        Some(other) => Err(format!(
+            "invalid role '{other}' (expected 'main', 'vlm', or 'decision')"
+        )),
+    }
+}
+
 /// Shared import pipeline: validate the GGUF at `src`, copy it into
-/// `data/models/<id>/`, write the manifest, restart the builtin server on
-/// the imported model — rolling back to the previous model on any failure.
+/// `data/models/<id>/`, write the manifest, and start either the main builtin
+/// server or (for `role == "decision"`) the decision companion port — rolling
+/// back to the previous model on any failure.
 async fn import_gguf_from_path(
     state: &crate::server::types::ServerState,
     src: &Path,
+    requested_role: Option<&str>,
 ) -> HandlerResult<serde_json::Value> {
+    let role = normalize_gguf_import_role(requested_role).map_err(ErrorResponse::bad_request)?;
+    let is_decision = role.as_deref() == Some("decision");
     let meta = super::gguf::parse_gguf(src)
         .map_err(|e| ErrorResponse::bad_request(format!("not a valid GGUF: {e}")))?;
 
@@ -1786,6 +1952,113 @@ async fn import_gguf_from_path(
             let _ = std::fs::rename(&backup_dir, mdir.join(&id));
         }
         return Err(ErrorResponse::internal(format!("manifest: {e}")));
+    }
+
+    if is_decision {
+        let display_name = meta.name.clone().unwrap_or_else(|| id.clone());
+        let file_size_bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        let file_size_mb = (file_size_bytes / (1024 * 1024)) as u32;
+        let cat_snap = super::catalog::CatalogModel {
+            id: id.clone(),
+            display_name: display_name.clone(),
+            file_name: file_name.clone(),
+            sha256: manifest.sha256.clone(),
+            quant: manifest.quant.clone(),
+            format: MODEL_FORMAT_GGUF.to_string(),
+            target_hardware: None,
+            min_runtime: None,
+            hf_repo: String::new(),
+            hf_file: String::new(),
+            size_bytes: file_size_bytes,
+            default_ctx: 4096,
+            max_ctx: Some(8192),
+            default_thinking: false,
+            min_ram_mb: (file_size_mb + 512).max(1024),
+            notes: format!("Local GGUF decision model ({})", src.display()),
+            recommended: false,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            min_p: None,
+            repeat_penalty: None,
+            mmproj: None,
+            role: Some("decision".to_string()),
+            files: None,
+            device_id: None,
+        };
+        if let Err(e) = save_catalog_metadata(&mdir, &cat_snap) {
+            let _ = std::fs::remove_dir_all(mdir.join(&id));
+            if had_existing {
+                let _ = std::fs::rename(&backup_dir, mdir.join(&id));
+            }
+            return Err(ErrorResponse::internal(format!("metadata: {e}")));
+        }
+
+        let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
+        let cfg = BuiltinConfig::from_env();
+        let prev_active_decision = read_active_decision(&mdir);
+        write_active_decision(&mdir, &id);
+        let spawned_endpoint = if cfg.stopped {
+            let _ = std::fs::remove_dir_all(&backup_dir);
+            tracing::info!(
+                model = %id,
+                "builtin llm: engine deliberately stopped — decision import kept on disk, not started"
+            );
+            None
+        } else {
+            if super::server::health_check(cfg.decision_port).await {
+                kill_process_on_port(cfg.decision_port);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            match get_instance_manager() {
+                Ok(manager) => {
+                    match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
+                        Ok(endpoint) => {
+                            let _ = std::fs::remove_dir_all(&backup_dir);
+                            Some(endpoint)
+                        }
+                        Err(skip) => {
+                            tracing::warn!(
+                                reason = %skip,
+                                model = %id,
+                                "builtin llm: decision import spawn failed — rolling back"
+                            );
+                            let _ = std::fs::remove_dir_all(mdir.join(&id));
+                            if had_existing {
+                                let _ = std::fs::rename(&backup_dir, mdir.join(&id));
+                            }
+                            if let Some(prev) = prev_active_decision.as_deref() {
+                                write_active_decision(&mdir, prev);
+                            } else {
+                                clear_active_decision(&mdir);
+                            }
+                            let _ =
+                                ensure_decision_companion(&state.data_dir, &cfg, &manager).await;
+                            return Err(ErrorResponse::internal(format!(
+                                "imported decision model could not start ({skip}) — rolled back"
+                            )));
+                        }
+                    }
+                }
+                Err(e) => {
+                    return Err(ErrorResponse::internal(format!(
+                        "instance manager unavailable ({e}) — decision model files installed but not started; run /restart?decision_only=true"
+                    )));
+                }
+            }
+        };
+
+        return ok(json!({
+            "success": true,
+            "model_id": id,
+            "name": display_name,
+            "role": "decision",
+            "ctx": 4096,
+            "quant": manifest.quant,
+            "arch": meta.architecture,
+            "installed": true,
+            "endpoint": spawned_endpoint,
+        }));
     }
 
     // Free the port the previous model's server may still hold, then spawn the
@@ -1947,6 +2220,36 @@ pub async fn status_handler(
         }
     };
 
+    let decision_companion = if !cfg.decision_enabled {
+        serde_json::Value::Null
+    } else {
+        match installed_decision_companion(&mdir) {
+            Some(c) => {
+                let inst_ctx = get_instance_manager()
+                    .ok()
+                    .and_then(|m| {
+                        m.list_instances()
+                            .into_iter()
+                            .find(|i| is_decision_instance_id(&i.id))
+                            .map(|i| i.capabilities.max_context)
+                    })
+                    .filter(|c| *c > 0)
+                    .or(cfg.decision_ctx)
+                    .or(Some(c.default_ctx as usize));
+                json!({
+                    "model_id": c.manifest.id,
+                    "name": c.display_name,
+                    "port": cfg.decision_port,
+                    "running": health_check(cfg.decision_port).await,
+                    "ctx": inst_ctx,
+                    "parallel": 1,
+                    "gpu_offload": super::vram::last_decision_on(cfg.decision_port),
+                })
+            }
+            None => serde_json::Value::Null,
+        }
+    };
+
     // Downloading overrides running/stopped/not_configured. The lock is the
     // authoritative single-flight gate (per the task design decision); the
     // atomic covers the brief window between lock acquisition and the spawned
@@ -1961,6 +2264,7 @@ pub async fn status_handler(
             "model_id": dl_id,
             "server_state": "downloading",
             "companion": companion,
+            "decision": decision_companion,
             "runtime": runtime,
             "downloaded_bytes": downloaded,
             "total_bytes": if total > 0 { json!(total) } else { serde_json::Value::Null },
@@ -1973,6 +2277,7 @@ pub async fn status_handler(
             "model_id": serde_json::Value::Null,
             "server_state": "not_configured",
             "companion": companion,
+            "decision": decision_companion,
             "runtime": runtime,
             "downloaded_bytes": serde_json::Value::Null,
             "total_bytes": serde_json::Value::Null,
@@ -2062,6 +2367,7 @@ pub async fn status_handler(
         "available_ram_mb": available_mb,
         "total_ram_mb": total_mb,
         "companion": companion,
+        "decision": decision_companion,
     }))
 }
 
@@ -2094,14 +2400,14 @@ fn select_default_model_id(
         base.iter()
             .find(|d| {
                 d.format == MODEL_FORMAT_RKNN3
-                    && d.role.as_deref() != Some("vlm")
+                    && !is_companion_role(d.role.as_deref())
                     && d.recommended
                     && super::catalog::evaluate_model_eligibility(d, host_hw, active_rknn3).eligible
             })
             .or_else(|| {
                 base.iter().find(|d| {
                     d.format == MODEL_FORMAT_RKNN3
-                        && d.role.as_deref() != Some("vlm")
+                        && !is_companion_role(d.role.as_deref())
                         && super::catalog::evaluate_model_eligibility(d, host_hw, active_rknn3)
                             .eligible
                 })
@@ -2164,6 +2470,8 @@ pub async fn models_handler(
     let main_rss_mb = super::server::live_llama_rss_bytes_on_port(cfg.port) / (1024 * 1024);
     let companion_rss_mb =
         super::server::live_llama_rss_bytes_on_port(cfg.vlm_port) / (1024 * 1024);
+    let decision_rss_mb =
+        super::server::live_llama_rss_bytes_on_port(cfg.decision_port) / (1024 * 1024);
     let host_hw = detect_host_hardware();
     let active_rknn3 = super::runtime_manager::effective_variant() == RuntimeVariant::Rknn3;
     let active_format = if active_rknn3 {
@@ -2187,6 +2495,8 @@ pub async fn models_handler(
             let elig = super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3);
             let budget_mb = if d.role.as_deref() == Some("vlm") {
                 available_mb.saturating_add(companion_rss_mb)
+            } else if d.role.as_deref() == Some("decision") {
+                available_mb.saturating_add(decision_rss_mb)
             } else {
                 available_mb.saturating_add(main_rss_mb)
             };
@@ -2415,7 +2725,7 @@ pub async fn download_handler(
             .iter()
             .find(|d| {
                 d.format == MODEL_FORMAT_RKNN3
-                    && d.role.as_deref() != Some("vlm")
+                    && !is_companion_role(d.role.as_deref())
                     && d.recommended
                     && super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3)
                         .eligible
@@ -2423,7 +2733,7 @@ pub async fn download_handler(
             .or_else(|| {
                 cat.iter().find(|d| {
                     d.format == MODEL_FORMAT_RKNN3
-                        && d.role.as_deref() != Some("vlm")
+                        && !is_companion_role(d.role.as_deref())
                         && super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3)
                             .eligible
                 })
@@ -2457,10 +2767,14 @@ pub async fn download_handler(
     // resolve_mmproj_source). None = text-only model.
     let mmproj_src = resolve_mmproj_source(&def);
     let quant_label = def.quant.clone();
-    // Role split: a vlm entry becomes the vision companion (own port, own
-    // instance, never the active chat model) — every spawn/switch action
-    // below must route accordingly.
-    let is_vlm = def.role.as_deref() == Some("vlm");
+    // Role split: `vlm` and `decision` entries become companions (own port, own
+    // instance, never the active chat model).
+    let companion_role = def
+        .role
+        .clone()
+        .filter(|r| is_companion_role(Some(r.as_str())));
+    let is_vlm = companion_role.as_deref() == Some("vlm");
+    let is_decision = companion_role.as_deref() == Some("decision");
     let mdir = models_dir(&state.data_dir);
     let dest = mdir.join(&def.id).join(&file_name);
 
@@ -2505,15 +2819,35 @@ pub async fn download_handler(
     if on_disk {
         // Companion on-disk = "make sure it runs", never a main-model
         // switch: the active-model pointer and the main port are untouched.
-        if is_vlm {
+        if is_vlm || is_decision {
+            let switching_decision =
+                is_decision && read_active_decision(&mdir).as_deref() != Some(def.id.as_str());
+            if is_decision {
+                write_active_decision(&mdir, &def.id);
+            }
             if !cfg.stopped {
                 if let Ok(manager) = get_instance_manager() {
-                    match ensure_companion(&state.data_dir, &cfg, &manager).await {
-                        Ok(ep) => {
-                            tracing::info!(endpoint = %ep, "builtin llm: vision companion running after install request")
+                    if is_decision {
+                        if switching_decision && health_check(cfg.decision_port).await {
+                            kill_process_on_port(cfg.decision_port);
+                            tokio::time::sleep(Duration::from_millis(300)).await;
                         }
-                        Err(skip) => {
-                            tracing::warn!(reason = %skip, "builtin llm: vision companion not running")
+                        match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
+                            Ok(ep) => {
+                                tracing::info!(endpoint = %ep, "builtin llm: decision companion running after install request")
+                            }
+                            Err(skip) => {
+                                tracing::warn!(reason = %skip, "builtin llm: decision companion not running")
+                            }
+                        }
+                    } else {
+                        match ensure_companion(&state.data_dir, &cfg, &manager).await {
+                            Ok(ep) => {
+                                tracing::info!(endpoint = %ep, "builtin llm: vision companion running after install request")
+                            }
+                            Err(skip) => {
+                                tracing::warn!(reason = %skip, "builtin llm: vision companion not running")
+                            }
                         }
                     }
                 }
@@ -2527,7 +2861,8 @@ pub async fn download_handler(
                 "already_running": false,
                 "already_installed": true,
                 "switched": false,
-                "companion": true
+                "companion": true,
+                "role": companion_role,
             }));
         }
         let switching = read_active_model(&mdir).as_deref() != Some(def.id.as_str());
@@ -2627,7 +2962,7 @@ pub async fn download_handler(
                 runtime_metadata: def.clone(),
                 mmproj_src: mmproj_src_task,
                 rknn3_files: rknn3_plan,
-                companion: is_vlm,
+                companion_role,
             },
             _active,
         )
@@ -2654,7 +2989,7 @@ struct DownloadJob {
     format: String,
     mmproj_src: Option<(String, String, String)>,
     rknn3_files: Vec<(ModelPackageFile, String)>,
-    companion: bool,
+    companion_role: Option<String>,
 }
 
 async fn run_builtin_download(
@@ -2673,8 +3008,9 @@ async fn run_builtin_download(
         format: model_format,
         mmproj_src,
         rknn3_files,
-        companion,
+        companion_role,
     } = job;
+    let companion = companion_role.is_some();
     let model_id = model_id.as_str();
     let dest = dest.as_path();
     let url = url.as_str();
@@ -2910,7 +3246,24 @@ async fn run_builtin_download(
                 tracing::info!(model = %model_id,
                     "builtin llm: engine deliberately stopped — model kept on disk, not started");
             } else if let Ok(manager) = get_instance_manager() {
-                if companion {
+                if companion_role.as_deref() == Some("decision") {
+                    let prev_decision = read_active_decision(&mdir);
+                    write_active_decision(&mdir, model_id);
+                    if prev_decision.as_deref() != Some(model_id)
+                        && health_check(cfg.decision_port).await
+                    {
+                        kill_process_on_port(cfg.decision_port);
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                    match ensure_decision_companion(&state.data_dir, cfg, &manager).await {
+                        Ok(endpoint) => {
+                            tracing::info!(endpoint = %endpoint, "builtin llm: decision companion started after download")
+                        }
+                        Err(skip) => {
+                            tracing::warn!(reason = %skip, "builtin llm: decision companion not started after download")
+                        }
+                    }
+                } else if companion_role.as_deref() == Some("vlm") {
                     match ensure_companion(&state.data_dir, cfg, &manager).await {
                         Ok(endpoint) => {
                             tracing::info!(endpoint = %endpoint, "builtin llm: vision companion started after download")
@@ -3054,6 +3407,9 @@ async fn spawn_builtin_server(
                     device_id: rk.device_id,
                     model_alias: installed.display_name.clone(),
                     thinking: installed.default_thinking,
+                    mode: None,
+                    keep_vision: false,
+                    decision_temp: None,
                 }),
             )
         } else {
@@ -3112,6 +3468,7 @@ async fn spawn_builtin_server(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        ubatch_size: None,
         rknn3,
     };
     let mut proc = LlamaServerProcess::spawn(&server_cfg)?;
@@ -3321,6 +3678,9 @@ async fn spawn_companion_server(
                 device_id: rk.device_id,
                 model_alias: installed.display_name.clone(),
                 thinking: installed.default_thinking,
+                mode: None,
+                keep_vision: false,
+                decision_temp: None,
             }),
         )
     } else {
@@ -3382,6 +3742,7 @@ async fn spawn_companion_server(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        ubatch_size: None,
         rknn3,
     };
     let mut proc = match LlamaServerProcess::spawn(&server_cfg) {
@@ -3502,6 +3863,276 @@ pub(crate) async fn ensure_companion(
     }
 
     spawn_companion_server(data_dir, cfg, manager).await
+}
+
+/// Spawn the installed decision companion (`role == "decision"`) on
+/// `cfg.decision_port` and register `builtin-decision-<id>`.
+///
+/// Topology A: always runs in its own server process (`--mode decision` for
+/// RKNN3, `--ubatch-size <ctx>` for GGUF `llama-server`). Never calls
+/// `set_active`.
+/// True when an RKNN3 `device_id` names the host SoC's native NPU (`"native"`),
+/// normalizing surrounding whitespace and ASCII casing consistently across RAM
+/// sizing and `keep_vision` selection.
+fn is_rknn3_native_device(device_id: Option<&str>) -> bool {
+    device_id.is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
+}
+
+async fn spawn_decision_companion_server(
+    data_dir: &Path,
+    cfg: &BuiltinConfig,
+    manager: &LlmBackendInstanceManager,
+) -> Result<String, CompanionSkip> {
+    if !cfg.decision_enabled {
+        return Err(CompanionSkip::Disabled);
+    }
+    let mdir = models_dir(data_dir);
+    let installed = installed_decision_companion(&mdir).ok_or(CompanionSkip::NotInstalled)?;
+
+    const DECISION_HEADROOM_MB: u64 = 512;
+    let need_mb = if installed.manifest.is_rknn3() {
+        if is_rknn3_native_device(installed.manifest.device_id.as_deref()) {
+            384
+        } else {
+            // Non-native RKNN3 targets (e.g. PCIe RK1828) run in card DDR rather than
+            // host RAM: Intern-Decision-0.8B with keep_vision=on uses ~621 MB card DDR
+            // (leaving ~660 MB free alongside Spark-1.7B's 1280 MB free DDR; 4B main
+            // models leave tighter DDR headroom).
+            0
+        }
+    } else {
+        let mmproj_mb = installed
+            .manifest
+            .mmproj_path(&mdir)
+            .filter(|p| p.exists())
+            .map(|p| metadata_len_mb(&p))
+            .unwrap_or(0);
+        metadata_len_mb(&installed.manifest.model_path(&mdir)) + mmproj_mb + DECISION_HEADROOM_MB
+    };
+    let (_total_mb, available_mb) = memory_snapshot_mb();
+    if !companion_ram_ok(available_mb, need_mb) {
+        tracing::warn!(
+            model = %installed.manifest.id,
+            available_mb, need_mb,
+            "builtin llm: decision companion skipped — not enough RAM"
+        );
+        return Err(CompanionSkip::LowRam {
+            available_mb,
+            need_mb,
+        });
+    }
+
+    let endpoint = format!("http://127.0.0.1:{}", cfg.decision_port);
+    if health_check(cfg.decision_port).await {
+        let ours = manager.list_instances().iter().any(|i| {
+            is_decision_instance_id(&i.id) && i.endpoint.as_deref() == Some(endpoint.as_str())
+        });
+        if ours {
+            return Ok(endpoint);
+        }
+        return Err(CompanionSkip::PortBusy(cfg.decision_port));
+    }
+
+    let binary = match ensure_runtime_for_format(data_dir, &installed.manifest.format).await {
+        Ok(b) => b,
+        Err(e) => {
+            return Err(CompanionSkip::Other(format!(
+                "runtime unavailable ({}): {e}",
+                installed.manifest.format
+            )));
+        }
+    };
+    if !installed.manifest.all_required_files_exist(&mdir) {
+        return Err(CompanionSkip::NotInstalled);
+    }
+
+    let ctx = cfg.decision_ctx.unwrap_or(installed.default_ctx.max(512) as usize);
+    let (model_path, mmproj, rknn3_has_vision, ngl, ubatch_size, rknn3) =
+        if installed.manifest.is_rknn3() {
+            let Some(rk) = installed.manifest.rknn3_package_paths(&mdir) else {
+                return Err(CompanionSkip::NotInstalled);
+            };
+            let has_vision = rk.vision.as_ref().is_some_and(|p| p.exists());
+            (
+                rk.model.clone(),
+                None,
+                has_vision,
+                None,
+                None,
+                Some(Rknn3LaunchFiles {
+                    model: rk.model,
+                    weight: rk.weight,
+                    tokenizer: rk.tokenizer,
+                    embed: rk.embed,
+                    rope: rk.rope,
+                    vision: rk.vision,
+                    vision_weight: rk.vision_weight,
+                    audio: rk.audio,
+                    device_id: rk.device_id.clone().or_else(|| Some("native".to_string())),
+                    model_alias: installed.display_name.clone(),
+                    thinking: false,
+                    mode: Some("decision".to_string()),
+                    // Keep vision resident on RK1828 coprocessors (931 MB free DDR ->
+                    // 660 MB free, 3.3x faster multimodal: ~882ms vs ~2855ms); keep on-demand
+                    // off on 4GB RK3572 native hosts.
+                    keep_vision: has_vision && !is_rknn3_native_device(rk.device_id.as_deref()),
+                    decision_temp: installed.temperature,
+                }),
+            )
+        } else {
+            let model_path = installed.manifest.model_path(&mdir);
+            if !model_path.exists() {
+                return Err(CompanionSkip::NotInstalled);
+            }
+            let mmproj = installed
+                .manifest
+                .mmproj_path(&mdir)
+                .filter(|p| p.exists());
+            let ngl = super::vram::resolve_spawn_ngl_async(super::vram::OwnedNglQuery {
+                explicit: cfg.decision_ngl,
+                binary: binary.clone(),
+                model_path: model_path.clone(),
+                mmproj: mmproj.clone(),
+                ctx,
+                port: cfg.decision_port,
+                kv_bytes_per_token_f16: model_def(&installed.manifest.id)
+                    .and_then(|d| d.kv_bytes_per_token),
+                kv_const_bytes: model_def(&installed.manifest.id).and_then(|d| d.kv_const_bytes),
+                kv_quant: false,
+            })
+            .await;
+            (model_path, mmproj, false, ngl, Some(ctx), None)
+        };
+
+    let has_vision_files = rknn3_has_vision || mmproj.is_some();
+    let server_cfg = LlamaServerConfig {
+        binary,
+        model: model_path,
+        port: cfg.decision_port,
+        ctx,
+        ngl,
+        threads: None,
+        temperature: installed.temperature,
+        top_p: installed.top_p,
+        top_k: installed.top_k,
+        min_p: installed.min_p,
+        repeat_penalty: installed.repeat_penalty,
+        kv_quant: false,
+        parallel: Some(1),
+        mmproj,
+        reasoning_budget: None,
+        cache_reuse: None,
+        ubatch_size,
+        rknn3,
+    };
+    let mut proc = match LlamaServerProcess::spawn(&server_cfg) {
+        Ok(p) => p,
+        Err(e) => return Err(CompanionSkip::Other(format!("decision spawn failed: {e}"))),
+    };
+    if let Err(e) = proc.wait_healthy(Duration::from_secs(60)).await {
+        let _ = proc.stop().await;
+        return Err(CompanionSkip::Other(format!("decision unhealthy: {e}")));
+    }
+    if !proc.is_alive() {
+        let _ = proc.stop().await;
+        return Err(CompanionSkip::PortBusy(cfg.decision_port));
+    }
+
+    // Probe GET /v1/models (NOT /props) for decision modalities, and query
+    // live `/props` n_ctx (falling back to requested spawn `ctx`) so status
+    // reports the actual runtime context window instead of `n_ctx_train`.
+    let effective_ctx = effective_spawn_ctx(cfg.decision_port, ctx).await;
+    let probed = neomind_agent::llm_backends::probe_decision_capabilities(&endpoint, None).await;
+    let decision_cap = match probed {
+        Some(c) => neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: c.decision_only,
+            supports_vision: c.supports_vision || has_vision_files,
+            max_ctx: Some(effective_ctx),
+            primitives: c.primitives,
+        },
+        None => neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: has_vision_files,
+            max_ctx: Some(effective_ctx),
+            primitives: vec!["noul".into(), "choice".into(), "score".into()],
+        },
+    };
+
+    let inst_id = decision_instance_id(&installed.manifest.id);
+    let mut instance = match manager.get_instance(&inst_id) {
+        Some(mut i) => {
+            i.endpoint = Some(endpoint.clone());
+            i
+        }
+        None => LlmBackendInstance::new(
+            inst_id.clone(),
+            installed.display_name.clone(),
+            LlmBackendType::LlamaCpp,
+        ),
+    };
+    instance.is_builtin = true;
+    instance.name = installed.display_name.clone();
+    instance.thinking_is_integral = false;
+    instance.thinking_enabled = false;
+    instance.endpoint = Some(endpoint.clone());
+    instance.model = installed.manifest.id.clone();
+    instance.capabilities.supports_streaming = false;
+    instance.capabilities.supports_tools = false;
+    instance.capabilities.supports_thinking = false;
+    instance.capabilities.supports_multimodal = decision_cap.supports_vision;
+    instance.capabilities.multimodal_source = Some("runtime_api".to_string());
+    instance.capabilities.max_context = effective_ctx;
+    instance.capabilities.decision = Some(decision_cap);
+    instance.is_rknn3 = installed.manifest.is_rknn3();
+    let _ = manager.upsert_instance(instance).await;
+
+    tracing::info!(
+        model = %installed.manifest.id,
+        port = cfg.decision_port,
+        "builtin llm: decision companion ready"
+    );
+    Ok(endpoint)
+}
+
+/// Idempotent decision companion bring-up (mirrors `ensure_companion`).
+pub(crate) async fn ensure_decision_companion(
+    data_dir: &Path,
+    cfg: &BuiltinConfig,
+    manager: &LlmBackendInstanceManager,
+) -> Result<String, CompanionSkip> {
+    if !cfg.decision_enabled {
+        return Err(CompanionSkip::Disabled);
+    }
+    let mdir = models_dir(data_dir);
+    let chosen = installed_decision_companion(&mdir).map(|m| m.manifest.id.clone());
+
+    for inst in manager.list_instances() {
+        if !is_decision_instance_id(&inst.id) {
+            continue;
+        }
+        let stale = match (&chosen, &inst.model) {
+            (Some(c), m) => m != c,
+            (None, _) => true,
+        } || installed_model_by_id(&mdir, &inst.model)
+            .map(|m| !is_installed_decision(&mdir, &m.manifest.id))
+            .unwrap_or(true);
+        if stale {
+            tracing::info!(instance = %inst.id, "builtin llm: removing stale decision instance");
+            let _ = manager.force_remove_instance(&inst.id).await;
+        }
+    }
+
+    if health_check(cfg.decision_port).await {
+        let endpoint = format!("http://127.0.0.1:{}", cfg.decision_port);
+        let ours = manager.list_instances().iter().any(|i| {
+            is_decision_instance_id(&i.id) && i.endpoint.as_deref() == Some(endpoint.as_str())
+        });
+        if ours {
+            return Ok(endpoint);
+        }
+    }
+
+    spawn_decision_companion_server(data_dir, cfg, manager).await
 }
 
 /// Parse listening socket inodes from Linux `/proc/net/tcp` or `/proc/net/tcp6`
@@ -3858,6 +4489,40 @@ pub async fn delete_model_handler(
         return ok(json!({ "deleted": deleted, "model_id": model_id, "companion": true }));
     }
 
+    if is_installed_decision(&mdir, &model_id) {
+        if health_check(cfg.decision_port).await {
+            tracing::info!(
+                port = cfg.decision_port,
+                "builtin llm: stopping decision companion for delete"
+            );
+            kill_process_on_port(cfg.decision_port);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        if let Ok(manager) = get_instance_manager() {
+            let id = decision_instance_id(&model_id);
+            if manager.get_instance(&id).is_some()
+                && let Err(e) = manager.force_remove_instance(&id).await
+            {
+                return Err(ErrorResponse::internal(format!(
+                    "Failed to remove decision companion instance: {e}"
+                )));
+            }
+        }
+        let model_dir = mdir.join(&model_id);
+        let deleted = match std::fs::remove_dir_all(&model_dir) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %model_dir.display(), "builtin llm: failed to remove decision companion dir");
+                false
+            }
+        };
+        if deleted && read_active_decision(&mdir).as_deref() == Some(model_id.as_str()) {
+            clear_active_decision(&mdir);
+        }
+        return ok(json!({ "deleted": deleted, "model_id": model_id, "companion": true, "role": "decision" }));
+    }
+
     // Multi-model coexistence: only stop the main llama-server and remove the
     // shared `builtin` backend instance when deleting the ACTIVE main model (or
     // the last remaining main model). Deleting an inactive secondary main model
@@ -3865,7 +4530,7 @@ pub async fn delete_model_handler(
     let active_main_id = read_active_model(&mdir);
     let main_installed: Vec<String> = installed_model_ids(&mdir)
         .into_iter()
-        .filter(|id| !is_installed_vlm(&mdir, id))
+        .filter(|id| !is_installed_vlm(&mdir, id) && !is_installed_decision(&mdir, id))
         .collect();
     let is_active_main = active_main_id.as_deref() == Some(model_id.as_str())
         || (active_main_id.is_none()
@@ -3974,6 +4639,11 @@ pub async fn restart_handler(
                     "a vision companion cannot be selected as the main model",
                 ));
             }
+            if is_installed_decision(&mdir_switch, &want) {
+                return Err(ErrorResponse::bad_request(
+                    "a decision companion cannot be selected as the main model",
+                ));
+            }
 
             read_active_model(&mdir_switch).as_deref() != Some(want.as_str())
         }
@@ -4034,7 +4704,15 @@ pub async fn restart_handler(
             }
         }
     }
-    if !cfg.enabled {
+    let decision_only_requested = params
+        .get("decision_only")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if decision_only_requested && !cfg.decision_enabled {
+        return Err(ErrorResponse::bad_request(
+            "builtin decision companion disabled (NEOMIND_BUILTIN_DECISION=off)",
+        ));
+    }
+    if !decision_only_requested && !cfg.enabled {
         return Err(ErrorResponse::bad_request(
             "builtin LLM disabled (NEOMIND_BUILTIN_LLM=off)",
         ));
@@ -4056,10 +4734,12 @@ pub async fn restart_handler(
     // entirely (upstream default: 4 slots, unified KV); kv=f16 disables
     // the q8_0 KV + flash-attention default.
     let mut engine_change_requested = restarting_from_stop;
+    let mut explicit_main_knob = model_change_requested || params.contains_key("ctx");
     if let Some(p_str) = params.get("parallel") {
         match p_str.trim().parse::<usize>() {
             Ok(0) => {
                 engine_change_requested |= cfg.parallel.is_some();
+                explicit_main_knob |= cfg.parallel.is_some();
 
                 cfg.parallel = None;
                 overrides.parallel = Some(0);
@@ -4067,6 +4747,7 @@ pub async fn restart_handler(
             }
             Ok(n) if (1..=16).contains(&n) => {
                 engine_change_requested |= cfg.parallel != Some(n);
+                explicit_main_knob |= cfg.parallel != Some(n);
 
                 cfg.parallel = Some(n);
                 overrides.parallel = Some(n);
@@ -4083,6 +4764,7 @@ pub async fn restart_handler(
         match kv_str.trim().to_ascii_lowercase().as_str() {
             "q8_0" | "q8" => {
                 engine_change_requested |= !cfg.kv_quant;
+                explicit_main_knob |= !cfg.kv_quant;
 
                 cfg.kv_quant = true;
                 overrides.kv_quant = Some(true);
@@ -4090,6 +4772,7 @@ pub async fn restart_handler(
             }
             "f16" | "off" => {
                 engine_change_requested |= cfg.kv_quant;
+                explicit_main_knob |= cfg.kv_quant;
 
                 cfg.kv_quant = false;
                 overrides.kv_quant = Some(false);
@@ -4107,6 +4790,7 @@ pub async fn restart_handler(
         let v = v.trim();
         if v.eq_ignore_ascii_case("auto") || v.is_empty() {
             engine_change_requested = true;
+            explicit_main_knob = true;
 
             cfg.ngl = None;
             overrides.ngl = None;
@@ -4116,6 +4800,7 @@ pub async fn restart_handler(
             match v.parse::<u16>() {
                 Ok(n) => {
                     engine_change_requested |= cfg.ngl != Some(n);
+                    explicit_main_knob |= cfg.ngl != Some(n);
 
                     cfg.ngl = Some(n);
                     overrides.ngl = Some(n);
@@ -4219,13 +4904,50 @@ pub async fn restart_handler(
         }
     }
 
+    let main_settings_changed = if decision_only_requested && !explicit_main_knob {
+        false
+    } else {
+        engine_change_requested || model_change_requested
+    };
     let scope = restart_scope(
         &cfg,
         params.get("ctx").and_then(|v| v.trim().parse().ok()),
-        engine_change_requested || model_change_requested,
+        main_settings_changed,
         vlm_change_requested,
+        decision_only_requested,
     )
     .await;
+
+    // Decision companion restart alone: bounce ONLY cfg.decision_port — works
+    // whether the main builtin model is healthy or absent (cloud main model).
+    if scope == RestartScope::DecisionOnly {
+        let manager = get_manager()?;
+        if health_check(cfg.decision_port).await {
+            kill_process_on_port(cfg.decision_port);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
+            Ok(ep) => {
+                return ok(json!({
+                    "restarted": true,
+                    "already_running": false,
+                    "decision_endpoint": ep,
+                    "decision_only": true,
+                    "decision_restarted": true,
+                }));
+            }
+            Err(CompanionSkip::NotInstalled) => {
+                return Err(ErrorResponse::not_found(
+                    "decision companion restart failed: not installed",
+                ));
+            }
+            Err(skip) => {
+                return Err(ErrorResponse::internal(format!(
+                    "decision companion restart failed: {skip}"
+                )));
+            }
+        }
+    }
 
     // Companion knob change alone: respawn ONLY the companion and return —
     // no main-server bounce, no full stop_all (which would kill the main).
@@ -4292,7 +5014,7 @@ pub async fn restart_handler(
     // replacement binds, leaving an orphan that eats nvmap and confuses the
     // next restart; observed 2026-10-15), and the port kill catches
     // foreign/legacy listeners.
-    stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
+    stop_and_wait_ports(&[cfg.port, cfg.vlm_port, cfg.decision_port]).await;
 
     let manager = get_manager()?;
     match spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await {
@@ -4329,6 +5051,14 @@ pub async fn restart_handler(
                     tracing::info!(reason = %skip, "builtin llm: vision companion not restored")
                 }
             }
+            match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
+                Ok(ep) => {
+                    tracing::info!(endpoint = %ep, "builtin llm: decision companion restored after restart")
+                }
+                Err(skip) => {
+                    tracing::info!(reason = %skip, "builtin llm: decision companion not restored")
+                }
+            }
             ok(json!({ "restarted": true, "already_running": false, "endpoint": endpoint }))
         }
         Err(e) => {
@@ -4352,6 +5082,19 @@ pub async fn restart_handler(
 // ---------------------------------------------------------------------------
 // Stop (deliberate, reversible)
 // ---------------------------------------------------------------------------
+
+/// Ports managed by `stop_handler`: always includes the main port, plus
+/// companion ports only when their respective feature flags are enabled.
+pub(crate) fn stop_managed_ports(cfg: &BuiltinConfig) -> Vec<u16> {
+    let mut ports = vec![cfg.port];
+    if cfg.vlm_enabled {
+        ports.push(cfg.vlm_port);
+    }
+    if cfg.decision_enabled {
+        ports.push(cfg.decision_port);
+    }
+    ports
+}
 
 /// POST /api/builtin-llm/stop — kill the builtin llama-server processes
 /// (main + companion) WITHOUT deleting any files, and persist a `stopped`
@@ -4410,12 +5153,14 @@ pub async fn stop_handler(
     // exit and release its listening socket cleanly; also reclaim any legacy
     // NeoMind PID files while preserving unrelated foreign listeners.
     crate::builtin_llm::server::stop_all_llama_servers_and_wait(Duration::from_secs(5)).await;
-    super::state::reclaim_legacy_llama_port(cfg.port, &state.data_dir).await;
-    super::state::reclaim_legacy_llama_port(cfg.vlm_port, &state.data_dir).await;
+    let managed_ports = stop_managed_ports(&cfg);
+    for &port in &managed_ports {
+        super::state::reclaim_legacy_llama_port(port, &state.data_dir).await;
+    }
 
-    // Do not acknowledge a successful stop while either configured listener remains.
+    // Do not acknowledge a successful stop while any enabled managed listener remains.
     // Foreign listeners are preserved; report the conflict instead of killing them.
-    for port in [cfg.port, cfg.vlm_port] {
+    for &port in &managed_ports {
         if std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_err() {
             return Err(ErrorResponse::conflict(format!(
                 "cannot confirm builtin engine stopped: port {port} is still occupied; foreign listeners are left untouched"
@@ -4434,6 +5179,7 @@ pub async fn stop_handler(
     tracing::info!(
         port = cfg.port,
         vlm_port = cfg.vlm_port,
+        decision_port = cfg.decision_port,
         "builtin llm stopped by user (deliberate; bootstrap/watchdog suppressed)"
     );
     ok(json!({
@@ -4568,6 +5314,7 @@ pub(super) async fn query_server_modalities_vision(port: u16) -> Option<bool> {
 enum RestartScope {
     AlreadyRunning,
     CompanionOnly,
+    DecisionOnly,
     MainAndCompanion,
 }
 
@@ -4578,6 +5325,7 @@ async fn restart_scope(
     requested_ctx: Option<usize>,
     main_settings_changed: bool,
     companion_settings_changed: bool,
+    decision_only_requested: bool,
 ) -> RestartScope {
     let ctx_changed = if let Some(want) = requested_ctx {
         query_server_n_ctx(cfg.port).await != Some(want)
@@ -4587,6 +5335,9 @@ async fn restart_scope(
     if !main_settings_changed && !ctx_changed {
         if companion_settings_changed {
             return RestartScope::CompanionOnly;
+        }
+        if decision_only_requested {
+            return RestartScope::DecisionOnly;
         }
         if health_check(cfg.port).await {
             return RestartScope::AlreadyRunning;
@@ -4677,7 +5428,10 @@ fn get_manager() -> Result<Arc<LlmBackendInstanceManager>, ErrorResponse> {
 async fn restart_builtin_engine(state: &crate::server::types::ServerState) -> Result<(), String> {
     let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
     let mdir = models_dir(&state.data_dir);
-    if installed_model(&mdir).is_none() {
+    let has_main = installed_model(&mdir).is_some();
+    let has_vlm = installed_companion(&mdir).is_some();
+    let has_decision = installed_decision_companion(&mdir).is_some();
+    if !has_main && !has_vlm && !has_decision {
         return Ok(()); // nothing installed — the next spawn picks the new runtime up
     }
     let cfg = BuiltinConfig::from_env();
@@ -4689,7 +5443,32 @@ async fn restart_builtin_engine(state: &crate::server::types::ServerState) -> Re
         );
         return Ok(());
     }
-    stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
+    if !has_main {
+        stop_and_wait_ports(&[cfg.vlm_port, cfg.decision_port]).await;
+        let manager = get_manager().map_err(|e| e.message)?;
+        if has_vlm {
+            match ensure_companion(&state.data_dir, &cfg, &manager).await {
+                Ok(ep) => {
+                    tracing::info!(endpoint = %ep, "builtin llm: companion restored after runtime change")
+                }
+                Err(skip) => {
+                    tracing::info!(reason = %skip, "builtin llm: companion not restored")
+                }
+            }
+        }
+        if has_decision {
+            match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
+                Ok(ep) => {
+                    tracing::info!(endpoint = %ep, "builtin llm: decision companion restored after runtime change")
+                }
+                Err(skip) => {
+                    tracing::info!(reason = %skip, "builtin llm: decision companion not restored")
+                }
+            }
+        }
+        return Ok(());
+    }
+    stop_and_wait_ports(&[cfg.port, cfg.vlm_port, cfg.decision_port]).await;
     let manager = get_manager().map_err(|e| e.message)?;
     let mut spawn_res = spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await;
     if let Err(ref first_err) = spawn_res
@@ -4700,7 +5479,7 @@ async fn restart_builtin_engine(state: &crate::server::types::ServerState) -> Re
             "builtin llm: respawn exited during startup after runtime change — retrying once"
         );
         tokio::time::sleep(Duration::from_secs(2)).await;
-        stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
+        stop_and_wait_ports(&[cfg.port, cfg.vlm_port, cfg.decision_port]).await;
         spawn_res = spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await;
     }
     match spawn_res {
@@ -4728,6 +5507,14 @@ async fn restart_builtin_engine(state: &crate::server::types::ServerState) -> Re
                 }
                 Err(skip) => {
                     tracing::info!(reason = %skip, "builtin llm: companion not restored")
+                }
+            }
+            match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
+                Ok(ep) => {
+                    tracing::info!(endpoint = %ep, "builtin llm: decision companion restored after runtime change")
+                }
+                Err(skip) => {
+                    tracing::info!(reason = %skip, "builtin llm: decision companion not restored")
                 }
             }
             Ok(())
@@ -4938,18 +5725,54 @@ mod tests {
         ];
         for (ctx, main, companion, expected) in cases {
             assert_eq!(
-                restart_scope(&cfg, ctx, main, companion).await,
+                restart_scope(&cfg, ctx, main, companion, false).await,
                 expected,
                 "ctx={ctx:?}, main={main}, companion={companion}"
             );
         }
+        assert_eq!(
+            restart_scope(&cfg, None, false, false, true).await,
+            RestartScope::DecisionOnly,
+            "decision_only must not bounce main when main settings are unchanged"
+        );
+        assert_eq!(
+            restart_scope(&cfg, Some(32768), false, false, true).await,
+            RestartScope::DecisionOnly
+        );
         server.abort();
         let _ = server.await;
         assert_eq!(
-            restart_scope(&cfg, Some(32768), false, false).await,
+            restart_scope(&cfg, Some(32768), false, false, false).await,
             RestartScope::MainAndCompanion,
             "unreachable context probe requires recovery"
         );
+        assert_eq!(
+            restart_scope(&cfg, None, false, false, true).await,
+            RestartScope::DecisionOnly,
+            "decision_only must work even when no main builtin server is running"
+        );
+    }
+
+    #[test]
+    fn gguf_import_role_validation_and_rknn3_native_normalization() {
+        assert_eq!(normalize_gguf_import_role(None).unwrap(), None);
+        assert_eq!(normalize_gguf_import_role(Some("  ")).unwrap(), None);
+        assert_eq!(normalize_gguf_import_role(Some("MAIN")).unwrap(), None);
+        assert_eq!(
+            normalize_gguf_import_role(Some(" Decision ")).unwrap(),
+            Some("decision".to_string())
+        );
+        assert!(
+            normalize_gguf_import_role(Some("vlm"))
+                .unwrap_err()
+                .contains("mmproj")
+        );
+        assert!(normalize_gguf_import_role(Some("bogus")).is_err());
+
+        assert!(is_rknn3_native_device(Some("native")));
+        assert!(is_rknn3_native_device(Some(" NATIVE ")));
+        assert!(!is_rknn3_native_device(Some("0001:11:00.0")));
+        assert!(!is_rknn3_native_device(None));
     }
 
     #[test]
@@ -5535,6 +6358,105 @@ mod rknn3_tests {
             select_default_model_id(&base, &[], false),
             Some(BUILTIN_MODEL_ID.to_string())
         );
+
+        let with_decision = vec![
+            mk_rknn("intern-decision-0.8b-rk3572", &["rk3572"], Some("decision"), true),
+            mk_rknn("intern-decision-0.8b-rk1828", &["rk1828"], Some("decision"), true),
+            mk_rknn("sparkx2.6-1.7b-rk1828", &["rk1828"], None, false),
+        ];
+        assert_eq!(
+            select_default_model_id(&with_decision, &["rk3572".into(), "rknpu3".into()], true),
+            None
+        );
+        assert_eq!(
+            select_default_model_id(
+                &with_decision,
+                &["rk1828".into(), "rk3572".into(), "rknpu3".into()],
+                true
+            ),
+            Some("sparkx2.6-1.7b-rk1828".to_string())
+        );
+    }
+
+    #[test]
+    fn installed_model_any_ignores_decision_and_active_decision_pointer_wins() {
+        let dir = std::env::temp_dir().join(format!(
+            "neomind-decision-pointer-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let write_decision_model = |id: &str| {
+            let mdir = dir.join(id);
+            std::fs::create_dir_all(&mdir).unwrap();
+            let file_name = format!("{id}.gguf");
+            std::fs::write(mdir.join(&file_name), b"stub").unwrap();
+            let manifest = ModelManifest {
+                id: id.to_string(),
+                version: "1.0".to_string(),
+                file_name: file_name.clone(),
+                sha256: "deadbeef".to_string(),
+                quant: "Q8_0".to_string(),
+                format: MODEL_FORMAT_GGUF.to_string(),
+                mmproj: None,
+                files: None,
+                device_id: None,
+            };
+            save_manifest(&dir, &manifest).unwrap();
+            let cat = super::super::catalog::CatalogModel {
+                id: id.to_string(),
+                display_name: id.to_string(),
+                file_name,
+                sha256: "deadbeef".to_string(),
+                quant: "Q8_0".to_string(),
+                format: MODEL_FORMAT_GGUF.to_string(),
+                target_hardware: None,
+                min_runtime: None,
+                hf_repo: String::new(),
+                hf_file: String::new(),
+                size_bytes: 4,
+                default_ctx: 4096,
+                max_ctx: Some(4096),
+                default_thinking: false,
+                min_ram_mb: 512,
+                notes: String::new(),
+                recommended: false,
+                temperature: None,
+                top_p: None,
+                top_k: None,
+                min_p: None,
+                repeat_penalty: None,
+                mmproj: None,
+                role: Some("decision".to_string()),
+                files: None,
+                device_id: None,
+            };
+            save_catalog_metadata(&dir, &cat).unwrap();
+        };
+
+        write_decision_model("dec-alpha");
+        assert!(
+            installed_model_any(&dir).is_none(),
+            "decision-only install must never masquerade as a main chat model"
+        );
+
+        write_decision_model("dec-beta");
+        write_active_decision(&dir, "dec-beta");
+        assert_eq!(
+            installed_decision_companion(&dir).map(|m| m.manifest.id),
+            Some("dec-beta".to_string())
+        );
+
+        write_active_decision(&dir, "dec-alpha");
+        assert_eq!(
+            installed_decision_companion(&dir).map(|m| m.manifest.id),
+            Some("dec-alpha".to_string())
+        );
+
+        clear_active_decision(&dir);
+        assert!(read_active_decision(&dir).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -5947,7 +6869,7 @@ mod quant_override_tests {
                 format: MODEL_FORMAT_RKNN3.to_string(),
                 mmproj_src: None,
                 rknn3_files: plan.clone(),
-                companion: true,
+                companion_role: Some("vlm".to_string()),
             },
             active,
         )
@@ -5989,7 +6911,7 @@ mod quant_override_tests {
                 format: MODEL_FORMAT_RKNN3.to_string(),
                 mmproj_src: None,
                 rknn3_files: bad_plan,
-                companion: false,
+                companion_role: None,
             },
             bad_active,
         )
@@ -6090,5 +7012,24 @@ mod quant_override_tests {
         cfg.vlm_ngl_auto = true;
         let ccfg = build_companion_config(&cfg);
         assert_eq!(ccfg.ngl, None, "vlm_ngl_auto must clear explicit vlm_ngl");
+    }
+
+    #[test]
+    fn stop_managed_ports_omits_disabled_companions() {
+        let mut cfg = BuiltinConfig {
+            port: 29475,
+            vlm_enabled: true,
+            vlm_port: 29485,
+            decision_enabled: true,
+            decision_port: 29495,
+            ..Default::default()
+        };
+        assert_eq!(stop_managed_ports(&cfg), vec![29475, 29485, 29495]);
+
+        cfg.vlm_enabled = false;
+        assert_eq!(stop_managed_ports(&cfg), vec![29475, 29495]);
+
+        cfg.decision_enabled = false;
+        assert_eq!(stop_managed_ports(&cfg), vec![29475]);
     }
 }

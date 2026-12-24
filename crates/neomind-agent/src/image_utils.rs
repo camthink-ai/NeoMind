@@ -836,6 +836,58 @@ pub fn is_private_ip(ip: &std::net::IpAddr) -> bool {
     neomind_core::net::is_private_ip(ip)
 }
 
+/// Resize image bytes if either dimension exceeds `max_dim`.
+///
+/// - If `max_dim == 0` or the image is already within bounds, returns the
+///   original bytes with the detected MIME unchanged.
+/// - Otherwise resizes with Lanczos3 and re-encodes as JPEG (mime → `image/jpeg`).
+/// - **Fail-open**: any decode/encode error logs a warning and returns the
+///   original bytes so callers still receive the image.
+pub fn resize_image_if_needed(
+    bytes: Vec<u8>,
+    detected_mime: &str,
+    max_dim: u32,
+) -> (Vec<u8>, String) {
+    if max_dim == 0 || bytes.is_empty() {
+        return (bytes, detected_mime.to_string());
+    }
+    let img = match image::load_from_memory(&bytes) {
+        Ok(img) => img,
+        Err(e) => {
+            tracing::debug!(
+                error = %e, mime = %detected_mime, bytes = bytes.len(),
+                "Image decode failed for resize; sending original bytes"
+            );
+            return (bytes, detected_mime.to_string());
+        }
+    };
+    let (w, h) = (img.width(), img.height());
+    if w <= max_dim && h <= max_dim {
+        return (bytes, detected_mime.to_string());
+    }
+    let resized = img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3);
+    let mut buf = std::io::Cursor::new(Vec::new());
+    match resized.write_to(&mut buf, image::ImageFormat::Jpeg) {
+        Ok(()) => {
+            let new_bytes = buf.into_inner();
+            tracing::info!(
+                orig_w = w,
+                orig_h = h,
+                new_w = resized.width(),
+                new_h = resized.height(),
+                orig_bytes = bytes.len(),
+                new_bytes = new_bytes.len(),
+                "Resized image for model dispatch"
+            );
+            (new_bytes, "image/jpeg".to_string())
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "JPEG re-encode failed after resize; sending original bytes");
+            (bytes, detected_mime.to_string())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1429,5 +1481,52 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&temp_data);
         }
+    }
+
+    fn make_test_png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb([200, 50, 50]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .expect("write test PNG");
+        buf.into_inner()
+    }
+
+    #[test]
+    fn test_resize_skips_when_within_limit() {
+        let bytes = make_test_png(800, 600);
+        let (out, mime) = resize_image_if_needed(bytes.clone(), "image/png", 1280);
+        assert_eq!(mime, "image/png", "no resize → original mime preserved");
+        assert_eq!(out, bytes, "no resize → bytes unchanged");
+    }
+
+    #[test]
+    fn test_resize_downscales_large_image() {
+        let bytes = make_test_png(3000, 2000);
+        let orig_len = bytes.len();
+        let (out, mime) = resize_image_if_needed(bytes, "image/png", 1280);
+        assert_eq!(mime, "image/jpeg", "resized → re-encoded as JPEG");
+        let img = image::load_from_memory(&out).expect("decoded resized output");
+        assert!(
+            img.width() <= 1280 && img.height() <= 1280,
+            "dims within 1280 box"
+        );
+        assert!(out.len() < orig_len, "resized output smaller than original");
+    }
+
+    #[test]
+    fn test_resize_disabled_when_max_dim_zero() {
+        let bytes = make_test_png(3000, 2000);
+        let (out, mime) = resize_image_if_needed(bytes.clone(), "image/png", 0);
+        assert_eq!(out, bytes, "max_dim=0 → no resize");
+        assert_eq!(mime, "image/png");
+    }
+
+    #[test]
+    fn test_resize_fail_open_on_undecodable() {
+        let bytes = b"not-an-image-at-all!!".to_vec();
+        let (out, mime) = resize_image_if_needed(bytes.clone(), "image/jpeg", 1280);
+        assert_eq!(out, bytes, "decode failure → original bytes returned");
+        assert_eq!(mime, "image/jpeg");
     }
 }

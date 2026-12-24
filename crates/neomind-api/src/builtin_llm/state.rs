@@ -245,6 +245,10 @@ pub async fn bootstrap(
                 tracing::info!(reason = %skip, "builtin llm: vision companion not running")
             }
         }
+        if let Err(skip) = super::handlers::ensure_decision_companion(data_dir, cfg, manager).await
+        {
+            tracing::info!(reason = %skip, "builtin llm: decision companion not running");
+        }
         super::runtime_manager::record_bootstrap_error(None);
         return BootstrapOutcome::ServerAlreadyRunning;
     }
@@ -275,6 +279,10 @@ pub async fn bootstrap(
             Err(skip) => {
                 tracing::info!(reason = %skip, "builtin llm: vision companion not running")
             }
+        }
+        if let Err(skip) = super::handlers::ensure_decision_companion(data_dir, cfg, manager).await
+        {
+            tracing::info!(reason = %skip, "builtin llm: decision companion not running");
         }
         return BootstrapOutcome::ModelMissing;
     };
@@ -328,6 +336,9 @@ pub async fn bootstrap(
                     device_id: rk.device_id,
                     model_alias: def.display_name.to_string(),
                     thinking: def.default_thinking,
+                    mode: None,
+                    keep_vision: false,
+                    decision_temp: None,
                 }),
             )
         } else {
@@ -397,6 +408,7 @@ pub async fn bootstrap(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        ubatch_size: None,
         rknn3,
     };
     let mut proc = match LlamaServerProcess::spawn(&server_cfg) {
@@ -498,6 +510,9 @@ pub async fn bootstrap(
     match super::handlers::ensure_companion(data_dir, cfg, manager).await {
         Ok(_) => {}
         Err(skip) => tracing::info!(reason = %skip, "builtin llm: vision companion not running"),
+    }
+    if let Err(skip) = super::handlers::ensure_decision_companion(data_dir, cfg, manager).await {
+        tracing::info!(reason = %skip, "builtin llm: decision companion not running");
     }
 
     super::runtime_manager::record_bootstrap_error(None);

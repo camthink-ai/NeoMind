@@ -140,9 +140,46 @@ pub struct BackendCapabilities {
     #[serde(default)]
     pub supports_tools: bool,
 
+    /// Declared `/v1/systemone` decision capabilities. `None` for regular
+    /// chat/VLM backends and legacy rows predating decision-model support.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<DecisionCapabilities>,
+
     /// Maximum context window size
     #[serde(default = "default_max_context")]
     pub max_context: usize,
+}
+
+impl BackendCapabilities {
+    /// True when this backend supports `/v1/systemone` structured decisions.
+    pub fn supports_decision(&self) -> bool {
+        self.decision.is_some()
+    }
+
+    /// True when this backend is decision-only (must never be activated as a
+    /// conversational chat backend).
+    pub fn is_decision_only(&self) -> bool {
+        self.decision.as_ref().is_some_and(|d| d.decision_only)
+    }
+}
+
+/// Declared `/v1/systemone` decision capabilities, serialized to the frontend.
+/// Mirrors `neomind_core::decision::DecisionCapabilities`; kept storage-local
+/// to avoid a core OpenAPI schema coupling.
+#[derive(utoipa::ToSchema, Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionCapabilities {
+    /// True when `output_modalities` includes `"decisions"` and NOT `"text"`.
+    #[serde(default)]
+    pub decision_only: bool,
+    /// True when the decision engine accepts image inputs via top-level `files`.
+    #[serde(default)]
+    pub supports_vision: bool,
+    /// Maximum context window reported by the runtime, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ctx: Option<usize>,
+    /// Supported decision primitives (e.g. `["noul", "choice", "score"]`).
+    #[serde(default)]
+    pub primitives: Vec<String>,
 }
 
 /// Declared reasoning/thinking capabilities, serialized to the frontend.

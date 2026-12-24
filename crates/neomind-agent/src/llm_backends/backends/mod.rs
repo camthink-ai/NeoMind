@@ -28,6 +28,15 @@ pub mod openai;
 #[cfg(feature = "cloud")]
 pub use openai::{CloudConfig, CloudProvider, CloudRuntime};
 
+// System One (/v1/systemone) structured decision client
+pub mod systemone;
+pub use systemone::{
+    DEFAULT_SYSTEMONE_MAX_IMAGE_DIM, DEFAULT_SYSTEMONE_TIMEOUT, DecisionProbeOutcome,
+    SystemOneClient, SystemOneConfig, is_rknn3_props_fields, parse_models_decision_capabilities,
+    parse_props_is_rknn3, probe_decision_capabilities, probe_decision_capabilities_with_client,
+    probe_props_is_rknn3, probe_props_is_rknn3_with_client,
+};
+
 /// Idle-bounded byte-stream read for backend HTTP SSE consumption.
 ///
 /// Returns the next stream item, or `None` if the stream ends normally OR if

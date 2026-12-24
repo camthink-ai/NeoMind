@@ -12,6 +12,7 @@ pub mod cron;
 pub mod crypto;
 pub mod dashboard;
 pub mod datasource;
+pub mod decision;
 pub mod error;
 pub mod event;
 pub mod eventbus;
