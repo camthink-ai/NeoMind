@@ -11,8 +11,8 @@
 #   NO_SERVICE     - Skip service installation (default: false)
 #   WITH_LLM      - Install the llama.cpp runtime (neomind-llama-server) from
 #                   official prebuilt binaries (default: true)
-#   LLAMA_VERSION - llama.cpp release tag for the runtime (default: b12977 =
-#                   official v1.1.1 binaries). Must stay in sync with
+#   LLAMA_VERSION - llama.cpp release tag for the runtime (default: b13683 =
+#                   official post-v1.2.0 binaries). Must stay in sync with
 #                   LLAMA_CPP_VERSION in
 #                   crates/neomind-core/src/builtin_llm/runtime.rs — enforced
 #                   by scripts/check_llama_pin_sync.py in CI.
@@ -46,7 +46,7 @@ USE_NGINX="${USE_NGINX:-false}"
 PORT="${PORT:-9375}"
 WITH_LLM_EXPLICIT="${WITH_LLM:-}"
 WITH_LLM="${WITH_LLM:-true}"
-LLAMA_VERSION="${LLAMA_VERSION:-b12977}"
+LLAMA_VERSION="${LLAMA_VERSION:-b13683}"
 BUILTIN_MODEL="${BUILTIN_MODEL:-none}"
 HTTP_CLIENT=""
 INIT_SYSTEM="none"

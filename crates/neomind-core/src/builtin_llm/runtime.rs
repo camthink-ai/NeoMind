@@ -56,40 +56,41 @@ use std::path::PathBuf;
 /// `recommended`); a runtime fix ships as a channel edit, no product release
 /// needed (the b11960 macOS Metal breakage class). The self-hosted variants
 /// have their own fallback pins below.
-/// Official llama.cpp v1.1.1 (2026-12-04). Semver release `v1.1.1` publishes
-/// binaries under the matching nightly build tag `b12977` (see that release's
-/// `nightly-tag.txt`); NeoMind's pin/cache/URL shape stays the canonical
-/// `bNNNN` tag. Adds Qwen4-35B-A3B, MiniCPM5 MoE, shared SWA cell reuse,
-/// KV cache rotation node budget & temp-0 checkpoint replay fixes, multi-origin
-/// CORS, and ggml v1.2.0.
-pub const LLAMA_CPP_VERSION: &str = "b12977";
+/// llama.cpp nightly build tag `b13683` (2026-12-24, post-v1.2.0 / ggml v1.3.0).
+/// Includes all v1.2.0 features (Wuffs image decode, MoE cache improvements,
+/// DSpark, clef-2, Nemotron 3.5 Decision) plus full LiquidAI/d1-2B support
+/// (#33987), cross-slot shared prefix (#32358), streaming UTF-8 fix (#34676),
+/// and Metal/CUDA speedups. Smoke-tested on Apple M4 Pro Metal (Spark-X2.6-1.7B
+/// 116.0 tok/s). Official ubuntu-x64 remains built on Ubuntu 22.04 (glibc 2.35).
+pub const LLAMA_CPP_VERSION: &str = "b13683";
 
 /// Fallback pin for OUR Jetson runtime (the only Jetson build that exists —
 /// armv8.2-a + sm_87; see JETSON_RUNTIME_SHA256 for the build recipe).
 /// Decoupled from LLAMA_CPP_VERSION so the official-platform pin can move
 /// while the Jetson asset catches up at its own cadence. Smoke-tested on an
-/// Orin (`sm_87`, CUDA 12.6, armv8.2-a, zero SVE) 2026-12-06 against
-/// `runtime-b12977` on `camthink-ai/NeoMind-Runtimes`.
-pub const JETSON_RUNTIME_VERSION: &str = "b12977";
+/// Orin (`sm_87`, CUDA 12.6, armv8.2-a, zero SVE, GLIBC_2.34) 2026-12-24
+/// against `runtime-b13683` on `camthink-ai/NeoMind-Runtimes`.
+pub const JETSON_RUNTIME_VERSION: &str = "b13683";
 
 /// Fallback pin for OUR Linux x64 CUDA runtime. Official ubuntu-cuda assets
 /// exist but require glibc 2.38; ours keeps the 22.04 floor (T4-class
 /// fleet), so it moves only when we rebuild it. Other CUDA platforms
 /// (Windows) use the official assets under LLAMA_CPP_VERSION. Smoke-tested
-/// on a Tesla T4 (Ubuntu 22.04, CUDA 12.4, gcc-11, AVX2 no-AVX512)
-/// 2026-12-06 against `runtime-b12977` on `camthink-ai/NeoMind-Runtimes`.
-pub const LINUX_CUDA_RUNTIME_VERSION: &str = "b12977";
+/// on a Tesla T4 (Ubuntu 22.04 build, GLIBC_2.34, CUDA 12.4, gcc-11, AVX2
+/// zero `%zmm`) 2026-12-24 against `runtime-b13683` on
+/// `camthink-ai/NeoMind-Runtimes`.
+pub const LINUX_CUDA_RUNTIME_VERSION: &str = "b13683";
 
 /// Fallback pin for our clean-room RKNN3 server runtime
 /// (`neomind-rkllm-server`, CamThink NeoMind RKNN3 Runtime License; dynamically
 /// linking the device's `librknn3_api.so`). Targets Rockchip RKNPU3 hosts
 /// (e.g. RK3572 + RK1828 coprocessor).
-pub const RKNN3_RUNTIME_VERSION: &str = "v0.5.4";
+pub const RKNN3_RUNTIME_VERSION: &str = "v0.5.6";
 
-/// SHA-256 of the clean-room `neomind-rkllm-server-v0.5.4-linux-aarch64-rknn3.tar.gz`
+/// SHA-256 of the clean-room `neomind-rkllm-server-v0.5.6-linux-aarch64-rknn3.tar.gz`
 /// archive (binary + CamThink Runtime License + notices only; zero Rockchip proprietary `.so`s).
 pub const RKNN3_RUNTIME_SHA256: &str =
-    "765f2f86a731a41e349de87c89f038445d0adcb37bcfe9235b5e78f57e9f1327";
+    "8049d2799c3e7428ae24209d52e021753c62ed2a05a012177cc79d032072e160";
 
 /// Asset filename for the RKNN3 runtime at a given semver tag (`v0.2.0`).
 pub fn rknn3_runtime_asset(tag: &str) -> String {
@@ -474,15 +475,16 @@ pub const JETSON_RUNTIME_BASE_URL: &str =
 pub fn jetson_runtime_asset(tag: &str) -> String {
     format!("llama-server-{tag}-linux-aarch64-jetson.tar.gz")
 }
-/// SHA-256 of the asset for `JETSON_RUNTIME_VERSION` (`b12977`).
+/// SHA-256 of the asset for `JETSON_RUNTIME_VERSION` (`b13683`).
 /// Refilled per llama.cpp pin bump from the Runtimes build output.
-/// Built natively on Orin (CUDA 12.6, armv8.2-a pinned, -DGGML_NATIVE=OFF,
-/// SVE=0, $ORIGIN RUNPATH) and smoke-tested on-device 2026-12-06
-/// (`offloaded 15/15 layers to GPU`, LFM2.5-230M 234.7 tok/s).
+/// Built via `build-jetson-runtime.yml` (CUDA 12.6, armv8.2-a pinned,
+/// -DGGML_NATIVE=OFF, SVE=0, max GLIBC_2.34, $ORIGIN RUNPATH) and
+/// smoke-tested on-device Orin 2026-12-24 (`LFM2.5-230M-QAD-Q4_0`:
+/// 210.3 tok/s decode, 687.1 tok/s prompt, zero SIGILL).
 /// Future CI bumps must keep -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a
 /// (fixed in NeoMind-Runtimes 26c9b92).
 pub const JETSON_RUNTIME_SHA256: &str =
-    "a5cb1e36133e7abe1c7afaf93e68d1547493a3b9f0e2e807542c6efd353a5560";
+    "d1edf91052a7c4cbbb6cda7c125be6ed69795d050f41566a6e4b21a6a6838e06";
 
 /// Our Linux x64 CUDA runtime asset (not an official llama.cpp release —
 /// they ship CPU/Vulkan-only tarballs for linux-x64). Same hosting model as
@@ -506,17 +508,16 @@ pub const JETSON_RUNTIME_SHA256: &str =
 pub fn linux_cuda_runtime_asset(tag: &str) -> String {
     format!("llama-server-{tag}-linux-x64-cuda.tar.gz")
 }
-/// SHA-256 of the asset for `LINUX_CUDA_RUNTIME_VERSION` (`b12977`,
-/// executable download — hard pin, no slack). Artifact: on-device build on a
-/// real Tesla T4 host (Ubuntu 22.04, CUDA 12.4 toolkit, gcc-11, AVX2 without
-/// AVX-512; `ldd` bundled CUDA 12.4 libs & CUDA0 inference verified
-/// 2026-12-06 with 4/25 layers offloaded within 385 MiB free co-tenant
-/// VRAM at 25.55 tok/s). Our build exists because the OFFICIAL ubuntu-cuda
-/// assets moved to a glibc-2.38 base — this gcc-11 build keeps the 22.04
-/// floor while tracking the current `LLAMA_CPP_VERSION`. SHA for any OTHER
-/// tag comes from the runtime channel (runtimes.json), not here.
+/// SHA-256 of the asset for `LINUX_CUDA_RUNTIME_VERSION` (`b13683`,
+/// executable download — hard pin, no slack). Artifact: CI build on
+/// `ubuntu-22.04` (max GLIBC_2.34, CUDA 12.4 toolkit, gcc-11, AVX2 with
+/// zero `%zmm`, `sm_75;80;86;89`, `$ORIGIN` RUNPATH, bundled CUDA runtime
+/// libs). Smoke-tested on Colab Tesla T4 2026-12-24
+/// (`Qwen2.5-0.5B-Instruct Q4_K_M`: 137.8 tok/s decode, 1022.2 tok/s prompt,
+/// 527 MiB VRAM). SHA for any OTHER tag comes from the runtime channel
+/// (runtimes.json), not here.
 pub const LINUX_CUDA_RUNTIME_SHA256: &str =
-    "04cd7ce1d5d3f4217cc0346010e5212035688afccfb47a15f12bf19f5a9850e0";
+    "319f8eed00179089821119a1a2d5e5a5f205dcd25d7d5cf4cc96058083fb1ba6";
 
 /// Official release asset name for an OS/arch/variant, if one ships. Windows
 /// ships `win-cpu-*` / `win-cuda-*` archives (zip); macos/linux ship `-bin-*`
