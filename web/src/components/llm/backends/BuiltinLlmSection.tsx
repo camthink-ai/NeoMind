@@ -34,6 +34,7 @@ interface BuiltinLlmSectionProps {
   onOpenWizardProgress: () => void
   onOpenMainEngineSettings: () => void
   onOpenCompanionSettings: () => void
+  onOpenDecisionSettings: () => void
   onOpenRuntimeDialog: () => void
 }
 
@@ -50,6 +51,7 @@ export function BuiltinLlmSection({
   onOpenWizardProgress,
   onOpenMainEngineSettings,
   onOpenCompanionSettings,
+  onOpenDecisionSettings,
   onOpenRuntimeDialog,
 }: BuiltinLlmSectionProps) {
   const { t } = useTranslation(['plugins', 'common'])
@@ -69,7 +71,9 @@ export function BuiltinLlmSection({
     (isError && !!builtinStatus.error) ||
     (builtinStatus.installed && builtinStatus.memory_ok === false)
   const hasFooter =
-    (builtinStatus.installed && !isDownloading) || !!builtinStatus.runtime
+    (builtinStatus.installed && !isDownloading) ||
+    (!isDownloading && (!!builtinStatus.decision || isAdmin)) ||
+    !!builtinStatus.runtime
 
   const downloadedBytes = builtinStatus.downloaded_bytes
   const totalBytes = builtinStatus.total_bytes
@@ -355,6 +359,51 @@ export function BuiltinLlmSection({
                 {builtinStatus.companion.name}
               </span>
               {isAdmin && <Settings2 className="h-3 w-3 shrink-0 opacity-65" />}
+            </button>
+          )}
+
+          {!isDownloading && builtinStatus.decision && (
+            <button
+              type="button"
+              disabled={!isAdmin || !!builtinBusyAction}
+              title={`${t('plugins:llm.decisionCompanionSettings')} · ${builtinStatus.decision.name} (:${builtinStatus.decision.port}${builtinStatus.decision.ctx ? `, ctx ${fmtCtx(builtinStatus.decision.ctx)}` : ''})`}
+              onClick={() => {
+                if (isAdmin) onOpenDecisionSettings()
+              }}
+              className={CHIP_BUTTON_CLASS}
+            >
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 shrink-0 rounded-full',
+                  builtinStatus.decision.running ? 'bg-success' : 'bg-muted-foreground'
+                )}
+              />
+              <span className="font-medium text-foreground">
+                {t('plugins:llm.decisionCompanionLabel')}
+              </span>
+              <span className="max-w-[140px] truncate font-mono text-mini">
+                {builtinStatus.decision.name}
+              </span>
+              {isAdmin && <Settings2 className="h-3 w-3 shrink-0 opacity-65" />}
+            </button>
+          )}
+
+          {!isDownloading && !builtinStatus.decision && isAdmin && (
+            <button
+              type="button"
+              disabled={!!builtinBusyAction}
+              title={t('plugins:llm.decisionCompanionSetupHint')}
+              onClick={onOpenWizardPicker}
+              className={CHIP_BUTTON_CLASS}
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
+              <span className="font-medium text-foreground">
+                {t('plugins:llm.decisionCompanionLabel')}
+              </span>
+              <span className="font-mono text-mini">
+                {t('plugins:llm.decisionCompanionNotInstalled')}
+              </span>
+              <Download className="h-3 w-3 shrink-0 opacity-65" />
             </button>
           )}
 

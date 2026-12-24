@@ -162,4 +162,113 @@ describe('WizardModelPicker companion gating', () => {
     expect(preferred?.id).toBe('lfm3-1.7b')
     expect(preferred?.role).not.toBe('vlm')
   })
+
+  it('excludes decision companions from main picker, never auto-selects them, and renders Decision Companion section', () => {
+    const decisionModel: BuiltinModelDef = {
+      id: 'intern-decision-0.8b',
+      name: 'Intern-Decision-0.8B',
+      file_name: 'intern-decision.rknn',
+      size_bytes: 785_000_000,
+      quant: 'W4A16',
+      format: 'rknn3',
+      default_ctx: 4096,
+      min_ram_mb: 1024,
+      memory_ok: true,
+      recommended: true,
+      vision: true,
+      role: 'decision',
+      notes: 'Fast decision model',
+      installed: true,
+      eligible: true,
+    }
+    const uninstalledDecision: BuiltinModelDef = {
+      ...decisionModel,
+      id: 'laya-421m',
+      name: 'Laya-421M',
+      installed: false,
+      recommended: false,
+    }
+    const models = [...makeModels(), decisionModel, uninstalledDecision]
+
+    const preferred = selectPreferredMainModel(models, 'intern-decision-0.8b')
+    expect(preferred?.id).toBe('lfm3-1.7b')
+    expect(preferred?.role).not.toBe('decision')
+
+    const props = {
+      ...baseProps(models, 'lfm3-1.7b'),
+      status: {
+        installed: true,
+        model_id: 'lfm3-1.7b',
+        server_state: 'running' as const,
+        decision: {
+          model_id: 'intern-decision-0.8b',
+          name: 'Intern-Decision-0.8B',
+          port: 29395,
+          running: true,
+          ctx: 4096,
+        },
+        downloaded_bytes: null,
+        total_bytes: null,
+      },
+    }
+    render(<WizardModelPicker {...props} />)
+
+    expect(screen.getByText('plugins:llm.decisionCompanionGroup')).toBeTruthy()
+    // Should appear once (only in the Decision Companion section, not in the main model grid).
+    expect(screen.getAllByText('Intern-Decision-0.8B')).toHaveLength(1)
+    expect(screen.getByText('plugins:llm.companionRunning')).toBeTruthy()
+
+    const deleteButtons = screen.getAllByRole('button', { name: /common:delete/i })
+    fireEvent.click(deleteButtons[deleteButtons.length - 1])
+    expect(props.onDeleteCompanion).toHaveBeenCalledWith('intern-decision-0.8b')
+
+    const installButtons = screen.getAllByRole('button', { name: /plugins:llm\.companionInstall/ })
+    fireEvent.click(installButtons[installButtons.length - 1])
+    expect(props.onStartCompanionInstall).toHaveBeenCalledWith('laya-421m')
+  })
+
+  it('shows empty-state decision section with local import action when catalog has no decision models', () => {
+    const onOpenImportDecisionLocal = vi.fn()
+    const props = {
+      ...baseProps(makeModels(), 'lfm3-1.7b'),
+      onOpenImportDecisionLocal,
+    }
+    render(<WizardModelPicker {...props} />)
+
+    expect(screen.getByText('plugins:llm.decisionCompanionGroup')).toBeTruthy()
+    expect(screen.getByText('plugins:llm.decisionCompanionEmptyHint')).toBeTruthy()
+
+    const importBtn = screen.getByRole('button', { name: 'plugins:llm.decisionCompanionImportLocal' })
+    fireEvent.click(importBtn)
+    expect(onOpenImportDecisionLocal).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows installed decision companion from status even when catalog has no decision entries', () => {
+    const props = {
+      ...baseProps(makeModels(), 'lfm3-1.7b'),
+      status: {
+        installed: true,
+        model_id: 'lfm3-1.7b',
+        server_state: 'running' as const,
+        decision: {
+          model_id: 'intern-decision-0.8b',
+          name: 'Intern-Decision-0.8B',
+          port: 29395,
+          running: true,
+          ctx: 4096,
+        },
+        downloaded_bytes: null,
+        total_bytes: null,
+      },
+    }
+    render(<WizardModelPicker {...props} />)
+
+    expect(screen.getByText('plugins:llm.decisionCompanionGroup')).toBeTruthy()
+    expect(screen.getByText('Intern-Decision-0.8B')).toBeTruthy()
+    expect(screen.getByText('plugins:llm.companionRunning')).toBeTruthy()
+
+    const deleteButtons = screen.getAllByRole('button', { name: /common:delete/i })
+    fireEvent.click(deleteButtons[deleteButtons.length - 1])
+    expect(props.onDeleteCompanion).toHaveBeenCalledWith('intern-decision-0.8b')
+  })
 })

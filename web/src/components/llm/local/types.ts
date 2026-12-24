@@ -1,4 +1,8 @@
-import type { ReasoningCapabilities, ThinkingEffort } from '@/types/llm-backend'
+import type {
+  DecisionCapabilities,
+  ReasoningCapabilities,
+  ThinkingEffort,
+} from '@/types/llm-backend'
 
 export interface OllamaModelItem {
   name: string
@@ -24,6 +28,7 @@ export interface LlamaCppServerInfo {
     supports_multimodal: boolean
     supports_thinking: boolean
     supports_tools: boolean
+    decision?: DecisionCapabilities | null
     max_context: number
   }
 }
@@ -32,6 +37,7 @@ export interface DetectedCapabilities {
   supports_multimodal: boolean
   supports_thinking: boolean
   supports_tools: boolean
+  decision?: DecisionCapabilities | null
   max_context: number
   reasoning?: ReasoningCapabilities
 }

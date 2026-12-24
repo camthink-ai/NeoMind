@@ -130,6 +130,7 @@ export function toPluginInstance(
       active: instance.id === activeId,
     },
     capabilities: instance.capabilities,
+    role: instance.role,
     api_key_configured: instance.api_key_configured,
   }
 }

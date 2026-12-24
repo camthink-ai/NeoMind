@@ -112,6 +112,7 @@ export function BuiltinModelWizard({
                 onStartCompanionInstall={state.startCompanionInstall}
                 onDeleteCompanion={(id) => void state.deleteCompanionModel(id)}
                 onOpenImportLocal={state.openImportLocalModal}
+                onOpenImportDecisionLocal={state.openImportDecisionLocalModal}
                 onUploadFile={(file) => void state.uploadModelFile(file)}
               />
             ) : (
@@ -159,6 +160,8 @@ export function BuiltinModelWizard({
         importBusy={state.importBusy}
         importLocalPath={state.importLocalPath}
         onPathChange={state.setImportLocalPath}
+        importRole={state.importLocalRole}
+        onRoleChange={state.setImportLocalRole}
         onConfirm={state.confirmImportLocalModel}
       />
     </FullScreenDialog>

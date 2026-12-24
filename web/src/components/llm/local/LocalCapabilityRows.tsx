@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlignLeft, Brain, Eye, RotateCcw, Wrench } from 'lucide-react'
+import { AlignLeft, Brain, Eye, RotateCcw, Scale, Wrench } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -58,6 +58,18 @@ export function LocalCapabilityRows({
 
   return (
     <>
+      {detectedCapabilities.decision && (
+        <CapabilityRow
+          icon={<Scale className="h-3.5 w-3.5" />}
+          label={t('plugins:llm.capabilityDecision', { defaultValue: 'Decision' })}
+          right={
+            <Badge variant="outline" className="h-5 px-2 text-[11px] font-medium">
+              {t('plugins:llm.capabilityDecisionSupported', { defaultValue: 'Supported' })}
+            </Badge>
+          }
+        />
+      )}
+
       {showVision && (
         <CapabilityRow
           icon={<Eye className="h-3.5 w-3.5" />}

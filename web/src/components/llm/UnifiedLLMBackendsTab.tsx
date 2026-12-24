@@ -21,7 +21,9 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
   }
 
   if (state.view === 'list') {
-    const builtinInstance = state.instances.find((i) => i.is_builtin)
+    const builtinInstance = state.instances.find(
+      (i) => i.is_builtin && i.role !== 'vlm' && i.role !== 'decision'
+    )
     const builtinIsActive = !!builtinInstance && builtinInstance.id === state.activeBackendId
 
     const openWizard = (startInPicker: boolean) => {
@@ -80,6 +82,7 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
     const isFirstRunIdle =
       state.builtinStatus != null &&
       !state.builtinStatus.installed &&
+      !state.builtinStatus.decision &&
       state.instances.length === 0 &&
       state.builtinStatus.server_state !== 'downloading'
     const showBuiltinCard = state.builtinStatus != null && !isFirstRunIdle
@@ -97,6 +100,7 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
             onOpenWizardProgress={() => openWizard(false)}
             onOpenMainEngineSettings={() => state.setCtxDialogOpen(true)}
             onOpenCompanionSettings={() => state.setVlmDialogOpen(true)}
+            onOpenDecisionSettings={() => state.setDecisionDialogOpen(true)}
             onOpenRuntimeDialog={() => state.setRuntimeDialogOpen(true)}
           />
         )}
@@ -122,6 +126,9 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
           onCtxOpenChange={state.setCtxDialogOpen}
           vlmOpen={state.vlmDialogOpen}
           onVlmOpenChange={state.setVlmDialogOpen}
+          decisionOpen={state.decisionDialogOpen}
+          onDecisionOpenChange={state.setDecisionDialogOpen}
+          onOpenWizardPicker={() => openWizard(true)}
           onRefreshBuiltinStatus={state.refreshBuiltinStatus}
           onReloadBackends={state.loadData}
         />

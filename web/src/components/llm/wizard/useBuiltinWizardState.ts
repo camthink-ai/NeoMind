@@ -15,12 +15,17 @@ import {
   type WizardPhase,
 } from './types'
 
-/** Pick the initial main-model selection for the wizard, never choosing a VLM companion. */
+/** True for non-chat companion catalog entries (`vlm` or `decision`). */
+export function isCompanionModelRole(role?: string | null): boolean {
+  return role === 'vlm' || role === 'decision'
+}
+
+/** Pick the initial main-model selection for the wizard, never choosing a companion model. */
 export function selectPreferredMainModel(
   models: BuiltinModelDef[],
   defaultModelId?: string | null,
 ): BuiltinModelDef | undefined {
-  const mainModels = models.filter((m) => m.role !== 'vlm')
+  const mainModels = models.filter((m) => !isCompanionModelRole(m.role))
   const eligibleModels = mainModels.filter((m) => m.eligible !== false)
   return (
     mainModels.find((m) => m.installed) ??
@@ -59,6 +64,7 @@ export function useBuiltinWizardState({
   const [importBusy, setImportBusy] = useState(false)
   const [importLocalOpen, setImportLocalOpen] = useState(false)
   const [importLocalPath, setImportLocalPath] = useState('')
+  const [importLocalRole, setImportLocalRole] = useState<'main' | 'vlm' | 'decision'>('main')
   const importFileRef = useRef<HTMLInputElement>(null)
 
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
@@ -79,12 +85,14 @@ export function useBuiltinWizardState({
   const completedAtRef = useRef(0)
   const browsingPickerRef = useRef(false)
   const queuedCompanionIdRef = useRef<string | null>(null)
+  const downloadingModelIdRef = useRef<string | null>(null)
   const launchingDownloadRef = useRef(false)
   const refreshedAfterDownloadRef = useRef(false)
   const downloadSessionRef = useRef(0)
 
   const failWith = useCallback((action: RetryAction, error: unknown) => {
     queuedCompanionIdRef.current = null
+    downloadingModelIdRef.current = null
     setRetryAction(action)
     setErrorMsg(extractErrorMessage(error))
     setPhase('error')
@@ -116,6 +124,7 @@ export function useBuiltinWizardState({
       browsingPickerRef.current = startInPicker
       wsProgressAtRef.current = 0
       queuedCompanionIdRef.current = null
+      downloadingModelIdRef.current = null
       launchingDownloadRef.current = false
       refreshedAfterDownloadRef.current = false
       setAlsoInstallCompanionId(null)
@@ -150,9 +159,11 @@ export function useBuiltinWizardState({
         })
       } else if (d.status === 'cancelled') {
         queuedCompanionIdRef.current = null
+        downloadingModelIdRef.current = null
         setPhase('idle')
       } else if (d.status === 'error') {
         queuedCompanionIdRef.current = null
+        downloadingModelIdRef.current = null
         downloadFailedRef.current = true
         setRetryAction('download')
         setErrorMsg(d.error ?? t('plugins:llm.builtinDownloadFailed'))
@@ -208,6 +219,13 @@ export function useBuiltinWizardState({
   }, [])
 
   const openImportLocalModal = useCallback(() => {
+    setImportLocalRole('main')
+    setImportLocalPath('')
+    setImportLocalOpen(true)
+  }, [])
+
+  const openImportDecisionLocalModal = useCallback(() => {
+    setImportLocalRole('decision')
     setImportLocalPath('')
     setImportLocalOpen(true)
   }, [])
@@ -217,17 +235,19 @@ export function useBuiltinWizardState({
     if (!trimmed) return
     setImportBusy(true)
     try {
-      const r = await api.importBuiltinModelLocal(trimmed)
+      const r = await api.importBuiltinModelLocal(trimmed, { role: importLocalRole })
       notifySuccess(t('plugins:llm.builtinImported', { name: r.name }))
       setImportLocalOpen(false)
       setImportLocalPath('')
+      api.getBuiltinLlmStatus().then(setStatus).catch(() => {})
+      onActivatedRef.current?.()
       reloadModels()
     } catch (e) {
       failWith('download', e)
     } finally {
       setImportBusy(false)
     }
-  }, [importLocalPath, t, reloadModels, failWith])
+  }, [importLocalPath, importLocalRole, t, reloadModels, failWith])
 
   const uploadModelFile = useCallback(
     async (file: File) => {
@@ -263,6 +283,7 @@ export function useBuiltinWizardState({
           : null
       )
       downloadSessionRef.current += 1
+      downloadingModelIdRef.current = modelId ?? null
       completedAtRef.current = 0
       refreshedAfterDownloadRef.current = false
       launchingDownloadRef.current = true
@@ -368,6 +389,52 @@ export function useBuiltinWizardState({
       return
     }
 
+    // Companion-only install (no main builtin model installed): track companion
+    // startup and refresh the model catalog + backend cache once ready so the
+    // picker immediately shows Installed/Running without activating chat.
+    if (sawDownloadingRef.current) {
+      if (browsingPickerRef.current || launchingDownloadRef.current) return
+      const targetId = downloadingModelIdRef.current
+      const companion = targetId
+        ? s.decision?.model_id === targetId
+          ? s.decision
+          : s.companion?.model_id === targetId
+            ? s.companion
+            : null
+        : (s.decision ?? s.companion)
+      if (!companion && targetId) {
+        if (completedAtRef.current === 0) completedAtRef.current = Date.now()
+        if (Date.now() - completedAtRef.current < 90_000) {
+          setPhase('starting')
+          return
+        }
+      }
+      if (companion) {
+        if (completedAtRef.current === 0) completedAtRef.current = Date.now()
+        setProgress({
+          percent: 100,
+          downloadedBytes: s.downloaded_bytes ?? 0,
+          totalBytes: s.total_bytes,
+        })
+        if (
+          !companion.running &&
+          !s.deliberately_stopped &&
+          Date.now() - completedAtRef.current < 90_000
+        ) {
+          setPhase('starting')
+          return
+        }
+        if (!refreshedAfterDownloadRef.current) {
+          refreshedAfterDownloadRef.current = true
+          fetchCache.invalidate('llmBackends')
+          reloadModels()
+        }
+        downloadingModelIdRef.current = null
+        setPhase('ready')
+        return
+      }
+    }
+
     if (!downloadFailedRef.current) {
       setPhase('idle')
     }
@@ -443,6 +510,8 @@ export function useBuiltinWizardState({
     setImportLocalOpen,
     importLocalPath,
     setImportLocalPath,
+    importLocalRole,
+    setImportLocalRole,
     importFileRef,
     selectedModelId,
     setSelectedModelId,
@@ -456,6 +525,7 @@ export function useBuiltinWizardState({
     engineStopped,
     reloadModels,
     openImportLocalModal,
+    openImportDecisionLocalModal,
     confirmImportLocalModel,
     uploadModelFile,
     handleStartDownload,

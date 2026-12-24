@@ -5,7 +5,11 @@ import { useToast } from '@/hooks/use-toast'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 import { extractErrorMessage } from '@/lib/notify'
 import { api } from '@/lib/api'
-import type { ReasoningCapabilities, ThinkingEffort } from '@/types/llm-backend'
+import type {
+  DecisionCapabilities,
+  ReasoningCapabilities,
+  ThinkingEffort,
+} from '@/types/llm-backend'
 import {
   formatSamplingDecimal,
   formatSamplingInt,
@@ -166,6 +170,7 @@ export function useLocalLlmDialogState({
             supports_multimodal: response.capabilities.supports_multimodal,
             supports_thinking: response.capabilities.supports_thinking,
             supports_tools: response.capabilities.supports_tools,
+            decision: response.capabilities.decision ?? null,
             max_context: response.capabilities.max_context,
           }))
           if (allowAutoName && response.server?.model_name) {
@@ -237,6 +242,7 @@ export function useLocalLlmDialogState({
           supports_multimodal: Boolean(caps.supports_multimodal),
           supports_thinking: Boolean(caps.supports_thinking),
           supports_tools: caps.supports_tools !== undefined ? Boolean(caps.supports_tools) : true,
+          decision: (caps.decision as DecisionCapabilities | null | undefined) ?? null,
           max_context:
             typeof caps.max_context === 'number' ? caps.max_context : isOllama ? 8192 : 4096,
           reasoning: caps.reasoning as ReasoningCapabilities | undefined,
@@ -281,6 +287,7 @@ export function useLocalLlmDialogState({
         supports_multimodal: false,
         supports_thinking: true,
         supports_tools: true,
+        decision: null,
         max_context: isOllama ? 8192 : 4096,
       })
       setOverrideState({ override: null, effective: false, source: null, pending: false })

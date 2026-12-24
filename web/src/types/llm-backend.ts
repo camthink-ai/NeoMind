@@ -1,6 +1,28 @@
 // ========== LLM Backend Management Types ==========
 
-export type LlmBackendType = 'ollama' | 'openai' | 'anthropic' | 'google' | 'xai' | 'llamacpp'
+export type LlmBackendType =
+  | 'ollama'
+  | 'openai'
+  | 'anthropic'
+  | 'google'
+  | 'xai'
+  | 'llamacpp'
+  | 'qwen'
+  | 'deepseek'
+  | 'glm'
+  | 'minimax'
+
+/** Declared `/v1/systemone` decision capabilities. */
+export interface DecisionCapabilities {
+  /** True when `output_modalities` includes `"decisions"` and NOT `"text"`. */
+  decision_only: boolean
+  /** True when the decision engine accepts image inputs via top-level `files`. */
+  supports_vision: boolean
+  /** Maximum context window reported by the runtime, if known. */
+  max_ctx?: number | null
+  /** Supported decision primitives (e.g. `["noul", "choice", "score"]`). */
+  primitives?: string[]
+}
 
 export interface BackendCapabilities {
   supports_streaming: boolean
@@ -11,6 +33,8 @@ export interface BackendCapabilities {
   multimodal_source?: string | null
   supports_thinking: boolean
   supports_tools: boolean
+  /** Declared `/v1/systemone` decision capabilities (absent for chat/VLM backends). */
+  decision?: DecisionCapabilities | null
   max_context: number
   /** Declared reasoning/thinking capabilities (drives the effort UI). */
   reasoning?: ReasoningCapabilities
@@ -37,6 +61,8 @@ export interface LlmBackendInstance {
   is_active: boolean
   /** Whether this instance is a built-in (bundled llama-server) — not user-configured. */
   is_builtin?: boolean
+  /** `"vlm"` = vision companion, `"decision"` = `/v1/systemone` decision-only engine, null = chat backend. */
+  role?: 'vlm' | 'decision' | string | null
   /** Whether the model's thinking cannot be turned off (e.g. LFM2.5); non-chat calls don't force thinking_enabled=false. */
   thinking_is_integral?: boolean
   temperature: number
@@ -119,7 +145,7 @@ export interface BuiltinModelDef {
   installed: boolean
   /** Ships a vision projector (mmproj) — images work in chat out of the box. */
   vision?: boolean
-  /** `"vlm"` = vision companion entry (own port, never the chat backend). */
+  /** `"vlm"` = vision companion, `"decision"` = `/v1/systemone` decision companion (own port, never the chat backend). */
   role?: string | null
   /** Locally imported GGUF (open catalog local channel). */
   custom?: boolean
@@ -242,8 +268,89 @@ export interface BuiltinLlmStatus {
     parallel?: number
     gpu_offload?: GpuOffloadDecision | null
   } | null
+  /** Decision companion state (`/v1/systemone`) — null when not installed or feature off. */
+  decision?: {
+    model_id: string
+    name: string
+    port: number
+    running: boolean
+    ctx?: number | null
+    parallel?: number
+    gpu_offload?: GpuOffloadDecision | null
+  } | null
   downloaded_bytes: number | null
   total_bytes: number | null
+}
+
+// ---- System One (`/v1/systemone` / `POST /api/llm/decision`) types --------
+
+export type DecisionQuestion =
+  | {
+      type: 'noul'
+      instructions: string
+      criteria?: Record<string, string>
+    }
+  | {
+      type: 'choice'
+      instructions: string
+      criteria: Record<string, string>
+    }
+  | {
+      type: 'score'
+      instructions: string
+      criteria: string[]
+    }
+
+export interface DecisionImage {
+  /** Raw base64 payload (or RFC 2397 data URL). */
+  data: string
+  /** MIME type such as `image/jpeg` or `image/png`. */
+  mime_type: string
+}
+
+export interface DecisionApiRequest {
+  backend_id?: string | null
+  model?: string | null
+  state: unknown
+  questions: Record<string, DecisionQuestion>
+  images?: DecisionImage[]
+  temperature?: number | null
+}
+
+export type DecisionAnswer =
+  | {
+      type: 'noul'
+      noul: number
+      /** Unified certainty in `0..=1` (`|2p - 1|`), added by NeoMind gateway. */
+      certainty?: number
+    }
+  | {
+      type: 'choice'
+      choice: string
+      probabilities?: Record<string, number>
+      confidence?: number | null
+      certainty?: number
+    }
+  | {
+      type: 'score'
+      score: number
+      probabilities?: Record<string, number>
+      legend?: Record<string, string>
+      confidence?: number | null
+      certainty?: number
+    }
+
+export interface DecisionUsage {
+  input_tokens: number
+  output_tokens: number
+}
+
+export interface DecisionApiResponse {
+  id?: string | null
+  model: string
+  answers: Record<string, DecisionAnswer>
+  usage?: DecisionUsage | null
+  latency_ms: number
 }
 
 export interface BackendTypeDefinition {

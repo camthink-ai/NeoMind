@@ -210,6 +210,9 @@ export function BackendDetailView({
                 defaultValue: getLlmProviderInfo(instance.plugin_type, t).name,
               })
               const caps = instance.capabilities as BackendCapabilities | undefined
+              const isDecisionOnly =
+                instance.role === 'decision' || Boolean(caps?.decision?.decision_only)
+              const supportsDecision = Boolean(caps?.decision)
               const ctxLabel = formatCompactContext(caps?.max_context)
 
               return (
@@ -220,6 +223,11 @@ export function BackendDetailView({
                         <span className="truncate text-sm font-medium text-foreground">
                           {instance.name}
                         </span>
+                        {isDecisionOnly && (
+                          <span className="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] leading-none text-foreground">
+                            {t('plugins:llm.roleDecisionOnly', { defaultValue: 'Decision only' })}
+                          </span>
+                        )}
                         {isCloudAi && (
                           <span className="shrink-0 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">
                             {protocolLabel}
@@ -258,11 +266,17 @@ export function BackendDetailView({
                         (ctxLabel ||
                           caps.supports_multimodal ||
                           caps.supports_thinking ||
-                          caps.supports_tools) && (
+                          caps.supports_tools ||
+                          supportsDecision) && (
                           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
                             {ctxLabel && (
                               <span className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono font-medium leading-none text-foreground">
                                 {ctxLabel}
+                              </span>
+                            )}
+                            {supportsDecision && (
+                              <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
+                                {t('plugins:llm.cloudCapDecision', { defaultValue: 'Decision' })}
                               </span>
                             )}
                             {caps.supports_multimodal && (

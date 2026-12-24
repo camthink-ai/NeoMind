@@ -502,4 +502,69 @@ describe('LocalLlmConfigDialog', () => {
     expect((inputs[3] as HTMLInputElement).value).toBe('0.9')
     expect((inputs[4] as HTMLInputElement).value).toBe('20')
   })
+
+  it('probes a decision-only llama.cpp server, shows monochrome Decision badge, omits Thinking/Tools, and forwards decision caps', async () => {
+    const decisionCaps = {
+      decision_only: true,
+      supports_vision: true,
+      max_ctx: 4096,
+      primitives: ['noul', 'choice', 'score'],
+    }
+    vi.mocked(api.listLlamaCppServerInfo).mockResolvedValue({
+      status: 'ok',
+      health: { status: 'ok', latency_ms: 8 },
+      server: {
+        model_name: 'Intern-Decision-0.8B',
+        n_ctx: 4096,
+      },
+      capabilities: {
+        supports_streaming: false,
+        supports_multimodal: true,
+        supports_thinking: false,
+        supports_tools: false,
+        decision: decisionCaps,
+        max_context: 4096,
+      },
+    })
+
+    render(
+      <LocalLlmConfigDialog
+        open
+        onOpenChange={onOpenChange}
+        backendType="llamacpp"
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /localDetect|Detect/ }))
+
+    expect(await screen.findByText('Intern-Decision-0.8B')).toBeTruthy()
+    expect(screen.getByText('Decision')).toBeTruthy()
+    expect(screen.queryByText('plugins:llm.capabilityThinking')).toBeNull()
+    expect(screen.queryByText('plugins:llm.capabilityTools')).toBeNull()
+
+    expect(document.querySelector('.text-accent-purple')).toBeNull()
+    expect(document.querySelector('.text-accent-orange')).toBeNull()
+    expect(document.querySelector('.text-accent-cyan')).toBeNull()
+    expect(document.querySelector('.text-info')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /create|Create/i }))
+
+    await waitFor(() => {
+      expect(onCreate).toHaveBeenCalledWith(
+        'Intern-Decision-0.8B',
+        expect.objectContaining({
+          model: 'Intern-Decision-0.8B',
+          capabilities: expect.objectContaining({
+            supports_multimodal: true,
+            supports_thinking: false,
+            supports_tools: false,
+            decision: decisionCaps,
+          }),
+        }),
+      )
+    })
+  })
 })

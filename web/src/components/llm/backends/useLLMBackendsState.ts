@@ -58,6 +58,7 @@ export function useLLMBackendsState({
   const [wizardStartInPicker, setWizardStartInPicker] = useState(false)
   const [ctxDialogOpen, setCtxDialogOpen] = useState(false)
   const [vlmDialogOpen, setVlmDialogOpen] = useState(false)
+  const [decisionDialogOpen, setDecisionDialogOpen] = useState(false)
   const [cloudAddOpen, setCloudAddOpen] = useState(false)
   const [cloudEditTarget, setCloudEditTarget] = useState<CloudAiEditTarget | null>(null)
 
@@ -73,7 +74,7 @@ export function useLLMBackendsState({
         backends: LlmBackendInstance[]
         count: number
         active_id: string | null
-      }>('/llm-backends')
+      }>('/llm-backends?include_decision=true')
       setInstances(instancesResponse.backends || [])
       setActiveBackendId(instancesResponse.active_id || null)
     } catch (error) {
@@ -300,6 +301,9 @@ export function useLLMBackendsState({
         ...prev,
         [id]: { success: result.success, message },
       }))
+      if (result.success) {
+        void loadData(true)
+      }
       return result
     } finally {
       setTestingId((prev) => (prev === id ? null : prev))
@@ -336,6 +340,8 @@ export function useLLMBackendsState({
     setCtxDialogOpen,
     vlmDialogOpen,
     setVlmDialogOpen,
+    decisionDialogOpen,
+    setDecisionDialogOpen,
     cloudAddOpen,
     setCloudAddOpen,
     cloudEditTarget,

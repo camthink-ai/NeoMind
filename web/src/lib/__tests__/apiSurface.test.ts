@@ -25,7 +25,7 @@ describe('api surface (post-split composition)', () => {
       'getDevices', // devices
       'getDraftDevices', 'getMessageChain', 'markMessageFalsePositive', // onboarding (the message API lives here)
       'listMessageChannels', // channels
-      'listLlmBackends', // llm
+      'listLlmBackends', 'runLlmDecision', // llm
       'listImBridges', // imBridges
       'getMqttStatus', // brokers
       'listSessions', // sessions
@@ -89,9 +89,10 @@ describe('api surface (post-split composition)', () => {
   // 291 -> 292 when Cloud AI capability preview added `lookupModelCapabilities`.
   // 292 -> 294 when Phase 5 Skills workflow added `matchSkills` and `validateSkill`.
   // 294 -> 284 when 1.5.2 cleanup removed legacy memoryApi (5) and legacy unrouted memory file aliases in agentsApi (5).
-  it('member count grows only by deliberate additions (284)', () => {
+  // 284 -> 285 when System One decision API added `runLlmDecision` (POST /api/llm/decision).
+  it('member count grows only by deliberate additions (285)', () => {
     const keys = Object.keys(api)
-    expect(keys.length).toBe(284)
+    expect(keys.length).toBe(285)
   })
 })
 

@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { Brain, Eye, Wrench } from 'lucide-react'
+import { Brain, Eye, Scale, Wrench } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import type { ThinkingEffort } from '@/types/llm-backend'
@@ -112,6 +112,12 @@ export function LocalLlamaCppSection({
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-3 py-2">
+                {detectedCapabilities.decision && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+                    <Scale className="h-3 w-3 text-muted-foreground" />
+                    {t('plugins:llm.capabilityDecision', { defaultValue: 'Decision' })}
+                  </span>
+                )}
                 {detectedCapabilities.supports_multimodal && (
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-medium text-foreground">
                     <Eye className="h-3 w-3 text-muted-foreground" />

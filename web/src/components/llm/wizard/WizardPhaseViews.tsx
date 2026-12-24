@@ -12,6 +12,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { FormField } from '@/components/ui/field'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 import { NETWORK_ERROR_RE, type DownloadProgressState, type WizardPhase } from './types'
 
@@ -191,6 +193,8 @@ interface ImportLocalModelDialogProps {
   importBusy: boolean
   importLocalPath: string
   onPathChange: (path: string) => void
+  importRole?: 'main' | 'vlm' | 'decision'
+  onRoleChange?: (role: 'main' | 'vlm' | 'decision') => void
   onConfirm: () => Promise<void>
 }
 
@@ -200,6 +204,8 @@ export function ImportLocalModelDialog({
   importBusy,
   importLocalPath,
   onPathChange,
+  importRole = 'main',
+  onRoleChange,
   onConfirm,
 }: ImportLocalModelDialogProps) {
   const { t } = useTranslation(['plugins'])
@@ -213,15 +219,32 @@ export function ImportLocalModelDialog({
       submitDisabled={!importLocalPath.trim()}
       onSubmit={onConfirm}
     >
-      <div className="space-y-2">
+      <div className="space-y-3">
         <p className="text-sm text-muted-foreground leading-relaxed">
           {t('plugins:llm.builtinImportLocalPrompt')}
         </p>
+        {onRoleChange && (
+          <FormField label={t('plugins:llm.builtinImportRoleLabel')}>
+            <Select
+              value={importRole}
+              onValueChange={(v) => onRoleChange(v as 'main' | 'vlm' | 'decision')}
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="main">{t('plugins:llm.builtinImportRoleMain')}</SelectItem>
+                <SelectItem value="vlm">{t('plugins:llm.builtinImportRoleVlm')}</SelectItem>
+                <SelectItem value="decision">{t('plugins:llm.builtinImportRoleDecision')}</SelectItem>
+              </SelectContent>
+            </Select>
+          </FormField>
+        )}
         <Input
           autoFocus
           value={importLocalPath}
           onChange={(e) => onPathChange(e.target.value)}
-          placeholder="/path/to/model.gguf"
+          placeholder="/path/to/model.gguf or /path/to/rknn3-dir"
           onKeyDown={(e) => {
             if (e.key === 'Enter' && importLocalPath.trim() && !importBusy) {
               e.preventDefault()

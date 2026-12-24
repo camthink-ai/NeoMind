@@ -1,11 +1,22 @@
 /** llm api — split from api.ts 2026-09. */
 import type { LlmBackendInstance, CreateLlmBackendRequest, UpdateLlmBackendRequest, LlmBackendListResponse, BuiltinLlmStatus, BuiltinModelDef, BackendTypeDefinition, BackendTestResult } from '@/types'
-import type { ReasoningCapabilities, BuiltinRuntimeInfo} from '@/types/llm-backend'
+import type {
+  ReasoningCapabilities,
+  BuiltinRuntimeInfo,
+  DecisionCapabilities,
+  DecisionApiRequest,
+  DecisionApiResponse,
+} from '@/types/llm-backend'
 import { fetchAPI } from "./client"
 
 export const llmApi = {
   // ========== LLM Backends API ==========
-  listLlmBackends: (params?: { type?: string; active_only?: boolean; include_vlm?: boolean }) =>
+  listLlmBackends: (params?: {
+    type?: string
+    active_only?: boolean
+    include_vlm?: boolean
+    include_decision?: boolean
+  }) =>
     fetchAPI<LlmBackendListResponse>(
       `/llm-backends${params ? `?${new URLSearchParams(
         Object.entries(params).reduce((acc, [key, value]) => {
@@ -94,10 +105,21 @@ export const llmApi = {
         supports_multimodal: boolean
         supports_thinking: boolean
         supports_tools: boolean
+        decision?: DecisionCapabilities | null
         max_context: number
       }
     }>(`/llm-backends/llamacpp/server-info${qs ? `?${qs}` : ''}`)
   },
+
+  /**
+   * Run a structured `/v1/systemone` decision request via the NeoMind gateway.
+   * POST /api/llm/decision
+   */
+  runLlmDecision: (req: DecisionApiRequest) =>
+    fetchAPI<DecisionApiResponse>('/llm/decision', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
 
   /**
    * Look up static/registry capabilities and context window for a model name.
@@ -207,6 +229,8 @@ export const llmApi = {
           vlm_ctx?: number
           vlm_kv?: 'q8_0' | 'f16'
           vlm_ngl?: number | 'auto'
+          /** Restart ONLY the decision companion port without bouncing main/VLM. */
+          decision_only?: boolean
         },
   ) => {
     const o = typeof opts === 'number' ? { ctx: opts } : (opts ?? {})
@@ -220,6 +244,7 @@ export const llmApi = {
     // GPU layers: 'auto' hands sizing back to the spawn path's VRAM planner.
     if (o.ngl !== undefined) qs.set('ngl', o.ngl === 'auto' ? 'auto' : String(o.ngl))
     if (o.vlm_ngl !== undefined) qs.set('vlm_ngl', o.vlm_ngl === 'auto' ? 'auto' : String(o.vlm_ngl))
+    if (o.decision_only) qs.set('decision_only', 'true')
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return fetchAPI<{ restarted: boolean; already_running: boolean; endpoint?: string }>(
       `/builtin-llm/restart${suffix}`,
@@ -296,10 +321,13 @@ export const llmApi = {
   /** POST /api/builtin-llm/import-local — import a GGUF already on the
    *  server's filesystem (offline path; validated, rolled back on spawn
    *  failure). */
-  importBuiltinModelLocal: (path: string) =>
+  importBuiltinModelLocal: (path: string, opts?: { role?: 'main' | 'vlm' | 'decision' }) =>
     fetchAPI<{ success: boolean; model_id: string; name: string }>('/builtin-llm/import-local', {
       method: 'POST',
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({
+        path,
+        ...(opts?.role && opts.role !== 'main' ? { role: opts.role } : {}),
+      }),
       timeoutMs: 0,
     }),
 
