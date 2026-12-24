@@ -517,6 +517,36 @@ export class DynamicComponentRegistry {
 // Singleton instance
 export const dynamicRegistry = new DynamicComponentRegistry()
 
+function normalizeSizeConstraints(
+  raw?: DashboardComponentDto['size_constraints'],
+): ComponentSizeConstraints {
+  if (!raw) {
+    return { minW: 1, minH: 1, defaultW: 4, defaultH: 3, maxW: 12, maxH: 12 }
+  }
+  const toGrid = (v: number | undefined, pxPerUnit: number, fallback: number, maxSpan = 12): number => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return fallback
+    const rawGrid = v <= 12 ? Math.round(v) : Math.round(v / pxPerUnit)
+    return Math.max(1, Math.min(maxSpan, rawGrid))
+  }
+  const minW = toGrid(raw.min_w, 100, 2)
+  const maxW = Math.max(minW, toGrid(raw.max_w, 100, 12))
+  const defaultW = Math.min(maxW, Math.max(minW, toGrid(raw.default_w, 100, 4)))
+
+  const minH = toGrid(raw.min_h, 72, 2)
+  const maxH = Math.max(minH, toGrid(raw.max_h, 72, 12))
+  const defaultH = Math.min(maxH, Math.max(minH, toGrid(raw.default_h, 72, 3)))
+
+  return {
+    minW,
+    minH,
+    defaultW,
+    defaultH,
+    maxW,
+    maxH,
+    preserveAspect: raw.preserve_aspect,
+  }
+}
+
 /**
  * Convert DashboardComponentDto to ComponentMeta
  */
@@ -525,17 +555,7 @@ export function dtoToComponentMeta(dto: DashboardComponentDto): ComponentMeta {
   const iconName = dto.icon || 'Box'
   const IconComponent = dynamicIconMap[iconName] || dynamicIconMap.Box
 
-  const sizeConstraints: ComponentSizeConstraints = dto.size_constraints
-    ? {
-        minW: dto.size_constraints.min_w,
-        minH: dto.size_constraints.min_h,
-        defaultW: dto.size_constraints.default_w,
-        defaultH: dto.size_constraints.default_h,
-        maxW: dto.size_constraints.max_w,
-        maxH: dto.size_constraints.max_h,
-        preserveAspect: dto.size_constraints.preserve_aspect,
-      }
-    : { minW: 1, minH: 1, defaultW: 4, defaultH: 3, maxW: 12, maxH: 12 }
+  const sizeConstraints = normalizeSizeConstraints(dto.size_constraints)
 
   return {
     type: dto.type as ComponentMeta['type'], // Extension component types are dynamic

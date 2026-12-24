@@ -427,6 +427,15 @@ impl JsTransformExecutor {
                 message: format!("Failed to set input_raw: {}", e),
             })?;
 
+        // Expose triggering device_id so device_type/global transforms can tag records per physical device.
+        let device_id_code = format!("var __deviceId = {};", js_string_literal(device_id));
+        context
+            .eval(Source::from_bytes(device_id_code.as_bytes()))
+            .map_err(|e| AutomationError::TransformError {
+                operation: "JsTransform".to_string(),
+                message: format!("Failed to set __deviceId: {}", e),
+            })?;
+
         // Extract image data: search for the first large string value that looks like image data.
         // Device metrics may arrive under any key name (values.image, image, photo, picture, etc.)
         // so we scan all string values and pick the first one that looks like base64 image data.
@@ -1111,5 +1120,39 @@ mod syntax_check_tests {
     fn check_syntax_does_not_execute_the_body() {
         let runtime_error_only = "undefined_function_call(input); return 1;";
         assert!(JsTransformExecutor::check_syntax(runtime_error_only).is_ok());
+    }
+
+    #[test]
+    fn execute_injects_device_id_global() {
+        let executor = JsTransformExecutor::new();
+        let out = executor
+            .execute(
+                "return { direct: __deviceId, via_global: globalThis.__deviceId };",
+                &serde_json::json!({ "ok": true }),
+                "vision",
+                "cam-'wh'-01",
+                123456,
+                None,
+                crate::automation::transform::TransformExecutionMode::Production,
+            )
+            .expect("js execute with __deviceId");
+        let direct = out
+            .metrics
+            .iter()
+            .find(|m| m.metric == "vision.direct")
+            .expect("vision.direct metric");
+        let via_global = out
+            .metrics
+            .iter()
+            .find(|m| m.metric == "vision.via_global")
+            .expect("vision.via_global metric");
+        assert_eq!(
+            direct.value,
+            super::MetricValue::String("cam-'wh'-01".to_string())
+        );
+        assert_eq!(
+            via_global.value,
+            super::MetricValue::String("cam-'wh'-01".to_string())
+        );
     }
 }

@@ -25,6 +25,7 @@
         "transparent": false,
         "hiddenTitle": true,
         "titleBarStyle": "Overlay",
+        "dragDropEnabled": false,
         "visible": true
       }
     ],

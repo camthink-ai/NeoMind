@@ -21,6 +21,10 @@ import {
   Plug,
   Mic,
   AudioLines,
+  Focus,
+  Eye,
+  ScanEye,
+  ScanSearch,
 } from "lucide-react"
 import { getExtensionPageLabel, type ExtensionPage } from "@/hooks/useExtensionPages"
 
@@ -69,6 +73,10 @@ const EXTENSION_ICON_MAP: Record<string, React.ComponentType<{ className?: strin
   mic: Mic,
   "audio-lines": AudioLines,
   voice: AudioLines,
+  focus: Focus,
+  eye: Eye,
+  "scan-eye": ScanEye,
+  "scan-search": ScanSearch,
 }
 
 export function extensionIcon(name: string | null) {
