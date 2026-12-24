@@ -35,6 +35,8 @@ pub(crate) const ALLOWED_CAPABILITIES: &[&str] = &[
     cap::CHAT_SESSION_CLOSE,
     cap::CHAT_STREAM_CANCEL_TURN,
     cap::LLM_COMPLETE,
+    cap::LLM_DECISION,
+    cap::LLM_BACKEND_LIST,
     cap::RULE_TRIGGER,
     cap::MESSAGE_SEND,
 ];

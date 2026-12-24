@@ -566,8 +566,9 @@ async fn test_all_capabilities() {
 
     // 15 standard + ChatStreamCancel + 4 ChatSession capabilities
     // (Open/Send/Close/CancelTurn) + LlmComplete (1.2.10 headless VLM)
-    // + DeviceList + DeviceStatusUpdate + MessageSend (1.5.4).
-    assert_eq!(all_caps.len(), 24);
+    // + DeviceList + DeviceStatusUpdate + MessageSend (1.5.4)
+    // + LlmDecision + LlmBackendList.
+    assert_eq!(all_caps.len(), 26);
 
     let cap_names: Vec<String> = all_caps.iter().map(|c| c.name()).collect();
 
@@ -589,6 +590,8 @@ async fn test_all_capabilities() {
     assert!(cap_names.contains(&"device_register".to_string()));
     assert!(cap_names.contains(&"device_unregister".to_string()));
     assert!(cap_names.contains(&"llm_complete".to_string()));
+    assert!(cap_names.contains(&"llm_decision".to_string()));
+    assert!(cap_names.contains(&"llm_backend_list".to_string()));
 }
 
 #[tokio::test]
@@ -618,6 +621,11 @@ async fn test_capability_categories() {
     // Test event capabilities
     assert_eq!(ExtensionCapability::EventPublish.category(), "event");
     assert_eq!(ExtensionCapability::EventSubscribe.category(), "event");
+
+    // Test LLM capabilities
+    assert_eq!(ExtensionCapability::LlmComplete.category(), "llm");
+    assert_eq!(ExtensionCapability::LlmDecision.category(), "llm");
+    assert_eq!(ExtensionCapability::LlmBackendList.category(), "llm");
 
     // Test agent capabilities
     assert_eq!(ExtensionCapability::AgentTrigger.category(), "agent");

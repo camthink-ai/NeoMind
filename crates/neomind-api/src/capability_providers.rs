@@ -2902,10 +2902,10 @@ fn agent_event_to_json(event: &AgentEvent) -> Value {
 // One-shot LLM completion (no chat session, no tools)
 // ============================================================================
 
-/// `llm_complete`: one `LlmRuntime::generate` call.
-///
-/// Extensions that need a picture described (tuyun watermark) use this instead
-/// of `chat_session_open`. Nothing is written to the chat session store.
+/// `neomind-api::llm` capability provider:
+/// - `llm_complete`: one `LlmRuntime::generate` call (no chat session or tools).
+/// - `llm_decision`: one structured `/v1/systemone` decision call.
+/// - `llm_backend_list`: sanitized list of configured LLM/VLM/decision backends.
 #[derive(Default)]
 pub struct LlmCompleteCapabilityProvider;
 
@@ -2914,7 +2914,7 @@ impl LlmCompleteCapabilityProvider {
         Self
     }
 
-    async fn handle(&self, params: &Value) -> Result<Value, CapabilityError> {
+    async fn handle_complete(&self, params: &Value) -> Result<Value, CapabilityError> {
         let message = params
             .get("message")
             .and_then(|v| v.as_str())
@@ -2929,8 +2929,10 @@ impl LlmCompleteCapabilityProvider {
             .unwrap_or("")
             .trim()
             .to_string();
+        // Accept `backend_id` as the preferred field, falling back to legacy `model`.
         let model = params
-            .get("model")
+            .get("backend_id")
+            .or_else(|| params.get("model"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -2993,6 +2995,351 @@ impl LlmCompleteCapabilityProvider {
         }
         Ok(json!({ "text": text, "model": backend_id }))
     }
+
+    async fn handle_decision(&self, params: &Value) -> Result<Value, CapabilityError> {
+        let state = params
+            .get("state")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .ok_or_else(|| {
+                CapabilityError::InvalidParameters("Missing non-null 'state'".to_string())
+            })?;
+        let questions_val = params.get("questions").ok_or_else(|| {
+            CapabilityError::InvalidParameters("Missing 'questions' map".to_string())
+        })?;
+        let questions: neomind_core::decision::IndexMap<
+            String,
+            neomind_core::decision::DecisionQuestion,
+        > = serde_json::from_value(questions_val.clone()).map_err(|e| {
+            CapabilityError::InvalidParameters(format!("Invalid 'questions' payload: {e}"))
+        })?;
+        if questions.is_empty() {
+            return Err(CapabilityError::InvalidParameters(
+                "'questions' must not be empty".to_string(),
+            ));
+        }
+        let backend_id = params
+            .get("backend_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let model = params
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let temperature = match params.get("temperature") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let t = v.as_f64().map(|x| x as f32).ok_or_else(|| {
+                    CapabilityError::InvalidParameters(
+                        "temperature must be a finite positive number".to_string(),
+                    )
+                })?;
+                if !t.is_finite() || t <= 0.0 {
+                    return Err(CapabilityError::InvalidParameters(
+                        "temperature must be a finite positive number".to_string(),
+                    ));
+                }
+                Some(t)
+            }
+        };
+        let timeout_secs = params
+            .get("timeout_secs")
+            .and_then(|v| v.as_u64())
+            .map(|s| s.clamp(1, 60))
+            .unwrap_or(60);
+        let images = decision_images_from_param(params.get("images")).await?;
+
+        let manager = neomind_agent::llm_backends::get_instance_manager().map_err(|e| {
+            CapabilityError::ProviderError(format!("LLM instance manager unavailable: {e}"))
+        })?;
+        let runtime = manager
+            .resolve_decision_runtime(backend_id.as_deref())
+            .ok_or_else(|| {
+                CapabilityError::ProviderError(
+                    "No /v1/systemone decision backend configured or running".to_string(),
+                )
+            })?;
+
+        let dec_req = neomind_core::decision::DecisionRequest {
+            model,
+            state,
+            questions,
+            images,
+            temperature,
+            timeout_ms: Some(timeout_secs * 1000),
+        };
+        tracing::info!(
+            backend_id = ?backend_id,
+            timeout_secs,
+            "llm_decision: invoking /v1/systemone runtime"
+        );
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            runtime.decide(dec_req),
+        )
+        .await
+        .map_err(|_| {
+            CapabilityError::ProviderError(format!(
+                "llm_decision timed out after {timeout_secs}s"
+            ))
+        })?
+        .map_err(|e| CapabilityError::ProviderError(format!("llm_decision failed: {e}")))?;
+
+        Ok(format_decision_capability_response(resp))
+    }
+
+    async fn handle_list_backends(&self, params: &Value) -> Result<Value, CapabilityError> {
+        let manager = neomind_agent::llm_backends::get_instance_manager().map_err(|e| {
+            CapabilityError::ProviderError(format!("LLM instance manager unavailable: {e}"))
+        })?;
+        let active_id = manager.get_active_instance().map(|i| i.id);
+        Ok(list_backends_sanitized(
+            &manager.list_instances(),
+            active_id.as_deref(),
+            |id| manager.get_health_status(id),
+            params,
+        ))
+    }
+}
+
+fn format_decision_capability_response(resp: neomind_core::decision::DecisionResponse) -> Value {
+    let mut answers = serde_json::Map::new();
+    for (k, ans) in resp.answers {
+        let certainty = ans.certainty();
+        let mut obj = serde_json::to_value(&ans).unwrap_or_else(|_| json!({}));
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("certainty".to_string(), json!(certainty));
+        }
+        answers.insert(k, obj);
+    }
+    json!({
+        "id": resp.id,
+        "model": resp.model,
+        "answers": answers,
+        "usage": resp.usage,
+        "latency_ms": resp.latency_ms,
+    })
+}
+
+fn list_backends_sanitized<F>(
+    instances: &[neomind_storage::LlmBackendInstance],
+    active_id: Option<&str>,
+    health_lookup: F,
+    params: &Value,
+) -> Value
+where
+    F: Fn(&str) -> Option<bool>,
+{
+    let role_filter = params
+        .get("role")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let multimodal_filter = params.get("supports_multimodal").and_then(|v| v.as_bool());
+    let decision_filter = params.get("supports_decision").and_then(|v| v.as_bool());
+    let completion_filter = params.get("supports_completion").and_then(|v| v.as_bool());
+
+    let mut ordered: Vec<&neomind_storage::LlmBackendInstance> = instances.iter().collect();
+    ordered.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let mut backends = Vec::new();
+    for inst in ordered {
+        let is_decision_only = inst.capabilities.is_decision_only()
+            || crate::builtin_llm::handlers::is_decision_instance_id(&inst.id);
+        let role = if crate::builtin_llm::handlers::is_companion_instance_id(&inst.id) {
+            "vlm"
+        } else if is_decision_only {
+            "decision"
+        } else {
+            "chat"
+        };
+        let supports_multimodal = inst.capabilities.supports_multimodal;
+        let supports_decision = inst.capabilities.supports_decision();
+        let supports_completion = !is_decision_only;
+        if let Some(ref rf) = role_filter
+            && role != rf.as_str()
+        {
+            continue;
+        }
+        if let Some(mf) = multimodal_filter
+            && supports_multimodal != mf
+        {
+            continue;
+        }
+        if let Some(df) = decision_filter
+            && supports_decision != df
+        {
+            continue;
+        }
+        if let Some(cf) = completion_filter
+            && supports_completion != cf
+        {
+            continue;
+        }
+        let is_active = active_id.is_some_and(|aid| aid == inst.id);
+        let healthy = health_lookup(&inst.id);
+        let decision_ready = supports_decision
+            && inst
+                .endpoint
+                .as_deref()
+                .is_some_and(|ep| !ep.trim().is_empty())
+            && healthy != Some(false);
+        let decision_capabilities = inst
+            .capabilities
+            .decision
+            .as_ref()
+            .and_then(|d| serde_json::to_value(d).ok());
+        // Intentionally omit `api_key` and `endpoint`.
+        backends.push(json!({
+            "id": inst.id,
+            "name": inst.name,
+            "backend_type": inst.backend_name(),
+            "model": inst.model,
+            "role": role,
+            "is_active": is_active,
+            "is_builtin": inst.is_builtin,
+            "supports_multimodal": supports_multimodal,
+            "supports_decision": supports_decision,
+            "supports_completion": supports_completion,
+            "decision_ready": decision_ready,
+            "healthy": healthy,
+            "decision_capabilities": decision_capabilities,
+        }));
+    }
+    let total = backends.len();
+    json!({
+        "backends": backends,
+        "total": total,
+    })
+}
+
+async fn downscale_base64_image(
+    data: &str,
+    mime: &str,
+    max_dim: u32,
+) -> Result<(String, String), CapabilityError> {
+    use base64::Engine;
+    let raw_bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|e| CapabilityError::InvalidParameters(format!("invalid image base64: {e}")))?;
+    let mime_owned = mime.trim().to_string();
+    let (resized, final_mime) = tokio::task::spawn_blocking(move || {
+        neomind_agent::image_utils::resize_image_if_needed(raw_bytes, &mime_owned, max_dim)
+    })
+    .await
+    .map_err(|e| CapabilityError::ProviderError(format!("image resize join error: {e}")))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&resized);
+    Ok((b64, final_mime))
+}
+
+async fn decision_images_from_param(
+    value: Option<&Value>,
+) -> Result<Vec<neomind_core::decision::DecisionImage>, CapabilityError> {
+    use neomind_core::decision::DecisionImage;
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let items = value.as_array().ok_or_else(|| {
+        CapabilityError::InvalidParameters(
+            "'images' must be an array of data URLs, /api/images/ paths, or {data, mime_type} objects"
+                .into(),
+        )
+    })?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if let Some(src) = item.as_str() {
+            let src = src.trim();
+            if src.is_empty() {
+                return Err(CapabilityError::InvalidParameters(
+                    "image entry is empty".into(),
+                ));
+            }
+            if let Some(rest) = src.strip_prefix("data:") {
+                let (meta, data) = rest.split_once(',').ok_or_else(|| {
+                    CapabilityError::InvalidParameters("image data URL is missing a comma".into())
+                })?;
+                let mime = meta.strip_suffix(";base64").unwrap_or(meta).trim();
+                if data.trim().is_empty() || mime.is_empty() {
+                    return Err(CapabilityError::InvalidParameters(
+                        "image data URL is incomplete".into(),
+                    ));
+                }
+                out.push(DecisionImage {
+                    data: data.trim().to_string(),
+                    mime_type: mime.to_string(),
+                });
+            } else if src.starts_with("/api/images/") || src.starts_with("api/images/") {
+                let src_owned = if src.starts_with('/') {
+                    src.to_string()
+                } else {
+                    format!("/{src}")
+                };
+                let (b64, mime) = tokio::task::spawn_blocking(move || {
+                    use base64::Engine;
+                    let data_dir = neomind_core::paths::data_dir();
+                    let (bytes, mime) = neomind_devices::image_storage::read_internal_image_url(
+                        &src_owned, &data_dir,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    Ok::<_, String>((b64, mime))
+                })
+                .await
+                .map_err(|e| CapabilityError::ProviderError(format!("image read join error: {e}")))?
+                .map_err(CapabilityError::InvalidParameters)?;
+                out.push(DecisionImage {
+                    data: b64,
+                    mime_type: mime.to_string(),
+                });
+            } else {
+                return Err(CapabilityError::InvalidParameters(
+                    "decision image string must be a data URL or /api/images/ path".into(),
+                ));
+            }
+        } else if let Some(obj) = item.as_object() {
+            let raw_data = obj
+                .get("data")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    CapabilityError::InvalidParameters(
+                        "decision image object is missing non-empty 'data'".into(),
+                    )
+                })?;
+            let mime_type = obj
+                .get("mime_type")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    CapabilityError::InvalidParameters(
+                        "decision image object is missing non-empty 'mime_type'".into(),
+                    )
+                })?;
+            let data = if let Some(rest) = raw_data.strip_prefix("data:") {
+                let (_, b64) = rest.split_once(',').ok_or_else(|| {
+                    CapabilityError::InvalidParameters("image data URL is missing a comma".into())
+                })?;
+                b64.trim().to_string()
+            } else {
+                raw_data.to_string()
+            };
+            out.push(DecisionImage {
+                data,
+                mime_type: mime_type.to_string(),
+            });
+        } else {
+            return Err(CapabilityError::InvalidParameters(
+                "each image must be a string or {data, mime_type} object".into(),
+            ));
+        }
+    }
+    Ok(out)
 }
 
 async fn image_parts(
@@ -3005,6 +3352,7 @@ async fn image_parts(
     let items = value.as_array().ok_or_else(|| {
         CapabilityError::InvalidParameters("'images' must be an array of data URLs".into())
     })?;
+    let max_dim = if items.len() > 1 { 896 } else { 1280 };
     let mut parts = Vec::with_capacity(items.len());
     for item in items {
         let src = item.as_str().ok_or_else(|| {
@@ -3026,7 +3374,8 @@ async fn image_parts(
                     "image data URL is incomplete".into(),
                 ));
             }
-            parts.push(ContentPart::image_base64(data, mime));
+            let (b64, final_mime) = downscale_base64_image(data, mime, max_dim).await?;
+            parts.push(ContentPart::image_base64(&b64, final_mime));
         } else if src.starts_with("/api/images/") || src.starts_with("api/images/") {
             let src_owned = if src.starts_with('/') {
                 src.to_string()
@@ -3039,8 +3388,10 @@ async fn image_parts(
                 let (bytes, mime) =
                     neomind_devices::image_storage::read_internal_image_url(&src_owned, &data_dir)
                         .map_err(|e| e.to_string())?;
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                Ok::<_, String>((b64, mime))
+                let (resized, final_mime) =
+                    neomind_agent::image_utils::resize_image_if_needed(bytes, mime, max_dim);
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&resized);
+                Ok::<_, String>((b64, final_mime))
             })
             .await
             .map_err(|e| CapabilityError::ProviderError(format!("image read join error: {e}")))?
@@ -3092,15 +3443,26 @@ async fn resolve_completion_runtime(
         return Ok((id.to_string(), runtime));
     }
     if has_images {
-        let instances = manager.list_instances();
+        let mut instances = manager.list_instances();
+        instances.sort_by(|a, b| a.id.cmp(&b.id));
+        let active_id = manager.get_active_instance().map(|i| i.id);
+        let is_eligible_mm = |i: &&neomind_storage::LlmBackendInstance| {
+            i.capabilities.supports_multimodal
+                && !i.capabilities.is_decision_only()
+                && !i.id.starts_with("builtin-decision-")
+        };
         let id = instances
             .iter()
             .find(|i| i.capabilities.supports_multimodal && i.id.starts_with("builtin-vlm-"))
             .or_else(|| {
-                instances
-                    .iter()
-                    .find(|i| i.capabilities.supports_multimodal)
+                active_id.as_deref().and_then(|aid| {
+                    instances
+                        .iter()
+                        .find(|i| i.id == aid)
+                        .filter(is_eligible_mm)
+                })
             })
+            .or_else(|| instances.iter().find(is_eligible_mm))
             .map(|i| i.id.clone())
             .ok_or_else(|| {
                 CapabilityError::ProviderError(
@@ -3116,9 +3478,7 @@ async fn resolve_completion_runtime(
         CapabilityError::ProviderError(format!("no active text model for llm_complete: {e}"))
     })?;
     let id = manager
-        .list_instances()
-        .into_iter()
-        .find(|i| i.is_active)
+        .get_active_instance()
         .map(|i| i.id)
         .unwrap_or_else(|| "active".to_string());
     Ok((id, active))
@@ -3128,7 +3488,11 @@ async fn resolve_completion_runtime(
 impl ExtensionCapabilityProvider for LlmCompleteCapabilityProvider {
     fn capability_manifest(&self) -> CapabilityManifest {
         CapabilityManifest {
-            capabilities: vec![ExtensionCapability::LlmComplete],
+            capabilities: vec![
+                ExtensionCapability::LlmComplete,
+                ExtensionCapability::LlmDecision,
+                ExtensionCapability::LlmBackendList,
+            ],
             api_version: "v1".to_string(),
             min_core_version: env!("CARGO_PKG_VERSION").to_string(),
             package_name: "neomind-api::llm".to_string(),
@@ -3141,7 +3505,9 @@ impl ExtensionCapabilityProvider for LlmCompleteCapabilityProvider {
         params: &Value,
     ) -> Result<Value, CapabilityError> {
         match capability {
-            ExtensionCapability::LlmComplete => self.handle(params).await,
+            ExtensionCapability::LlmComplete => self.handle_complete(params).await,
+            ExtensionCapability::LlmDecision => self.handle_decision(params).await,
+            ExtensionCapability::LlmBackendList => self.handle_list_backends(params).await,
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
@@ -3419,7 +3785,7 @@ pub async fn register_builtin_providers_with_dispatcher(
         .register_provider("neomind-api::message".to_string(), message_provider)
         .await;
 
-    tracing::info!("Registered all built-in capability providers (11 providers, 24 capabilities)");
+    tracing::info!("Registered all built-in capability providers (11 providers, 26 capabilities)");
 }
 
 // ============================================================================
@@ -3648,7 +4014,9 @@ fn capability_to_provider(capability: &ExtensionCapability) -> &'static str {
         | ExtensionCapability::ChatSessionClose
         | ExtensionCapability::ChatStreamCancelTurn => "neomind-api::chat_session",
 
-        ExtensionCapability::LlmComplete => "neomind-api::llm",
+        ExtensionCapability::LlmComplete
+        | ExtensionCapability::LlmDecision
+        | ExtensionCapability::LlmBackendList => "neomind-api::llm",
 
         ExtensionCapability::MessageSend => "neomind-api::message",
 
@@ -3959,6 +4327,18 @@ mod tests {
         assert_eq!(
             capability_to_provider(&ExtensionCapability::MessageSend),
             "neomind-api::message"
+        );
+        assert_eq!(
+            capability_to_provider(&ExtensionCapability::LlmComplete),
+            "neomind-api::llm"
+        );
+        assert_eq!(
+            capability_to_provider(&ExtensionCapability::LlmDecision),
+            "neomind-api::llm"
+        );
+        assert_eq!(
+            capability_to_provider(&ExtensionCapability::LlmBackendList),
+            "neomind-api::llm"
         );
     }
 
@@ -4470,5 +4850,253 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("system")
         );
+    }
+
+    #[test]
+    fn test_list_backends_sanitized_and_filtered() {
+        use neomind_storage::llm_backends::DecisionCapabilities;
+        use neomind_storage::{LlmBackendInstance, LlmBackendType};
+        let mut chat = LlmBackendInstance::new(
+            "ollama-main".into(),
+            "Ollama Main".into(),
+            LlmBackendType::Ollama,
+        );
+        chat.model = "qwen3:4b".into();
+        chat.endpoint = Some("http://127.0.0.1:11434".into());
+        chat.api_key = Some("sk-secret-never-leak".into());
+        chat.is_active = true;
+        chat.capabilities.supports_multimodal = false;
+
+        let mut vlm = LlmBackendInstance::new(
+            "builtin-vlm-minicpm".into(),
+            "MiniCPM-V".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        vlm.model = "minicpm-v".into();
+        vlm.endpoint = Some("http://127.0.0.1:29385".into());
+        vlm.is_builtin = true;
+        vlm.capabilities.supports_multimodal = true;
+
+        let mut dec = LlmBackendInstance::new(
+            "builtin-decision-0.8b".into(),
+            "Intern Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        dec.model = "intern-decision-0.8b".into();
+        dec.endpoint = Some("http://127.0.0.1:29395".into());
+        dec.api_key = Some("sk-dec-secret".into());
+        dec.is_builtin = true;
+        dec.capabilities.supports_multimodal = true;
+        dec.capabilities.decision = Some(DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into(), "choice".into(), "score".into()],
+        });
+
+        let health = |id: &str| match id {
+            "builtin-decision-0.8b" => Some(true),
+            _ => None,
+        };
+        let all = list_backends_sanitized(
+            &[chat.clone(), vlm.clone(), dec.clone()],
+            Some("ollama-main"),
+            health,
+            &json!({}),
+        );
+        assert_eq!(all["total"], 3);
+        let ids: Vec<&str> = all["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["builtin-decision-0.8b", "builtin-vlm-minicpm", "ollama-main"]
+        );
+        let serialized = all.to_string();
+        assert!(!serialized.contains("sk-secret-never-leak"));
+        assert!(!serialized.contains("sk-dec-secret"));
+        assert!(!serialized.contains("127.0.0.1"));
+        assert!(!serialized.contains("endpoint"));
+        assert!(!serialized.contains("api_key"));
+
+        // `is_active` derives strictly from `active_id`, not stale `inst.is_active`.
+        let stale_check = list_backends_sanitized(
+            &[chat.clone(), vlm.clone(), dec.clone()],
+            Some("builtin-vlm-minicpm"),
+            health,
+            &json!({}),
+        );
+        assert_eq!(stale_check["backends"][1]["is_active"], true);
+        assert_eq!(stale_check["backends"][2]["is_active"], false);
+
+        let dec_only = list_backends_sanitized(
+            &[chat.clone(), vlm.clone(), dec.clone()],
+            Some("ollama-main"),
+            health,
+            &json!({ "role": "decision" }),
+        );
+        assert_eq!(dec_only["total"], 1);
+        assert_eq!(dec_only["backends"][0]["id"], "builtin-decision-0.8b");
+        assert_eq!(dec_only["backends"][0]["supports_completion"], false);
+        assert_eq!(dec_only["backends"][0]["decision_ready"], true);
+        assert_eq!(dec_only["backends"][0]["healthy"], true);
+
+        let dec_unhealthy = list_backends_sanitized(
+            &[chat.clone(), vlm.clone(), dec.clone()],
+            Some("ollama-main"),
+            |_| Some(false),
+            &json!({ "role": "decision" }),
+        );
+        assert_eq!(dec_unhealthy["backends"][0]["decision_ready"], false);
+        assert_eq!(dec_unhealthy["backends"][0]["healthy"], false);
+
+        let mm_all = list_backends_sanitized(
+            &[chat.clone(), vlm.clone(), dec.clone()],
+            Some("ollama-main"),
+            health,
+            &json!({ "supports_multimodal": true }),
+        );
+        assert_eq!(mm_all["total"], 2);
+
+        let mm_completion = list_backends_sanitized(
+            &[chat, vlm, dec],
+            Some("ollama-main"),
+            health,
+            &json!({ "supports_multimodal": true, "supports_completion": true }),
+        );
+        assert_eq!(mm_completion["total"], 1);
+        assert_eq!(mm_completion["backends"][0]["role"], "vlm");
+        assert_eq!(mm_completion["backends"][0]["supports_completion"], true);
+    }
+
+    #[tokio::test]
+    async fn test_handle_decision_rejects_invalid_temperature() {
+        let provider = LlmCompleteCapabilityProvider::new();
+        for bad_temp in [json!(0.0), json!(-0.5), json!("hot")] {
+            let err = provider
+                .handle_decision(&json!({
+                    "state": "temp=80",
+                    "questions": {
+                        "q": { "type": "noul", "instructions": "alert?" }
+                    },
+                    "temperature": bad_temp
+                }))
+                .await
+                .expect_err("invalid temperature must fail");
+            assert!(
+                matches!(err, CapabilityError::InvalidParameters(_)),
+                "unexpected error: {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_decision_images_from_param_variants() {
+        let imgs = decision_images_from_param(Some(&json!([
+            "data:image/jpeg;base64,QUJD",
+            { "data": "data:image/png;base64,REVG", "mime_type": "image/png" },
+            { "data": "R0hJ", "mime_type": "image/webp" }
+        ])))
+        .await
+        .expect("should parse valid image entries");
+        assert_eq!(imgs.len(), 3);
+        assert_eq!(imgs[0].mime_type, "image/jpeg");
+        assert_eq!(imgs[0].data, "QUJD");
+        assert_eq!(imgs[1].mime_type, "image/png");
+        assert_eq!(imgs[1].data, "REVG");
+        assert_eq!(imgs[2].mime_type, "image/webp");
+        assert_eq!(imgs[2].data, "R0hJ");
+
+        assert!(decision_images_from_param(Some(&json!(["http://example.com/a.jpg"])))
+            .await
+            .is_err());
+        assert!(decision_images_from_param(Some(&json!([{ "data": "" , "mime_type": "image/png" }])))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_image_parts_downscales_oversized_image() {
+        use base64::Engine;
+        let img = image::RgbImage::from_pixel(1600, 900, image::Rgb([12, 120, 200]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
+        let data_url = format!("data:image/png;base64,{b64}");
+
+        let parts = image_parts(Some(&json!([data_url])))
+            .await
+            .expect("image_parts should succeed");
+        assert_eq!(parts.len(), 1);
+        match &parts[0] {
+            neomind_core::message::ContentPart::ImageBase64 {
+                data, mime_type, ..
+            } => {
+                assert_eq!(mime_type, "image/jpeg");
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .unwrap();
+                let out_img = image::load_from_memory(&decoded).unwrap();
+                assert!(out_img.width() <= 1280 && out_img.height() <= 1280);
+            }
+            _ => panic!("expected ContentPart::ImageBase64"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_decision_capability_mock_systemone_annotates_certainty() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let body = json!({
+                "id": "dec-1",
+                "model": "mock-sysone",
+                "answers": {
+                    "has_fire": { "type": "noul", "noul": 0.9 }
+                },
+                "usage": { "input_tokens": 12, "output_tokens": 1 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = neomind_agent::llm_backends::SystemOneClient::new(
+            neomind_agent::llm_backends::SystemOneConfig::new(
+                format!("http://{addr}"),
+                "mock-sysone",
+            ),
+        )
+        .unwrap();
+        use neomind_core::decision::DecisionRuntime;
+        let dec_req: neomind_core::decision::DecisionRequest = serde_json::from_value(json!({
+            "state": { "camera": "cam-1" },
+            "questions": {
+                "has_fire": { "type": "noul", "instructions": "Is there visible fire?" }
+            }
+        }))
+        .unwrap();
+        let raw_resp = client.decide(dec_req).await.unwrap();
+        let out = format_decision_capability_response(raw_resp);
+        server.await.unwrap();
+
+        assert_eq!(out["id"], "dec-1");
+        assert_eq!(out["model"], "mock-sysone");
+        assert_eq!(out["answers"]["has_fire"]["type"], "noul");
+        let certainty = out["answers"]["has_fire"]["certainty"].as_f64().unwrap();
+        assert!((certainty - 0.8).abs() < 1e-4, "certainty={certainty}");
     }
 }

@@ -265,6 +265,8 @@ Built-in capabilities:
 | ChatSessionClose | `chat_session_close` | Close a chat session |
 | ChatStreamCancelTurn | `chat_stream_cancel_turn` | Cancel the current turn only |
 | LlmComplete | `llm_complete` | One-shot LLM completion (no session or tools, optional images) |
+| LlmDecision | `llm_decision` | Structured `/v1/systemone` decision (`noul`/`choice`/`score`, optional images) |
+| LlmBackendList | `llm_backend_list` | List configured LLM, VLM, and decision backends (no credentials) |
 | RuleTrigger | `rule_trigger` | Trigger rules |
 | DeviceTemplateRegister | `device_template_register` | Register device type templates |
 | DeviceRegister | `device_register` | Register device instances |

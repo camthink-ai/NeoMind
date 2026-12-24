@@ -7,6 +7,7 @@ pub mod chat;
 pub mod device;
 pub mod event;
 pub mod extension;
+pub mod llm;
 pub mod message;
 pub mod rule;
 pub mod storage;

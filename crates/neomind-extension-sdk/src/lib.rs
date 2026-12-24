@@ -671,6 +671,8 @@ mod tests {
             "chat_stream_cancel_turn"
         );
         assert_eq!(capability_constants::LLM_COMPLETE, "llm_complete");
+        assert_eq!(capability_constants::LLM_DECISION, "llm_decision");
+        assert_eq!(capability_constants::LLM_BACKEND_LIST, "llm_backend_list");
         assert_eq!(capability_constants::RULE_TRIGGER, "rule_trigger");
     }
 

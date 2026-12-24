@@ -139,6 +139,7 @@ pub(crate) fn signal_shutdown() {
 fn capability_timeout(capability: &str) -> std::time::Duration {
     let secs = match capability {
         "llm_complete" => 130,
+        "llm_decision" => 65,
         "extension_call" | "agent_trigger" | "chat_stream" | "chat_session_send" => 60,
         _ => 30,
     };
@@ -1700,6 +1701,10 @@ mod tests {
         assert_eq!(
             capability_timeout("llm_complete"),
             std::time::Duration::from_secs(130)
+        );
+        assert_eq!(
+            capability_timeout("llm_decision"),
+            std::time::Duration::from_secs(65)
         );
         assert_eq!(
             capability_timeout("extension_call"),
