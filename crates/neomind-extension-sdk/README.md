@@ -1,6 +1,6 @@
 # NeoMind Extension SDK
 
-**Version**: 0.9.0 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
+**Version**: 0.9.1 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
 
 Unified SDK for developing NeoMind Edge AI Platform **Native** extensions
 (dynamic library loaded in an isolated runner process).
@@ -10,7 +10,7 @@ Unified SDK for developing NeoMind Edge AI Platform **Native** extensions
 - **Unified Native SDK** — single trait/ABI surface for isolated dynamic-library extensions
 - **One-line FFI export** — `neomind_export!(MyExtension)` generates the whole FFI surface
 - **Process isolation** — every extension runs in its own runner process; crashes never take down the NeoMind core
-- **Capability system** — 24 built-in capabilities (devices, events, telemetry, agents, chat, llm, rules, messages) plus custom capabilities
+- **Capability system** — 26 built-in capabilities (devices, events, telemetry, agents, chat, llm, rules, messages) plus custom capabilities
 - **Streaming & push mode** — pull/stateless/stateful sessions and continuous push output
 - **Zero-serialization push** (0.7) — the raw FFI writer moves binary payloads (video access units, 35–300 KB) from your `Vec<u8>` to the IPC segment **without JSON serialization or base64**; only the small metadata is JSON-encoded
 - **Segmented payload codec** (0.7) — `encode_segmented_payload` / `parse_response_payload` eliminate base64 on the runner→core leg too
@@ -18,6 +18,7 @@ Unified SDK for developing NeoMind Edge AI Platform **Native** extensions
 - **Full FFI panic boundary** (0.9) — `catch_unwind` wraps all exported FFI symbols so panics convert to structured errors instead of aborting the runner
 - **Explicit secret parameters** (0.9) — `ParamBuilder::secret()` / `ParameterDefinition::with_secret()` mark credentials so the platform masks them reliably without corrupting numeric/boolean fields
 - **Persistent data directory & migration** (0.9) — `extension_data_dir` and `migrate_legacy_root_file` resolve upgrade-safe storage paths and migrate legacy root-level state files
+- **LLM, VLM & System One Decision capabilities** (0.9.1) — typed `capabilities::llm` helpers (`complete`, `decide`, `list_backends` + `*_sync` wrappers), order-preserving `IndexMap` questions/criteria, and sanitized backend discovery
 - **Test kit** — protocol-level testing (in-process mock runner, capability recorder, event injector, timing assertions) behind the `testkit` feature
 
 ## Architecture
