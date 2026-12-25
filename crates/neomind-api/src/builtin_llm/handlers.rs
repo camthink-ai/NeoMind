@@ -185,7 +185,8 @@ pub(crate) fn is_decision_model(model_id: &str) -> bool {
 
 fn is_installed_decision(mdir: &Path, id: &str) -> bool {
     is_decision_model(id)
-        || installed_catalog_metadata(mdir, id).is_some_and(|m| m.role.as_deref() == Some("decision"))
+        || installed_catalog_metadata(mdir, id)
+            .is_some_and(|m| m.role.as_deref() == Some("decision"))
 }
 
 fn is_companion_role(role: Option<&str>) -> bool {
@@ -3946,7 +3947,9 @@ async fn spawn_decision_companion_server(
         return Err(CompanionSkip::NotInstalled);
     }
 
-    let ctx = cfg.decision_ctx.unwrap_or(installed.default_ctx.max(512) as usize);
+    let ctx = cfg
+        .decision_ctx
+        .unwrap_or(installed.default_ctx.max(512) as usize);
     let (model_path, mmproj, rknn3_has_vision, ngl, ubatch_size, rknn3) =
         if installed.manifest.is_rknn3() {
             let Some(rk) = installed.manifest.rknn3_package_paths(&mdir) else {
@@ -3984,10 +3987,7 @@ async fn spawn_decision_companion_server(
             if !model_path.exists() {
                 return Err(CompanionSkip::NotInstalled);
             }
-            let mmproj = installed
-                .manifest
-                .mmproj_path(&mdir)
-                .filter(|p| p.exists());
+            let mmproj = installed.manifest.mmproj_path(&mdir).filter(|p| p.exists());
             let ngl = super::vram::resolve_spawn_ngl_async(super::vram::OwnedNglQuery {
                 explicit: cfg.decision_ngl,
                 binary: binary.clone(),
@@ -4520,7 +4520,9 @@ pub async fn delete_model_handler(
         if deleted && read_active_decision(&mdir).as_deref() == Some(model_id.as_str()) {
             clear_active_decision(&mdir);
         }
-        return ok(json!({ "deleted": deleted, "model_id": model_id, "companion": true, "role": "decision" }));
+        return ok(
+            json!({ "deleted": deleted, "model_id": model_id, "companion": true, "role": "decision" }),
+        );
     }
 
     // Multi-model coexistence: only stop the main llama-server and remove the
@@ -6360,8 +6362,18 @@ mod rknn3_tests {
         );
 
         let with_decision = vec![
-            mk_rknn("intern-decision-0.8b-rk3572", &["rk3572"], Some("decision"), true),
-            mk_rknn("intern-decision-0.8b-rk1828", &["rk1828"], Some("decision"), true),
+            mk_rknn(
+                "intern-decision-0.8b-rk3572",
+                &["rk3572"],
+                Some("decision"),
+                true,
+            ),
+            mk_rknn(
+                "intern-decision-0.8b-rk1828",
+                &["rk1828"],
+                Some("decision"),
+                true,
+            ),
             mk_rknn("sparkx2.6-1.7b-rk1828", &["rk1828"], None, false),
         ];
         assert_eq!(

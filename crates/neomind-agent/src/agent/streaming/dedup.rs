@@ -368,12 +368,7 @@ impl WebFetchTurnTracker {
     }
 
     #[cfg(test)]
-    pub fn record_outcome(
-        &mut self,
-        key: &FetchRequestKey,
-        truncated: bool,
-        usable_success: bool,
-    ) {
+    pub fn record_outcome(&mut self, key: &FetchRequestKey, truncated: bool, usable_success: bool) {
         self.record_outcome_with_final_url(key, None, truncated, usable_success);
     }
 
@@ -498,10 +493,20 @@ mod tests {
         assert!(tracker.check_and_reserve(&with_slash).is_err());
 
         let short_url = FetchRequestKey::new("http://short.example/wx", "text", 0, "", None);
-        let final_text =
-            FetchRequestKey::new("https://api.example.com/weather?city=hk", "text", 0, "", None);
-        let final_raw =
-            FetchRequestKey::new("https://api.example.com/weather?city=hk", "raw", 0, "", None);
+        let final_text = FetchRequestKey::new(
+            "https://api.example.com/weather?city=hk",
+            "text",
+            0,
+            "",
+            None,
+        );
+        let final_raw = FetchRequestKey::new(
+            "https://api.example.com/weather?city=hk",
+            "raw",
+            0,
+            "",
+            None,
+        );
 
         assert!(tracker.check_and_reserve(&short_url).is_ok());
         tracker.record_outcome_with_final_url(

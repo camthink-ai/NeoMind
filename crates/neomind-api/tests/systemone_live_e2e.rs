@@ -48,7 +48,12 @@ async fn live_systemone_full_pipeline_e2e() {
         "severity".into(),
         DecisionQuestion::Score {
             instructions: "Rate the severity.".into(),
-            criteria: vec!["Normal".into(), "Low".into(), "High".into(), "Critical".into()],
+            criteria: vec![
+                "Normal".into(),
+                "Low".into(),
+                "High".into(),
+                "Critical".into(),
+            ],
         },
     );
     qs.insert(
@@ -56,7 +61,10 @@ async fn live_systemone_full_pipeline_e2e() {
         DecisionQuestion::Choice {
             instructions: "Which NeoMind domain handles this?".into(),
             criteria: IndexMap::from([
-                ("device".into(), "Device status, sensors, and hardware metrics".into()),
+                (
+                    "device".into(),
+                    "Device status, sensors, and hardware metrics".into(),
+                ),
                 ("dashboard".into(), "Charts and UI dashboards".into()),
                 ("rule".into(), "Automation rule management".into()),
             ]),
@@ -116,7 +124,12 @@ async fn live_systemone_full_pipeline_e2e() {
             "crowd_level".into(),
             DecisionQuestion::Score {
                 instructions: "Rate pedestrian presence.".into(),
-                criteria: vec!["empty".into(), "sparse".into(), "moderate".into(), "crowded".into()],
+                criteria: vec![
+                    "empty".into(),
+                    "sparse".into(),
+                    "moderate".into(),
+                    "crowded".into(),
+                ],
             },
         );
         let vis_resp = client

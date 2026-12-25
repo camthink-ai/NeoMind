@@ -1130,9 +1130,10 @@ pub async fn update_market_source_handler(
             "saved_url": serde_json::Value::Null,
         }));
     }
-    let trimmed = crate::handlers::extensions::normalize_market_url(raw_trimmed).ok_or_else(|| {
-        ErrorResponse::bad_request("market_url must be a valid http:// or https:// URL")
-    })?;
+    let trimmed =
+        crate::handlers::extensions::normalize_market_url(raw_trimmed).ok_or_else(|| {
+            ErrorResponse::bad_request("market_url must be a valid http:// or https:// URL")
+        })?;
 
     // Validate against SSRF rules (blocks loopback/private/link-local/CGNAT
     // targets unless NEOMIND_ALLOW_PRIVATE_MARKET=true). When !skip_verify,

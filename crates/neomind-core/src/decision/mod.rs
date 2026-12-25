@@ -204,7 +204,11 @@ fn truncate_str_chars(s: &str, max_chars: usize) -> String {
         return s.chars().take(max_chars).collect();
     }
     let keep = max_chars - suffix_chars;
-    let end = s.char_indices().nth(keep).map(|(i, _)| i).unwrap_or(s.len());
+    let end = s
+        .char_indices()
+        .nth(keep)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
     format!("{}{}", &s[..end], TRUNCATION_SUFFIX)
 }
 
@@ -412,10 +416,7 @@ mod tests {
 
     #[test]
     fn non_finite_probabilities_and_thresholds_fail_closed() {
-        assert_eq!(
-            (DecisionAnswer::Noul { noul: f32::NAN }).certainty(),
-            0.0
-        );
+        assert_eq!((DecisionAnswer::Noul { noul: f32::NAN }).certainty(), 0.0);
         assert_eq!(
             (DecisionAnswer::Noul {
                 noul: f32::INFINITY

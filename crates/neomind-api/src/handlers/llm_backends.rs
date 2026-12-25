@@ -605,10 +605,7 @@ pub async fn update_backend_handler(
         .endpoint
         .as_deref()
         .is_some_and(|e| instance.endpoint.as_deref() != Some(e));
-    let model_changed = req
-        .model
-        .as_deref()
-        .is_some_and(|m| instance.model != m);
+    let model_changed = req.model.as_deref().is_some_and(|m| instance.model != m);
     let endpoint_or_model_changed = type_changed || endpoint_changed || model_changed;
     let was_decision_only = instance.capabilities.is_decision_only();
     let saved_decision_before = instance.capabilities.decision.clone();
@@ -790,7 +787,8 @@ pub async fn update_backend_handler(
                 instance.is_rknn3 = false;
                 if had_decision {
                     let saved_override = instance.capabilities.multimodal_user_override;
-                    let mut restored = LlmBackendInstance::default_capabilities(&instance.backend_type);
+                    let mut restored =
+                        LlmBackendInstance::default_capabilities(&instance.backend_type);
                     restored.multimodal_user_override = saved_override;
                     adjust_capabilities_for_model(&instance.model, &mut restored);
                     if let Some(override_val) = saved_override {
@@ -804,7 +802,8 @@ pub async fn update_backend_handler(
                 let stale_carried_over = !req_had_capabilities
                     || (saved_decision_before.is_some()
                         && instance.capabilities.decision == saved_decision_before);
-                if stale_carried_over && (instance.capabilities.decision.is_some() || was_decision_only)
+                if stale_carried_over
+                    && (instance.capabilities.decision.is_some() || was_decision_only)
                 {
                     instance.capabilities.decision = None;
                     instance.is_rknn3 = false;
@@ -2381,7 +2380,9 @@ mod cloud_context_tests {
 }
 
 /// Enforce consistent capability flags for `/v1/systemone` decision backends.
-fn normalize_decision_only_capabilities(caps: &mut neomind_storage::llm_backends::BackendCapabilities) {
+fn normalize_decision_only_capabilities(
+    caps: &mut neomind_storage::llm_backends::BackendCapabilities,
+) {
     let Some(dec) = caps.decision.as_ref() else {
         return;
     };
@@ -2442,7 +2443,10 @@ async fn maybe_probe_external_decision_caps(
     is_rknn3: &mut bool,
 ) -> neomind_agent::llm_backends::DecisionProbeOutcome {
     use neomind_agent::llm_backends::DecisionProbeOutcome;
-    if !matches!(backend_type, LlmBackendType::LlamaCpp | LlmBackendType::OpenAi) {
+    if !matches!(
+        backend_type,
+        LlmBackendType::LlamaCpp | LlmBackendType::OpenAi
+    ) {
         return DecisionProbeOutcome::Unreachable;
     }
     let Some(ep) = endpoint.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -2451,7 +2455,8 @@ async fn maybe_probe_external_decision_caps(
     if matches!(backend_type, LlmBackendType::OpenAi) && is_commercial_cloud_openai_host(ep) {
         return DecisionProbeOutcome::Unreachable;
     }
-    let Ok(client) = build_safe_llm_probe_client(ep, std::time::Duration::from_secs(3)).await else {
+    let Ok(client) = build_safe_llm_probe_client(ep, std::time::Duration::from_secs(3)).await
+    else {
         return DecisionProbeOutcome::Unreachable;
     };
     let outcome =
@@ -2488,7 +2493,8 @@ pub struct DecisionApiRequest {
     pub state: serde_json::Value,
     /// Map of question key -> typed decision question (`noul`, `choice`, `score`).
     #[schema(value_type = Object)]
-    pub questions: neomind_core::decision::IndexMap<String, neomind_core::decision::DecisionQuestion>,
+    pub questions:
+        neomind_core::decision::IndexMap<String, neomind_core::decision::DecisionQuestion>,
     /// Optional image attachments forwarded via top-level `files` as data URLs.
     #[serde(default)]
     #[schema(value_type = Vec<Object>)]
@@ -2725,7 +2731,10 @@ mod decision_api_tests {
         .expect("decision_handler 200");
         let json = resp.0.data.unwrap();
         let cert = json["answers"]["is_alert"]["certainty"].as_f64().unwrap();
-        assert!((cert - 0.8).abs() < 1e-4, "expected |2*0.9 - 1|=0.8, got {cert}");
+        assert!(
+            (cert - 0.8).abs() < 1e-4,
+            "expected |2*0.9 - 1|=0.8, got {cert}"
+        );
 
         // External decision-only backend must be hidden by default, shown with ?include_decision=true.
         let hidden = list_backends_handler(
@@ -2900,7 +2909,10 @@ mod decision_api_tests {
             data["capabilities"]["supports_multimodal"].as_bool(),
             Some(true)
         );
-        assert_eq!(data["capabilities"]["supports_tools"].as_bool(), Some(false));
+        assert_eq!(
+            data["capabilities"]["supports_tools"].as_bool(),
+            Some(false)
+        );
         assert_eq!(
             data["capabilities"]["supports_thinking"].as_bool(),
             Some(false)
@@ -2965,7 +2977,10 @@ mod decision_api_tests {
         assert_eq!(data["result"]["success"].as_bool(), Some(true));
 
         let updated = manager.get_instance("ext-rknn3-decision").unwrap();
-        assert!(updated.is_rknn3, "expected external RKNN3 decision server to set is_rknn3=true");
+        assert!(
+            updated.is_rknn3,
+            "expected external RKNN3 decision server to set is_rknn3=true"
+        );
         assert!(updated.capabilities.is_decision_only());
         assert!(updated.capabilities.supports_multimodal);
         assert_eq!(updated.capabilities.max_context, 4096);
@@ -3029,13 +3044,25 @@ mod decision_api_tests {
 
         let updated = manager.get_instance("ext-preserve-decision").unwrap();
         assert_eq!(updated.name, "Renamed Decision");
-        assert!(updated.capabilities.is_decision_only(), "caps={:?}", updated.capabilities);
-        assert!(updated.capabilities.supports_multimodal, "caps={:?}", updated.capabilities);
+        assert!(
+            updated.capabilities.is_decision_only(),
+            "caps={:?}",
+            updated.capabilities
+        );
+        assert!(
+            updated.capabilities.supports_multimodal,
+            "caps={:?}",
+            updated.capabilities
+        );
         assert!(!updated.capabilities.supports_tools);
         assert!(!updated.capabilities.supports_streaming);
         assert!(!updated.capabilities.supports_thinking);
         assert_eq!(
-            updated.capabilities.decision.as_ref().and_then(|d| d.max_ctx),
+            updated
+                .capabilities
+                .decision
+                .as_ref()
+                .and_then(|d| d.max_ctx),
             Some(4096)
         );
         assert_eq!(updated.capabilities.max_context, 4096);
@@ -3090,13 +3117,10 @@ mod decision_api_tests {
             }),
             max_context: None,
         };
-        let _ = update_backend_handler(
-            State(state),
-            Path("ext-offline-preserve".into()),
-            Json(req),
-        )
-        .await
-        .expect("update_backend_handler should succeed offline");
+        let _ =
+            update_backend_handler(State(state), Path("ext-offline-preserve".into()), Json(req))
+                .await
+                .expect("update_backend_handler should succeed offline");
 
         let updated = manager.get_instance("ext-offline-preserve").unwrap();
         assert_eq!(updated.name, "Offline Renamed");
@@ -3163,13 +3187,9 @@ mod decision_api_tests {
             capabilities: None,
             max_context: None,
         };
-        let _ = update_backend_handler(
-            State(state),
-            Path("ext-switch-to-chat".into()),
-            Json(req),
-        )
-        .await
-        .expect("update_backend_handler should clear decision caps");
+        let _ = update_backend_handler(State(state), Path("ext-switch-to-chat".into()), Json(req))
+            .await
+            .expect("update_backend_handler should clear decision caps");
 
         let updated = manager.get_instance("ext-switch-to-chat").unwrap();
         assert!(updated.capabilities.decision.is_none());

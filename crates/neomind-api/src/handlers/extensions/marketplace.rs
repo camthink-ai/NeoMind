@@ -365,7 +365,10 @@ pub(crate) struct MarketProbeReport {
     pub message: String,
 }
 
-async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     if let Some(len) = resp.content_length()
         && len > max_bytes as u64
     {
@@ -437,7 +440,10 @@ async fn probe_market_source_inner(raw_url: &str, allow_private: bool) -> Market
     let resp = match validated_get_inner(
         &fetch_url,
         std::time::Duration::from_secs(8),
-        &[("Cache-Control", "no-cache"), ("Accept", "application/json")],
+        &[
+            ("Cache-Control", "no-cache"),
+            ("Accept", "application/json"),
+        ],
         allow_private,
     )
     .await
@@ -1117,7 +1123,10 @@ pub async fn get_marketplace_extension_readme_handler(
 ) -> HandlerResult<ExtensionReadmeResponse> {
     validate_extension_id(&id)?;
     let market_base = extension_market_base_url();
-    let readme_url = format!("{}/{}/extensions/{}/README.md", market_base, MARKET_BRANCH, id);
+    let readme_url = format!(
+        "{}/{}/extensions/{}/README.md",
+        market_base, MARKET_BRANCH, id
+    );
 
     let response = validated_get(&readme_url, std::time::Duration::from_secs(10), &[]).await;
 
@@ -2118,7 +2127,10 @@ mod select_build_key_tests {
             None
         );
         assert_eq!(
-            public_readme_base_url("https://user:pass@registry.example.com/public", "vision-hub"),
+            public_readme_base_url(
+                "https://user:pass@registry.example.com/public",
+                "vision-hub"
+            ),
             None
         );
     }

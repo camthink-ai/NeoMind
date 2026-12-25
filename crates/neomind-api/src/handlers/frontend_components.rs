@@ -1594,9 +1594,7 @@ pub(crate) fn builtin_component_list() -> Vec<ComponentManifest> {
                 }
             }
         })),
-        default_config: Some(
-            json!({"config": {"fit": "contain", "limit": 50}}),
-        ),
+        default_config: Some(json!({"config": {"fit": "contain", "limit": 50}})),
         variants: None,
         global_name: "image_history".into(),
         export_name: None,
@@ -2601,9 +2599,10 @@ mod bundle_validation_tests {
                     def
                 );
             }
-            let disp_props = by_id(&comp.id).config_schema.as_ref().unwrap()["display"]["properties"]
-                .as_object()
-                .unwrap();
+            let disp_props =
+                by_id(&comp.id).config_schema.as_ref().unwrap()["display"]["properties"]
+                    .as_object()
+                    .unwrap();
             assert!(
                 disp_props.is_empty(),
                 "built-in '{}' schema should declare properties under config, not display: {:?}",

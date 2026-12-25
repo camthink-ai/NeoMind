@@ -1955,13 +1955,12 @@ mod candidate_tests {
         manager.upsert_instance(builtin_dec).await.unwrap();
 
         let mut ext_dec = vlm_instance("ext-d3-lite", "vllm-d3-lite", &ep_cloud);
-        ext_dec.capabilities.decision =
-            Some(neomind_storage::llm_backends::DecisionCapabilities {
-                decision_only: true,
-                supports_vision: true,
-                max_ctx: Some(4096),
-                primitives: vec!["noul".into(), "choice".into(), "score".into()],
-            });
+        ext_dec.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into(), "choice".into(), "score".into()],
+        });
         manager.upsert_instance(ext_dec).await.unwrap();
 
         let mut hybrid = vlm_instance("ext-hybrid-vlm", "hybrid-vl", &ep_cloud);

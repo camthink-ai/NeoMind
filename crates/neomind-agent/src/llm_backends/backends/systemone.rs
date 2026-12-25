@@ -579,7 +579,8 @@ mod tests {
         })
         .to_string();
         let (ep, rx) = spawn_mock_server("200 OK", body).await;
-        let client = SystemOneClient::new(SystemOneConfig::new(ep, "intern-decision-0.8b")).unwrap();
+        let client =
+            SystemOneClient::new(SystemOneConfig::new(ep, "intern-decision-0.8b")).unwrap();
         let req = DecisionRequest {
             model: None,
             state: serde_json::json!({"temp": 68.5}),
@@ -668,7 +669,8 @@ mod tests {
             DecisionAnswer::Choice { choice, .. } if choice == "technical"
         ));
 
-        let (ep2, _) = spawn_mock_server("501 Not Implemented", "not a decision model".into()).await;
+        let (ep2, _) =
+            spawn_mock_server("501 Not Implemented", "not a decision model".into()).await;
         let c2 = SystemOneClient::new(SystemOneConfig::new(ep2, "plain")).unwrap();
         let err = c2
             .decide(DecisionRequest {

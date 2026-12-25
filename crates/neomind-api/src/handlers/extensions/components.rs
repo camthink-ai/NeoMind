@@ -536,9 +536,11 @@ pub async fn get_extension_pages_handler(
     let all_extensions = state.extensions.runtime.list().await;
     for info in all_extensions {
         if let Some(pages) = load_extension_pages(&info.metadata.id, info.path.as_ref()) {
-            all_pages.extend(pages.into_iter().filter(|page| {
-                info.is_running || page.nav_section.as_deref() == Some("settings")
-            }));
+            all_pages.extend(
+                pages.into_iter().filter(|page| {
+                    info.is_running || page.nav_section.as_deref() == Some("settings")
+                }),
+            );
         }
     }
     ok(all_pages)

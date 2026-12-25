@@ -4934,10 +4934,8 @@ mod dto_contract_tests {
         let bad_color = serde_json::json!({
             "config": { "fill": { "color": "green" } }
         });
-        let warnings = super::validate_builtin_component_patch(
-            "line-chart",
-            bad_color.as_object().unwrap(),
-        );
+        let warnings =
+            super::validate_builtin_component_patch("line-chart", bad_color.as_object().unwrap());
         assert_eq!(warnings.len(), 1, "expected 1 warning: {warnings:?}");
         assert!(warnings[0].contains("config.fill"), "{}", warnings[0]);
         assert!(warnings[0].contains("config.color"), "{}", warnings[0]);
@@ -4955,12 +4953,14 @@ mod dto_contract_tests {
         let bad_enum = serde_json::json!({
             "config": { "variant": "hero" }
         });
-        let enum_warnings = super::validate_builtin_component_patch(
-            "clock-banner",
-            bad_enum.as_object().unwrap(),
-        );
+        let enum_warnings =
+            super::validate_builtin_component_patch("clock-banner", bad_enum.as_object().unwrap());
         assert_eq!(enum_warnings.len(), 1, "{enum_warnings:?}");
-        assert!(enum_warnings[0].contains("centered"), "{}", enum_warnings[0]);
+        assert!(
+            enum_warnings[0].contains("centered"),
+            "{}",
+            enum_warnings[0]
+        );
 
         // 4. Unknown third-party widget types are skipped (no false positives).
         let custom_patch = serde_json::json!({
@@ -5006,8 +5006,8 @@ mod dto_contract_tests {
 
     #[tokio::test]
     async fn update_component_handler_clears_shadowed_display_and_returns_warnings() {
-        use axum::extract::{Path, State};
         use axum::Json;
+        use axum::extract::{Path, State};
 
         let state = ServerState::new_for_testing().await;
         let dash = neomind_storage::dashboards::Dashboard {
@@ -5059,7 +5059,11 @@ mod dto_contract_tests {
         assert_eq!(comp["config"]["color"], "#22c55e");
         // Legacy display.color was shadowed by config.color and must be cleared,
         // while untouched display.showGrid stays intact.
-        assert!(comp["display"].get("color").is_none(), "{}", comp["display"]);
+        assert!(
+            comp["display"].get("color").is_none(),
+            "{}",
+            comp["display"]
+        );
         assert_eq!(comp["display"]["showGrid"], true);
 
         let warnings = data["warnings"].as_array().unwrap();

@@ -3083,9 +3083,7 @@ impl LlmCompleteCapabilityProvider {
         )
         .await
         .map_err(|_| {
-            CapabilityError::ProviderError(format!(
-                "llm_decision timed out after {timeout_secs}s"
-            ))
+            CapabilityError::ProviderError(format!("llm_decision timed out after {timeout_secs}s"))
         })?
         .map_err(|e| CapabilityError::ProviderError(format!("llm_decision failed: {e}")))?;
 
@@ -4913,7 +4911,11 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec!["builtin-decision-0.8b", "builtin-vlm-minicpm", "ollama-main"]
+            vec![
+                "builtin-decision-0.8b",
+                "builtin-vlm-minicpm",
+                "ollama-main"
+            ]
         );
         let serialized = all.to_string();
         assert!(!serialized.contains("sk-secret-never-leak"));
@@ -5010,12 +5012,16 @@ mod tests {
         assert_eq!(imgs[2].mime_type, "image/webp");
         assert_eq!(imgs[2].data, "R0hJ");
 
-        assert!(decision_images_from_param(Some(&json!(["http://example.com/a.jpg"])))
-            .await
-            .is_err());
-        assert!(decision_images_from_param(Some(&json!([{ "data": "" , "mime_type": "image/png" }])))
-            .await
-            .is_err());
+        assert!(
+            decision_images_from_param(Some(&json!(["http://example.com/a.jpg"])))
+                .await
+                .is_err()
+        );
+        assert!(
+            decision_images_from_param(Some(&json!([{ "data": "" , "mime_type": "image/png" }])))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

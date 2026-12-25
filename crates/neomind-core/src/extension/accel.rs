@@ -286,23 +286,63 @@ mod tests {
             Variant::Cpu
         );
         assert_eq!(
-            classify("linux", "x86_64", false, false, false, false, Some("jetson")),
+            classify(
+                "linux",
+                "x86_64",
+                false,
+                false,
+                false,
+                false,
+                Some("jetson")
+            ),
             Variant::Jetson
         );
         assert_eq!(
-            classify("macos", "aarch64", false, false, false, false, Some("RKNN3")),
+            classify(
+                "macos",
+                "aarch64",
+                false,
+                false,
+                false,
+                false,
+                Some("RKNN3")
+            ),
             Variant::Rknn3
         );
         assert_eq!(
-            classify("linux", "aarch64", false, false, false, false, Some("Ascend")),
+            classify(
+                "linux",
+                "aarch64",
+                false,
+                false,
+                false,
+                false,
+                Some("Ascend")
+            ),
             Variant::Custom("ascend".to_string())
         );
         assert_eq!(
-            classify("linux", "aarch64", false, false, false, false, Some("hailo_8")),
+            classify(
+                "linux",
+                "aarch64",
+                false,
+                false,
+                false,
+                false,
+                Some("hailo_8")
+            ),
             Variant::Custom("hailo-8".to_string())
         );
         assert_eq!(
-            classify("linux", "aarch64", false, false, false, false, Some("Ascend_310B")),
+            classify(
+                "linux",
+                "aarch64",
+                false,
+                false,
+                false,
+                false,
+                Some("Ascend_310B")
+            ),
             Variant::Custom("ascend-310b".to_string())
         );
     }

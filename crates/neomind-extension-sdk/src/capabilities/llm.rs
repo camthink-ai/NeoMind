@@ -393,6 +393,9 @@ mod tests {
             ..Default::default()
         };
         let v = serde_json::to_value(&f).unwrap();
-        assert_eq!(v, json!({ "role": "decision", "supports_completion": false }));
+        assert_eq!(
+            v,
+            json!({ "role": "decision", "supports_completion": false })
+        );
     }
 }

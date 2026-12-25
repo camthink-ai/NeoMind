@@ -1460,29 +1460,25 @@ impl ExtensionPackage {
 
         // Get native binary path for current platform (WASM extensions are no longer supported)
         let platform = detect_platform();
-        let binary_rel_path = manifest
-            .binaries
-            .get(&platform)
-            .cloned()
-            .ok_or_else(|| {
-                let available_platforms: Vec<String> = manifest.binaries.keys().cloned().collect();
-                tracing::error!(
-                    "install FAILED: no native binary for platform '{}' (have: {})",
-                    platform,
-                    available_platforms.join(", ")
-                );
-                let wasm_note = if manifest.binaries.contains_key("wasm") {
-                    " (WASM extensions are no longer supported)"
-                } else {
-                    ""
-                };
-                PackageError::UnsupportedPlatform(format!(
-                    "{}{}. Available platforms: {}",
-                    platform,
-                    wasm_note,
-                    available_platforms.join(", ")
-                ))
-            })?;
+        let binary_rel_path = manifest.binaries.get(&platform).cloned().ok_or_else(|| {
+            let available_platforms: Vec<String> = manifest.binaries.keys().cloned().collect();
+            tracing::error!(
+                "install FAILED: no native binary for platform '{}' (have: {})",
+                platform,
+                available_platforms.join(", ")
+            );
+            let wasm_note = if manifest.binaries.contains_key("wasm") {
+                " (WASM extensions are no longer supported)"
+            } else {
+                ""
+            };
+            PackageError::UnsupportedPlatform(format!(
+                "{}{}. Available platforms: {}",
+                platform,
+                wasm_note,
+                available_platforms.join(", ")
+            ))
+        })?;
 
         if is_reserved_data_rel_path(&binary_rel_path) {
             return Err(PackageError::InvalidManifest(format!(
@@ -3621,12 +3617,15 @@ mod tests {
         let err = ExtensionPackage::validate_manifest(&manifest).unwrap_err();
         assert!(err.to_string().contains("reserved 'data/'"));
 
-        manifest.binaries.insert(detect_platform(), "data/libext.so".to_string());
-        assert!(ExtensionPackage::validate_manifest(&manifest).is_err());
-
         manifest
             .binaries
-            .insert(detect_platform(), "binaries/darwin_aarch64/libext.dylib".to_string());
+            .insert(detect_platform(), "data/libext.so".to_string());
+        assert!(ExtensionPackage::validate_manifest(&manifest).is_err());
+
+        manifest.binaries.insert(
+            detect_platform(),
+            "binaries/darwin_aarch64/libext.dylib".to_string(),
+        );
         assert!(ExtensionPackage::validate_manifest(&manifest).is_ok());
     }
 
@@ -3660,7 +3659,10 @@ mod tests {
         let _ = std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755));
 
         if unsafe { libc::geteuid() } != 0 {
-            assert!(res.is_err(), "expected permission error triggering rollback");
+            assert!(
+                res.is_err(),
+                "expected permission error triggering rollback"
+            );
             assert_eq!(
                 std::fs::read(ext_dir.join("manifest.json")).unwrap(),
                 b"v1-manifest"

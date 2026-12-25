@@ -553,8 +553,7 @@ pub struct LlmBackendInstanceManager {
     runtime_cache: Arc<DashMap<String, Arc<dyn LlmRuntime>>>,
 
     /// Cached `/v1/systemone` clients (reuse HTTP keep-alive pools per instance).
-    decision_runtime_cache:
-        Arc<DashMap<String, Arc<dyn neomind_core::decision::DecisionRuntime>>>,
+    decision_runtime_cache: Arc<DashMap<String, Arc<dyn neomind_core::decision::DecisionRuntime>>>,
 
     /// Health check results cache
     health_cache: Arc<DashMap<String, (bool, Instant)>>,
