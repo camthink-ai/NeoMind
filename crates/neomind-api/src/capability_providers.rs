@@ -3064,6 +3064,7 @@ impl LlmCompleteCapabilityProvider {
                 )
             })?;
 
+        let runtime_model = runtime.model_name().to_string();
         let dec_req = neomind_core::decision::DecisionRequest {
             model,
             state,
@@ -3087,7 +3088,10 @@ impl LlmCompleteCapabilityProvider {
         })?
         .map_err(|e| CapabilityError::ProviderError(format!("llm_decision failed: {e}")))?;
 
-        Ok(format_decision_capability_response(resp))
+        Ok(format_decision_capability_response_with_model(
+            resp,
+            Some(runtime_model.as_str()),
+        ))
     }
 
     async fn handle_list_backends(&self, params: &Value) -> Result<Value, CapabilityError> {
@@ -3104,7 +3108,10 @@ impl LlmCompleteCapabilityProvider {
     }
 }
 
-fn format_decision_capability_response(resp: neomind_core::decision::DecisionResponse) -> Value {
+fn format_decision_capability_response_with_model(
+    resp: neomind_core::decision::DecisionResponse,
+    fallback_model: Option<&str>,
+) -> Value {
     let mut answers = serde_json::Map::new();
     for (k, ans) in resp.answers {
         let certainty = ans.certainty();
@@ -3114,13 +3121,19 @@ fn format_decision_capability_response(resp: neomind_core::decision::DecisionRes
         }
         answers.insert(k, obj);
     }
+    let model = neomind_core::decision::sanitize_decision_model_name(&resp.model, fallback_model);
     json!({
         "id": resp.id,
-        "model": resp.model,
+        "model": model,
         "answers": answers,
         "usage": resp.usage,
         "latency_ms": resp.latency_ms,
     })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn format_decision_capability_response(resp: neomind_core::decision::DecisionResponse) -> Value {
+    format_decision_capability_response_with_model(resp, None)
 }
 
 fn list_backends_sanitized<F>(
@@ -5104,5 +5117,39 @@ mod tests {
         assert_eq!(out["answers"]["has_fire"]["type"], "noul");
         let certainty = out["answers"]["has_fire"]["certainty"].as_f64().unwrap();
         assert!((certainty - 0.8).abs() < 1e-4, "certainty={certainty}");
+    }
+
+    #[test]
+    fn format_decision_capability_response_sanitizes_paths_and_cjk_names() {
+        let make_resp = |model: &str| neomind_core::decision::DecisionResponse {
+            id: Some("d1".into()),
+            model: model.into(),
+            answers: neomind_core::decision::IndexMap::new(),
+            usage: None,
+            latency_ms: 10,
+        };
+        assert_eq!(
+            format_decision_capability_response_with_model(
+                make_resp(
+                    "/Users/alice/Library/Application Support/com.neomind.neomind/data/models/vllm-d3-lite/vllm-d3-lite-q8_0.gguf"
+                ),
+                Some("vllm-d3-lite"),
+            )["model"],
+            "vllm-d3-lite"
+        );
+        assert_eq!(
+            format_decision_capability_response_with_model(
+                make_resp("/data/models/视觉模型"),
+                None,
+            )["model"],
+            "视觉模型"
+        );
+        assert_eq!(
+            format_decision_capability_response_with_model(
+                make_resp("internlm/Intern-Decision-0.8B"),
+                Some("fallback"),
+            )["model"],
+            "internlm/Intern-Decision-0.8B"
+        );
     }
 }

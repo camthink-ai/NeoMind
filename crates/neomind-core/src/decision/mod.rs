@@ -279,6 +279,60 @@ pub trait DecisionRuntime: Send + Sync {
     fn model_name(&self) -> &str;
 }
 
+/// Detect whether a backend-reported decision `model` string is a local filesystem path
+/// (rather than a logical model name or single-slash HuggingFace `org/model` ID).
+fn looks_like_model_path(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let has_gguf_suffix =
+        bytes.len() >= 5 && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b".gguf");
+    let has_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let slash_count = s.chars().filter(|&c| c == '/').count();
+    has_gguf_suffix
+        || has_windows_drive
+        || s.starts_with('/')
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || s.contains('\\')
+        || slash_count >= 2
+}
+
+/// Sanitize a decision backend's reported `model` identifier so local filesystem paths
+/// (e.g. llama.cpp returning the full `.gguf` path) are never exposed to API clients or extensions.
+/// Preserves logical model names and single-slash remote IDs (e.g. `internlm/Intern-Decision-0.8B`).
+pub fn sanitize_decision_model_name(raw: &str, fallback: Option<&str>) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || looks_like_model_path(trimmed) {
+        if let Some(fb) = fallback
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !looks_like_model_path(s))
+        {
+            return fb.to_string();
+        }
+        let base = trimmed
+            .rsplit(['/', '\\'])
+            .find(|seg| !seg.is_empty())
+            .unwrap_or(trimmed);
+        // Check `.gguf` suffix on raw UTF-8 bytes so multi-byte CJK names never panic on slicing.
+        let base_bytes = base.as_bytes();
+        let stripped = if base_bytes.len() > 5
+            && base_bytes[base_bytes.len() - 5..].eq_ignore_ascii_case(b".gguf")
+        {
+            &base[..base.len() - 5]
+        } else {
+            base
+        };
+        if !stripped.is_empty() {
+            return stripped.to_string();
+        }
+        return fallback
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("decision")
+            .to_string();
+    }
+    trimmed.to_string()
+}
+
 /// Outcome of evaluating a `DecisionResponse` against a `ConfidenceGate`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GateDecision {
@@ -531,5 +585,52 @@ mod tests {
         let os = t_obj.as_str().expect("compact truncated string");
         assert!(os.ends_with(TRUNCATION_SUFFIX));
         assert!(os.chars().count() <= (1024 - 512) * 3);
+    }
+
+    #[test]
+    fn sanitize_decision_model_name_handles_paths_utf8_and_hf_ids() {
+        // macOS/Linux absolute .gguf path with clean fallback
+        assert_eq!(
+            sanitize_decision_model_name(
+                "/Users/alice/Library/Application Support/com.neomind.neomind/data/models/vllm-d3-lite/vllm-d3-lite-q8_0.gguf",
+                Some("vllm-d3-lite"),
+            ),
+            "vllm-d3-lite"
+        );
+        // Without fallback, strip directory and .gguf extension
+        assert_eq!(
+            sanitize_decision_model_name("/data/models/vllm-d3-lite/vllm-d3-lite-q8_0.GGUF", None),
+            "vllm-d3-lite-q8_0"
+        );
+        // Windows backslash + drive path
+        assert_eq!(
+            sanitize_decision_model_name(r"C:\models\intern-decision-0.8b.gguf", None),
+            "intern-decision-0.8b"
+        );
+        // Relative path
+        assert_eq!(
+            sanitize_decision_model_name("./models/decision-model", None),
+            "decision-model"
+        );
+        // Multi-byte UTF-8 / CJK filenames must never panic on suffix check or slicing
+        assert_eq!(
+            sanitize_decision_model_name("/data/models/视觉模型", None),
+            "视觉模型"
+        );
+        assert_eq!(
+            sanitize_decision_model_name("/data/models/视觉模型.GGUF", None),
+            "视觉模型"
+        );
+        // Single-slash HuggingFace org/model IDs are preserved intact
+        assert_eq!(
+            sanitize_decision_model_name("internlm/Intern-Decision-0.8B", Some("fallback")),
+            "internlm/Intern-Decision-0.8B"
+        );
+        // Empty string falls back cleanly
+        assert_eq!(
+            sanitize_decision_model_name("   ", Some("d3-lite")),
+            "d3-lite"
+        );
+        assert_eq!(sanitize_decision_model_name("", None), "decision");
     }
 }

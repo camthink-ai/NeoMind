@@ -2552,6 +2552,7 @@ pub async fn decision_handler(
                 "No /v1/systemone decision backend configured or running".to_string(),
             )
         })?;
+    let runtime_model = runtime.model_name().to_string();
     let dec_req = neomind_core::decision::DecisionRequest {
         model: req.model,
         state: req.state,
@@ -2586,9 +2587,13 @@ pub async fn decision_handler(
         }
         answers.insert(k, obj);
     }
+    let model = neomind_core::decision::sanitize_decision_model_name(
+        &resp.model,
+        Some(runtime_model.as_str()),
+    );
     let body = DecisionApiResponse {
         id: resp.id,
-        model: resp.model,
+        model,
         answers,
         usage: resp.usage,
         latency_ms: resp.latency_ms,
@@ -2677,6 +2682,62 @@ mod decision_api_tests {
             .await
             .expect_err("empty questions must 400");
         assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn decision_handler_sanitizes_local_gguf_model_path() {
+        let state = ServerState::new_for_testing().await;
+        let body = serde_json::json!({
+            "id": "sysone-path-test",
+            "model": "/Users/alice/data/models/视觉模型/视觉模型.GGUF",
+            "answers": {
+                "is_alert": { "type": "noul", "noul": 0.8 }
+            },
+            "usage": { "input_tokens": 10, "output_tokens": 0 }
+        })
+        .to_string();
+        let ep = spawn_mock_systemone(body).await;
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-mock-decision-path".into(),
+            "Mock Decision Path".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some(ep);
+        inst.model = "vllm-d3-lite".into();
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: false,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into()],
+        });
+        manager.upsert_instance(inst).await.unwrap();
+
+        let mut questions = neomind_core::decision::IndexMap::new();
+        questions.insert(
+            "is_alert".into(),
+            neomind_core::decision::DecisionQuestion::Noul {
+                instructions: "Alert?".into(),
+                criteria: None,
+            },
+        );
+        let resp = decision_handler(
+            State(state),
+            Json(DecisionApiRequest {
+                backend_id: Some("ext-mock-decision-path".into()),
+                model: None,
+                state: serde_json::json!("temp=90"),
+                questions,
+                images: vec![],
+                temperature: None,
+            }),
+        )
+        .await
+        .expect("decision_handler must succeed")
+        .0
+        .data
+        .expect("data present");
+        assert_eq!(resp["model"], "vllm-d3-lite");
     }
 
     #[tokio::test]
