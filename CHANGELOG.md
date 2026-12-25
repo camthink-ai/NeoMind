@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.5.4] - 2026-12-25 — System One decision foundation, SDK 0.9.2, llama.cpp b13683 / RKNN3 v0.5.6, storage quotas & S3 offloading, extension runtime hardening & RKNN3 auto-detection
+## [1.5.4] - 2026-12-25 — System One decision foundation, SDK 0.9.2, llama.cpp b13683 / RKNN3 v0.5.7, storage quotas & S3 offloading, extension runtime hardening & RKNN3 auto-detection
 
-Patch release following `v1.5.3`. Introduces the System One (`/v1/systemone`) decision foundation, built-in decision companion (`:29395`, GGUF + RKNN3), and external decision-only backend probing & UI; exposes `llm_decision` and `llm_backend_list` extension capabilities alongside `neomind-extension-sdk` **0.9.2**; upgrades `llama.cpp` pins to **b13683** and RKNN3 runtime to **v0.5.6**; adds RKNN/RKNN3 & custom extension hardware variant auto-detection, marketplace source presets with pre-save connectivity/SSRF verification, explicit `secret` extension config flags, JS Transform `__deviceId`, storage quotas/disk watermark protection/S3 image offloading, atomic `.nep` upgrades, extension-to-skill bridge, persistent global overlays & embedded Settings tabs, generic opt-in per-turn `TurnOverrides`, cross-client `stream_resync`, and per-turn `web_fetch` circuit breaking. Workspace/Web/Tauri/OpenAPI at **1.5.4** (SDK **0.9.2**, `.nep` **v3**).
+Patch release following `v1.5.3`. Introduces the System One (`/v1/systemone`) decision foundation, built-in decision companion (`:29395`, GGUF + RKNN3), and external decision-only backend probing & UI; exposes `llm_decision` and `llm_backend_list` extension capabilities alongside `neomind-extension-sdk` **0.9.2**; upgrades `llama.cpp` pins to **b13683** and RKNN3 runtime to **v0.5.7**; adds RKNN/RKNN3 & custom extension hardware variant auto-detection, marketplace source presets with pre-save connectivity/SSRF verification, explicit `secret` extension config flags, JS Transform `__deviceId`, storage quotas/disk watermark protection/S3 image offloading, atomic `.nep` upgrades, extension-to-skill bridge, persistent global overlays & embedded Settings tabs, generic opt-in per-turn `TurnOverrides`, cross-client `stream_resync`, and per-turn `web_fetch` circuit breaking. Workspace/Web/Tauri/OpenAPI at **1.5.4** (SDK **0.9.2**, `.nep` **v3**).
 
 ### Added
 - **System One (`/v1/systemone`) decision foundation, built-in companion & UI (`neomind-core`, `neomind-storage`, `neomind-agent`, `neomind-api`, `web/`)**:
@@ -43,7 +43,7 @@ Patch release following `v1.5.3`. Introduces the System One (`/v1/systemone`) de
 
 ### Changed
 - **Runtime version bumps (`neomind-core`, `Dockerfile`, `README*.md`)**:
-  - Bumped `llama.cpp` runtime pins across server/Dockerfile/CI/docs to **`b13683`** and RKNN3 runtime pin to **`v0.5.6`** (with verified release assets on `NeoMind-Runtimes`).
+  - Bumped `llama.cpp` runtime pins across server/Dockerfile/CI/docs to **`b13683`** and RKNN3 runtime pin to **`v0.5.7`** (with verified release assets on `NeoMind-Runtimes`).
 - **Native-only extensions & Tauri drag-drop (`neomind-core`, `web/src-tauri`)**:
   - Removed legacy WASM extension package fallback (native binaries only; explicit error when only `wasm` is packaged) and disabled Tauri native `dragDropEnabled` so web drag-and-drop handlers receive events directly.
 - **Built-in LLM card, RKNN3 eligibility & runtime channel status (`neomind-api`, `web/`)**:
@@ -55,6 +55,7 @@ Patch release following `v1.5.3`. Introduces the System One (`/v1/systemone`) de
 ### Fixed
 - **Dashboard widget schemas, `web_fetch` errors & extension UI polish (`neomind-api`, `neomind-agent`, `neomind-cli-ops`, `web/`)**:
   - Aligned built-in dashboard widget schemas, prioritized `config` over `display`, warned on unknown patch keys, and normalized extension widget size constraints (`dashboards.rs`, `frontend_components.rs`, `DynamicRegistry.ts`).
+  - Allowed read-only shared dashboard links to invoke bound extension commands explicitly declared `CommandEffect::ReadOnly` (including native extension widgets matched by component type/export name) and extended share proxy fetch rewriting to same-origin and configured-server-origin absolute `/api/...` URLs (`dashboards.rs`, `SharedDashboard.tsx`, `shareProxy.ts`).
   - Surfaced HTTP error body excerpts in `web_fetch` and canonicalized root/redirect URL deduplication (`dedup.rs`, `web_fetch.rs`).
   - Aligned extension data-change event routing, config param DTO, bundle epoch query, removed hardcoded market URLs, and enforced uniform card heights across marketplace grid rows.
 - **Isolated extension process-group orphan reaping, event-channel test race & chunk log storm (`neomind-core`, `neomind-extension-runner`, `neomind-api`)**:

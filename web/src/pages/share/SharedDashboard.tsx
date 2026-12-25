@@ -12,7 +12,8 @@ import type { ReactNode, ErrorInfo } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/i18n/config'
-import { fetchAPI, waitForApiIdle } from '@/lib/api'
+import { fetchAPI, getServerOrigin, waitForApiIdle } from '@/lib/api'
+import { rewriteShareProxyUrl } from './shareProxy'
 import { AlertTriangle, Eye, Zap, EyeOff, Camera, Loader2, Languages, Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -107,14 +108,14 @@ interface SharedDashboardData {
 
 /**
  * Install a global fetch interceptor that rewrites all /api/... URLs
+ * (relative and same-origin / configured NeoMind server origin absolute URLs)
  * to /api/share/:token/proxy/... — catches fetchAPI, direct fetch,
- * and extension UMD bundle calls.
+ * and extension UMD bundle calls (e.g. `@neomind/ext-ui`).
  *
  * Returns a cleanup function to restore the original fetch.
  */
 function installShareProxy(token: string): () => void {
   const originalFetch = window.fetch
-  const proxyPrefix = `/api/share/${token}/proxy/`
 
   window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
     let url: string
@@ -129,16 +130,12 @@ function installShareProxy(token: string): () => void {
       return originalFetch.call(this, input, init)
     }
 
-    // Only rewrite relative URLs starting with /api/ — never rewrite absolute
-    // URLs (http://...) or URLs that merely contain /api/ in their path.
-    // This prevents accidental interception of third-party API calls.
-    if (url.startsWith('/api/')) {
-      const afterApi = url.slice(5) // skip '/api/'
-      // Don't double-rewrite share proxy paths or the share data endpoint
-      if (!afterApi.startsWith('share/')) {
-        const newUrl = proxyPrefix + afterApi
-        return originalFetch.call(this, newUrl, init)
+    const newUrl = rewriteShareProxyUrl(url, token, window.location.origin, getServerOrigin())
+    if (newUrl !== null) {
+      if (input instanceof Request) {
+        return originalFetch.call(this, new Request(newUrl, input), init)
       }
+      return originalFetch.call(this, newUrl, init)
     }
 
     return originalFetch.call(this, input, init)

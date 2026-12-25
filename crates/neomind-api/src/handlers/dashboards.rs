@@ -2630,13 +2630,35 @@ pub async fn share_proxy_handler(
     //    both modes — interactive means actuating devices, never editing
     //    configuration.
     // 4a. Method gate.
+    //     Read-only shares normally forbid POST extensions/:id/{command,invoke},
+    //     EXCEPT when the extension explicitly declared the requested command as
+    //     `CommandEffect::ReadOnly` (e.g. `vision-hub`'s `list_records`/`get_record`
+    //     used by `VisionEvidenceCard` rich dashboard widgets).
+    let is_ext_cmd_post = method == Method::POST
+        && (path_matches_pattern(path_str, "extensions/:id/command")
+            || path_matches_pattern(path_str, "extensions/:id/invoke"));
+    let mut cached_ext_info: Option<neomind_core::extension::ExtensionRuntimeInfo> = None;
     if !is_allowed_share_method(path_str, &method, allow_interactive) {
-        let reason = if allow_interactive {
-            "This action is not available through a shared link"
-        } else {
-            "This share link is read-only"
-        };
-        return ErrorResponse::new("FORBIDDEN", reason, StatusCode::FORBIDDEN).into_response();
+        let mut allowed_readonly_ext_cmd = false;
+        if is_ext_cmd_post
+            && !allow_interactive
+            && let Some(cmd_name) = extract_extension_command_name(&body)
+        {
+            let segs: Vec<&str> = path_str.split('/').filter(|s| !s.is_empty()).collect();
+            let target_extension_id = segs[1];
+            if let Some(info) = state.extensions.runtime.get_info(target_extension_id).await {
+                allowed_readonly_ext_cmd = is_extension_command_read_only(&info, &cmd_name);
+                cached_ext_info = Some(info);
+            }
+        }
+        if !allowed_readonly_ext_cmd {
+            let reason = if allow_interactive {
+                "This action is not available through a shared link"
+            } else {
+                "This share link is read-only"
+            };
+            return ErrorResponse::new("FORBIDDEN", reason, StatusCode::FORBIDDEN).into_response();
+        }
     }
 
     // 4b. Agent share-proxy scope isolation:
@@ -2738,23 +2760,58 @@ pub async fn share_proxy_handler(
             )
             .into_response();
         }
-    } else if method == Method::POST
-        && (path_matches_pattern(path_str, "extensions/:id/command")
-            || path_matches_pattern(path_str, "extensions/:id/invoke"))
-    {
+    } else if is_ext_cmd_post {
         let segs: Vec<&str> = path_str.split('/').filter(|s| !s.is_empty()).collect();
         let target_extension_id = segs[1];
-        let bound_to_dashboard = state
+        let comps_opt = state
             .dashboard_store
             .load(&share.dashboard_id)
             .ok()
             .flatten()
-            .and_then(|dash| serde_json::to_value(&dash.components).ok())
-            .is_some_and(|comps| {
-                let mut ids = std::collections::HashSet::new();
-                collect_bound_extension_ids(&comps, &mut ids);
-                ids.contains(target_extension_id)
-            });
+            .and_then(|dash| serde_json::to_value(&dash.components).ok());
+        let mut bound_to_dashboard = comps_opt.as_ref().is_some_and(|comps| {
+            let mut ids = std::collections::HashSet::new();
+            collect_bound_extension_ids(comps, &mut ids);
+            ids.contains(target_extension_id)
+        });
+        // Extension-contributed native widgets (`hasDataSource: false`, e.g.
+        // `VisionEvidenceCard`) only store their component `type` on the dashboard
+        // JSON without an explicit `extensionId` field — resolve the widget manifest
+        // for `target_extension_id` so dashboards displaying its widget count as bound.
+        if !bound_to_dashboard && let Some(ref comps) = comps_opt {
+            let runtime_info = match cached_ext_info {
+                Some(info) => Some(info),
+                None => state.extensions.runtime.get_info(target_extension_id).await,
+            };
+            let ext_dir = runtime_info
+                .as_ref()
+                .and_then(|info| info.path.as_ref())
+                .and_then(|p| {
+                    if p.is_file() {
+                        p.parent().map(std::path::Path::to_path_buf)
+                    } else {
+                        Some(p.clone())
+                    }
+                })
+                .or_else(|| {
+                    state
+                        .extensions
+                        .store
+                        .load(target_extension_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|rec| {
+                            std::path::Path::new(&rec.file_path)
+                                .parent()
+                                .map(std::path::Path::to_path_buf)
+                        })
+                });
+            if let Some(ext_components) =
+                super::extensions::load_extension_components(target_extension_id, ext_dir.as_ref())
+            {
+                bound_to_dashboard = dashboard_uses_extension_component(comps, &ext_components);
+            }
+        }
         if !bound_to_dashboard {
             return ErrorResponse::new(
                 "FORBIDDEN",
@@ -2990,6 +3047,46 @@ fn collect_bound_device_ids(val: &serde_json::Value, out: &mut std::collections:
         }
         _ => {}
     }
+}
+
+fn extract_extension_command_name(body: &[u8]) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let cmd = parsed.get("command")?.as_str()?.trim();
+    if cmd.is_empty() {
+        None
+    } else {
+        Some(cmd.to_string())
+    }
+}
+
+fn is_extension_command_read_only(
+    info: &neomind_core::extension::ExtensionRuntimeInfo,
+    command_name: &str,
+) -> bool {
+    info.commands.iter().any(|c| {
+        c.name == command_name
+            && c.effect == Some(neomind_core::extension::system::CommandEffect::ReadOnly)
+    })
+}
+
+fn dashboard_uses_extension_component(
+    comps: &serde_json::Value,
+    ext_components: &[super::extensions::DashboardComponentDto],
+) -> bool {
+    let Some(arr) = comps.as_array() else {
+        return false;
+    };
+    arr.iter().any(|item| {
+        let Some(comp_type) = item.get("type").and_then(|v| v.as_str()).map(str::trim) else {
+            return false;
+        };
+        if comp_type.is_empty() {
+            return false;
+        }
+        ext_components
+            .iter()
+            .any(|ec| ec.component_type == comp_type || ec.export_name == comp_type)
+    })
 }
 
 fn collect_bound_extension_ids(
@@ -3578,6 +3675,126 @@ mod share_proxy_tests {
         assert!(ext_ids.contains("weather-ext"));
         assert!(ext_ids.contains("air-ext"));
         assert!(!ext_ids.contains("ext-unbound"));
+    }
+
+    #[test]
+    fn extract_command_name_and_readonly_gate() {
+        assert_eq!(
+            super::extract_extension_command_name(br#"{"command":"list_records","args":{}}"#),
+            Some("list_records".to_string())
+        );
+        assert_eq!(
+            super::extract_extension_command_name(br#"{"command":"  get_record  ","params":{}}"#),
+            Some("get_record".to_string())
+        );
+        assert_eq!(
+            super::extract_extension_command_name(br#"{"command":"   "}"#),
+            None
+        );
+        assert_eq!(
+            super::extract_extension_command_name(br#"{"other":1}"#),
+            None
+        );
+        assert_eq!(super::extract_extension_command_name(b"not-json"), None);
+
+        use neomind_core::extension::ExtensionRuntimeInfo;
+        use neomind_core::extension::system::{CommandEffect, ExtensionCommand, ExtensionMetadata};
+        let mk_cmd = |name: &str, effect: Option<CommandEffect>| ExtensionCommand {
+            name: name.to_string(),
+            display_name: name.to_string(),
+            description: String::new(),
+            payload_template: String::new(),
+            parameters: Vec::new(),
+            fixed_values: std::collections::HashMap::new(),
+            samples: Vec::new(),
+            parameter_groups: Vec::new(),
+            ai_exposed: true,
+            effect,
+            replay_safety: None,
+            execution: None,
+        };
+        let info = ExtensionRuntimeInfo {
+            metadata: ExtensionMetadata::new("vision-hub", "Vision Hub", "2.13.0"),
+            is_isolated: true,
+            is_running: true,
+            path: None,
+            metrics: Vec::new(),
+            commands: vec![
+                mk_cmd("list_records", Some(CommandEffect::ReadOnly)),
+                mk_cmd("infer", Some(CommandEffect::Mutating)),
+                mk_cmd("legacy_unknown", None),
+            ],
+            capability_generation: neomind_core::extension::begin_instance_generation(
+                "vision-hub-share-test",
+            ),
+            consecutive_crashes: 0,
+            last_crash_reason: None,
+            pid: None,
+            memory_mb: None,
+            active_requests: None,
+            dropped_events: None,
+        };
+        assert!(super::is_extension_command_read_only(&info, "list_records"));
+        assert!(!super::is_extension_command_read_only(&info, "infer"));
+        assert!(!super::is_extension_command_read_only(
+            &info,
+            "legacy_unknown"
+        ));
+        assert!(!super::is_extension_command_read_only(&info, "nonexistent"));
+    }
+
+    #[test]
+    fn dashboard_uses_extension_component_matches_type_and_export() {
+        use crate::handlers::extensions::{
+            DashboardComponentDto, DataBindingDto, SizeConstraintsDto,
+        };
+        let ext_comps = vec![DashboardComponentDto {
+            component_type: "vision-hub:VisionEvidenceCard".to_string(),
+            name: "Vision Hub Monitor".to_string(),
+            description: String::new(),
+            category: "card".to_string(),
+            icon: None,
+            bundle_url: "/api/extensions/vision-hub/assets/vision-hub-frontend.umd.cjs".to_string(),
+            export_name: "VisionEvidenceCard".to_string(),
+            global_name: Some("VisionHubFrontend".to_string()),
+            size_constraints: SizeConstraintsDto {
+                min_w: 3,
+                min_h: 3,
+                default_w: 5,
+                default_h: 5,
+                max_w: 12,
+                max_h: 10,
+                preserve_aspect: None,
+            },
+            has_data_source: false,
+            has_display_config: false,
+            has_actions: false,
+            max_data_sources: 0,
+            config_schema: None,
+            data_source_schema: None,
+            default_config: None,
+            variants: Vec::new(),
+            data_binding: DataBindingDto {
+                extension_metric: None,
+                extension_command: None,
+                required_fields: Vec::new(),
+            },
+            data_source_allowed_types: None,
+            has_device_binding: false,
+            extension_id: "vision-hub".to_string(),
+        }];
+        let by_type = serde_json::json!([{ "id": "c1", "type": "vision-hub:VisionEvidenceCard" }]);
+        let by_export = serde_json::json!([{ "id": "c2", "type": "VisionEvidenceCard" }]);
+        let unrelated = serde_json::json!([{ "id": "c3", "type": "value-card" }]);
+        assert!(super::dashboard_uses_extension_component(
+            &by_type, &ext_comps
+        ));
+        assert!(super::dashboard_uses_extension_component(
+            &by_export, &ext_comps
+        ));
+        assert!(!super::dashboard_uses_extension_component(
+            &unrelated, &ext_comps
+        ));
     }
 
     #[test]

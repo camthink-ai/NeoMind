@@ -90,9 +90,10 @@ describe('api surface (post-split composition)', () => {
   // 292 -> 294 when Phase 5 Skills workflow added `matchSkills` and `validateSkill`.
   // 294 -> 284 when 1.5.2 cleanup removed legacy memoryApi (5) and legacy unrouted memory file aliases in agentsApi (5).
   // 284 -> 285 when System One decision API added `runLlmDecision` (POST /api/llm/decision).
-  it('member count grows only by deliberate additions (285)', () => {
+  // 285 -> 286 when builtin decision companion added `switchDecisionCompanion` (POST /api/builtin-llm/restart?decision_only=true&decision_model=).
+  it('member count grows only by deliberate additions (286)', () => {
     const keys = Object.keys(api)
-    expect(keys.length).toBe(285)
+    expect(keys.length).toBe(286)
   })
 })
 

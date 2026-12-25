@@ -90,7 +90,7 @@
 
 | 核心特性 | 工程价值 |
 |---|---|
-| **单二进制 · 零外部依赖** | 内嵌 **MQTT Broker（支持 mTLS）**、`redb` 状态库与按周分片紧凑二进制时序存储（`telemetry_shards/`）、零外网真离线 Web 控制台，并自动引导本地 LLM/VLM 运行时（`llama.cpp b13683` + 净室 **Rockchip RKNN3 / RK1828 NPU** `v0.5.6`）。无需额外安装 Postgres、Mosquitto 或 Docker。 |
+| **单二进制 · 零外部依赖** | 内嵌 **MQTT Broker（支持 mTLS）**、`redb` 状态库与按周分片紧凑二进制时序存储（`telemetry_shards/`）、零外网真离线 Web 控制台，并自动引导本地 LLM/VLM 运行时（`llama.cpp b13683` + 净室 **Rockchip RKNN3 / RK1828 NPU** `v0.5.7`）。无需额外安装 Postgres、Mosquitto 或 Docker。 |
 | **智能体自进化工作流** | **静态前缀 KV-Cache 架构**将 64K 长对话缓存命中率稳定在 **90.3%**；支持 `@` 实体引用、`/` 技能工作流及**会话一键蒸馏 / 在线静态校验 / 匹配测试**、**VLM 伴侣视觉工具**及自动上下文压缩恢复。 |
 | **诚实可观测 · 绝不假绿** | 设备控制展示完整**送达证据阶梯**（适配器 → 扩展 → 设备 ACK → 物理生效）；规则引擎内置只读 **为何未触发（Why Not Triggered）** 诊断面板；JS 数据变换严格区分失败 / 无输出 / 部分 / 未验证。 |
 | **原生进程隔离 · 崩溃不拖垮主服** | 所有扩展以独立操作系统进程运行（`neomind-extension-runner`，Rust `cdylib` ABI v3）并受能力级权限约束 —— 任意驱动或算法崩溃绝不影响核心平台。 |
@@ -206,7 +206,7 @@ cd web && npm run tauri:build
 |---|---|---|---|
 | **macOS / Linux / Windows（CPU / Metal / Vulkan）** | `llama.cpp` | `b13683`（ggml v1.3.0） | Apple Silicon Metal 加速、Wuffs 图片解码、跨 slot 前缀共享、支持 d1-2B / d3-lite |
 | **NVIDIA CUDA（x86_64）** 与 **Jetson Orin（`sm_87`）** | 自托管 CUDA 构建 | `b13683`（`runtime-b13683`） | Orin（LFM2.5-230M `210.3 tok/s`，零 SVE）与 Tesla T4（Qwen2.5-0.5B `137.8 tok/s`，CUDA 12.4）真机冒烟通过 |
-| **Rockchip RK3572 / RK1828 NPU** | 净室 **`neomind-rkllm-server`** | **`v0.5.6`**（`rknn3-v0.5.6`） | 设备端高速采样最高 **102.7 tok/s**、强制工具调用 `<tool_call>` 预填、长周期复读熔断、`/dev/rknpu3` 原生 VLM 伴侣（`MiniCPM-V-4.7-1B`）、System One `/v1/systemone` 决策模式，零 Rockchip 闭源库打包 |
+| **Rockchip RK3572 / RK1828 NPU** | 净室 **`neomind-rkllm-server`** | **`v0.5.7`**（`rknn3-v0.5.7`） | 设备端高速采样最高 **102.7 tok/s**、强制工具调用 `<tool_call>` 预填、长周期复读熔断、`/dev/rknpu3` 原生 VLM 伴侣（`MiniCPM-V-4.7-1B`）、System One `/v1/systemone` 决策模式，零 Rockchip 闭源库打包 |
 
 <details>
 <summary><b>v1.5.0 十款 4B 级开源小模型边缘榜单（278 题双语 · Q4_K_M · 64K 上下文）</b></summary>
@@ -242,7 +242,7 @@ NeoMind 采用职责清晰的五仓协同架构：
 | **[NeoMind-Extensions](https://github.com/camthink-ai/NeoMind-Extensions)** | 官方扩展市场 | 27 个官方原生 `.nep` 扩展：视觉（YOLO / 人脸 / OCR / VLM）、语音（SenseVoice ASR / CosyVoice / Edge TTS）、协议桥接（HA / Modbus / BACnet / ONVIF / OPC UA / LoRaWAN）及天气等 |
 | **[NeoMind-DeviceTypes](https://github.com/camthink-ai/NeoMind-DeviceTypes)** | 设备类型库 | 130 个标准化 JSON 设备定义（指标、命令、上行样例）—— 新增硬件零代码 |
 | **[NeoMind-Dashboard-Components](https://github.com/camthink-ai/NeoMind-Dashboard-Components)** | 仪表板组件市场 | 6 个社区共享的 React UMD 组件（图表、仪表、3D 视图、相机与天气面板） |
-| **[NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes)** | 运行时与模型目录 | 全平台 `llama.cpp` 构建（`b13683`）、净室 Rockchip **RKNN3** 运行时（`v0.5.6`）及模型清单 |
+| **[NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes)** | 运行时与模型目录 | 全平台 `llama.cpp` 构建（`b13683`）、净室 Rockchip **RKNN3** 运行时（`v0.5.7`）及模型清单 |
 
 ### 支持硬件
 
