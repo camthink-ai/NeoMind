@@ -10,7 +10,6 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
-  Scale,
   WifiOff,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -18,6 +17,7 @@ import { cn } from '@/lib/utils'
 import type { BuiltinLlmStatus, BuiltinModelDef } from '@/types'
 import { detectPlatformHint } from './types'
 import { isCompanionModelRole } from './useBuiltinWizardState'
+import { WizardDecisionCompanionSection } from './WizardDecisionCompanionSection'
 
 interface WizardModelPickerProps {
   models: BuiltinModelDef[]
@@ -331,136 +331,17 @@ export function WizardModelPicker({
 
       {/* Decision companion (/v1/systemone) */}
       {modelsLoaded && (
-        <div className="space-y-2 rounded-lg border border-border bg-muted-30 p-3">
-          <div className="flex items-center gap-2">
-            <Scale className="h-4 w-4 text-muted-foreground" />
-            <span className="text-xs font-medium text-foreground">
-              {t('plugins:llm.decisionCompanionGroup')}
-            </span>
-            <span className="text-nano text-muted-foreground">
-              {t('plugins:llm.decisionCompanionHint')}
-            </span>
-          </div>
-          {decisionEntries.length > 0 ? (
-            decisionEntries.map((m) => {
-              const isInstalledCompanion = m.installed
-              const running = status?.decision?.model_id === m.id && status.decision.running
-              const companionName = getModelName(m)
-              return (
-                <div
-                  key={m.id}
-                  className="flex min-w-0 items-center gap-2 overflow-hidden rounded-md border border-border bg-card px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span
-                        className="min-w-0 max-w-full truncate text-sm font-medium"
-                        title={companionName}
-                      >
-                        {companionName}
-                      </span>
-                      {m.format && m.format !== 'gguf' && (
-                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-nano font-mono uppercase text-muted-foreground">
-                          {m.format}
-                        </span>
-                      )}
-                      {isInstalledCompanion && (
-                        <span className="shrink-0 rounded-full bg-success-light px-1.5 py-0.5 text-nano font-medium text-success">
-                          {t('plugins:llm.installed')}
-                        </span>
-                      )}
-                      {running && (
-                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-nano font-medium text-foreground">
-                          {t('plugins:llm.companionRunning')}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
-                      {m.eligible === false && m.ineligible_reason
-                        ? m.ineligible_reason
-                        : getModelNotes(m)}
-                    </p>
-                  </div>
-                  {isInstalledCompanion ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive sm:h-7"
-                      onClick={() => onDeleteCompanion(m.id)}
-                    >
-                      {t('common:delete', 'Delete')}
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      disabled={m.eligible === false}
-                      className="h-7 shrink-0 px-3 text-xs sm:h-7"
-                      onClick={() => onStartCompanionInstall(m.id)}
-                    >
-                      <Download className="mr-1 h-3 w-3" />
-                      {t('plugins:llm.companionInstall')}
-                    </Button>
-                  )}
-                </div>
-              )
-            })
-          ) : status?.decision ? (
-            <div className="flex min-w-0 items-center gap-2 overflow-hidden rounded-md border border-border bg-card px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span
-                    className="min-w-0 max-w-full truncate text-sm font-medium"
-                    title={status.decision.name}
-                  >
-                    {status.decision.name}
-                  </span>
-                  <span className="shrink-0 rounded-full bg-success-light px-1.5 py-0.5 text-nano font-medium text-success">
-                    {t('plugins:llm.installed')}
-                  </span>
-                  {status.decision.running && (
-                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-nano font-medium text-foreground">
-                      {t('plugins:llm.companionRunning')}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive sm:h-7"
-                onClick={() => onDeleteCompanion(status.decision!.model_id)}
-              >
-                {t('common:delete', 'Delete')}
-              </Button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2 rounded-md border border-border bg-card px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-              <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-                {t('plugins:llm.decisionCompanionEmptyHint')}
-              </p>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 px-2.5 text-xs sm:h-7"
-                  onClick={() => (onOpenImportDecisionLocal ?? onOpenImportLocal)()}
-                >
-                  {t('plugins:llm.decisionCompanionImportLocal')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs sm:h-7"
-                  onClick={onReloadModels}
-                  title={t('common:refresh', 'Refresh')}
-                  aria-label={t('common:refresh', 'Refresh')}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
+        <WizardDecisionCompanionSection
+          decisionEntries={decisionEntries}
+          status={status}
+          getModelName={getModelName}
+          getModelNotes={getModelNotes}
+          onDeleteCompanion={onDeleteCompanion}
+          onStartCompanionInstall={onStartCompanionInstall}
+          onOpenImportDecisionLocal={onOpenImportDecisionLocal}
+          onOpenImportLocal={onOpenImportLocal}
+          onReloadModels={onReloadModels}
+        />
       )}
 
       {sel?.installed && sel.id === activeId ? (

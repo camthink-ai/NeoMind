@@ -4310,6 +4310,7 @@ dependencies = [
  "glob",
  "image",
  "imageproc",
+ "indexmap 2.14.2",
  "libc",
  "neomind-cli-ops",
  "neomind-core",
@@ -4384,6 +4385,7 @@ dependencies = [
  "hmac",
  "hostname",
  "image",
+ "indexmap 2.14.2",
  "libc",
  "neomind-agent",
  "neomind-ai-agent",
@@ -4465,6 +4467,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac",
+ "indexmap 2.14.2",
  "libc",
  "libloading 0.8.9",
  "neomind-extension-sdk",
@@ -4547,11 +4550,12 @@ dependencies = [
 
 [[package]]
 name = "neomind-extension-sdk"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "indexmap 2.14.2",
  "semver",
  "serde",
  "serde_json",

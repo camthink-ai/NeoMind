@@ -846,14 +846,17 @@ mod tests {
     // ------------------------------------------------------------------------
 
     #[test]
-    fn test_create_and_push_event() {
+    fn test_event_channel_lifecycle() {
+        // Push before channel initialization must be a safe no-op.
+        push_event(IpcMessage::Shutdown);
+
         let mut rx = create_event_channel();
 
         let msg = IpcMessage::Ping {
             request_id: 0,
             timestamp: 1234567890,
         };
-        push_event(msg.clone());
+        push_event(msg);
 
         let received = rx.blocking_recv().unwrap();
         match received {
@@ -862,16 +865,29 @@ mod tests {
             }
             _ => panic!("Expected Ping message"),
         }
-    }
 
-    #[test]
-    fn test_push_event_without_channel() {
-        // Push events when channel is initialized should not panic
-        // Note: We can't test this fully without create_event_channel() which
-        // can only be called once per process. The basic create_and_push_event
-        // test covers the happy path.
-        push_event(IpcMessage::Shutdown);
-        // If we get here without panicking, the test passes
+        // Saturate the global event channel and verify control RPCs are never blocked or dropped.
+        let mut control_rx = create_control_channel();
+        for i in 0..300 {
+            dispatch_incoming_message(IpcMessage::EventPush {
+                event_type: "DeviceMetric".into(),
+                payload: json!({ "i": i }),
+                timestamp: i,
+            });
+        }
+        dispatch_incoming_message(IpcMessage::Ping {
+            request_id: 777,
+            timestamp: 123,
+        });
+
+        let msg = control_rx.try_recv().expect("control RPC must arrive");
+        assert!(matches!(
+            msg,
+            IpcMessage::Ping {
+                request_id: 777,
+                timestamp: 123
+            }
+        ));
     }
 
     // ------------------------------------------------------------------------
@@ -1714,34 +1730,5 @@ mod tests {
             capability_timeout("device_metrics_read"),
             std::time::Duration::from_secs(30)
         );
-    }
-
-    #[test]
-    fn test_event_flood_does_not_block_or_drop_control_rpc() {
-        let mut control_rx = create_control_channel();
-        // EVENT_TX may already be initialized by another unit test in the same binary;
-        // dispatch_incoming_message handles both initialized and saturated states.
-        let _ = EVENT_TX.set(tokio::sync::mpsc::channel(2).0);
-
-        for i in 0..10 {
-            dispatch_incoming_message(IpcMessage::EventPush {
-                event_type: "DeviceMetric".into(),
-                payload: json!({ "i": i }),
-                timestamp: i,
-            });
-        }
-        dispatch_incoming_message(IpcMessage::Ping {
-            request_id: 777,
-            timestamp: 123,
-        });
-
-        let msg = control_rx.try_recv().expect("control RPC must arrive");
-        assert!(matches!(
-            msg,
-            IpcMessage::Ping {
-                request_id: 777,
-                timestamp: 123
-            }
-        ));
     }
 }

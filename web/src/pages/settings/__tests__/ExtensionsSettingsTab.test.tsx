@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import type { Extension } from '@/types'
 
 const mockState = {
@@ -37,12 +38,20 @@ vi.mock('@/lib/api', () => ({
     getMetricData: vi.fn(),
     setExtensionAiEnabled: vi.fn(),
     setExtensionCommandEnabled: vi.fn(),
+    listSkills: vi.fn().mockResolvedValue({ skills: [], total: 0 }),
   },
 }))
 
 import { api } from '@/lib/api'
 import { getSettingsNavGroups } from '../settingsNavConfig'
 import { ExtensionsSettingsTab } from '../ExtensionsSettingsTab'
+
+const renderTab = () =>
+  render(
+    <MemoryRouter>
+      <ExtensionsSettingsTab />
+    </MemoryRouter>,
+  )
 
 function makeExtension(overrides: Partial<Extension> = {}): Extension {
   return {
@@ -96,7 +105,7 @@ describe('ExtensionsSettingsTab & SettingsNav integration', () => {
   })
 
   it('fetches extensions on mount and renders monochrome 2-col cards without hidden dialogs', () => {
-    const { container } = render(<ExtensionsSettingsTab />)
+    const { container } = renderTab()
 
     expect(mockState.fetchExtensions).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Weather Forecast')).toBeInTheDocument()
@@ -115,7 +124,7 @@ describe('ExtensionsSettingsTab & SettingsNav integration', () => {
   })
 
   it('filters cards via the toolbar search input', () => {
-    render(<ExtensionsSettingsTab />)
+    renderTab()
 
     const searchInput = screen.getByRole('searchbox', {
       name: 'Search extensions and commands...',
@@ -127,7 +136,7 @@ describe('ExtensionsSettingsTab & SettingsNav integration', () => {
   })
 
   it('opens Upload, Marketplace, and Details dialogs above SettingsDialog (z >= 110)', async () => {
-    render(<ExtensionsSettingsTab />)
+    renderTab()
 
     // Upload dialog (UnifiedFormDialog z-[110])
     fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
