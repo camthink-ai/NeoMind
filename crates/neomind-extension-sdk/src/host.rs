@@ -85,7 +85,7 @@ define_capabilities! {
     ChatSessionClose => CHAT_SESSION_CLOSE => "chat_session_close" => "Close a chat session subscription and cancel any in-flight turn",
     ChatStreamCancelTurn => CHAT_STREAM_CANCEL_TURN => "chat_stream_cancel_turn" => "Cancel a specific turn within an open chat session (does not close the session)",
     LlmComplete => LLM_COMPLETE => "llm_complete" => "One-shot LLM completion. No chat session is created and tools are not attached. Optional images.",
-    LlmDecision => LLM_DECISION => "llm_decision" => "Run a structured /v1/systemone decision request (noul/choice/score) with optional images.",
+    LlmDecision => LLM_DECISION => "llm_decision" => "Run a structured /v1/systemone decision request (noul, choice [single/multiple], score, number, box, boxes) with optional images.",
     LlmBackendList => LLM_BACKEND_LIST => "llm_backend_list" => "List configured LLM, VLM, and decision backend instances (sanitized metadata, no credentials).",
     RuleTrigger => RULE_TRIGGER => "rule_trigger" => "Access to trigger rules",
     DeviceTemplateRegister => DEVICE_TEMPLATE_REGISTER => "device_template_register" => "Register device type templates",
@@ -178,7 +178,7 @@ impl ExtensionCapability {
                     .to_string()
             }
             ExtensionCapability::LlmDecision => {
-                "Run a structured /v1/systemone decision request (noul, choice, score) with optional images and return calibrated probabilities."
+                "Run a structured /v1/systemone decision request (noul, choice [single/multiple], score, number, box, boxes) with optional images and return calibrated probabilities."
                     .to_string()
             }
             ExtensionCapability::LlmBackendList => {

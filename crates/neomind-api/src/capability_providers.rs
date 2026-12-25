@@ -2997,13 +2997,17 @@ impl LlmCompleteCapabilityProvider {
     }
 
     async fn handle_decision(&self, params: &Value) -> Result<Value, CapabilityError> {
-        let state = params
-            .get("state")
-            .filter(|v| !v.is_null())
-            .cloned()
-            .ok_or_else(|| {
-                CapabilityError::InvalidParameters("Missing non-null 'state'".to_string())
-            })?;
+        let mut images = decision_images_from_param(params.get("images")).await?;
+        if let Some(files_val) = params.get("files") {
+            let mut from_files = decision_images_from_param(Some(files_val)).await?;
+            images.append(&mut from_files);
+        }
+        let state = params.get("state").cloned().unwrap_or(Value::Null);
+        if state.is_null() && images.is_empty() {
+            return Err(CapabilityError::InvalidParameters(
+                "Missing non-null 'state' (or provide at least one image)".to_string(),
+            ));
+        }
         let questions_val = params.get("questions").ok_or_else(|| {
             CapabilityError::InvalidParameters("Missing 'questions' map".to_string())
         })?;
@@ -3046,12 +3050,58 @@ impl LlmCompleteCapabilityProvider {
                 Some(t)
             }
         };
+        let score_readout = match params.get("score_readout") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        CapabilityError::InvalidParameters(
+                            "score_readout must be a non-empty string".to_string(),
+                        )
+                    })?,
+            ),
+        };
+        let abstain_below = match params.get("abstain_below") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_f64().map(|x| x as f32).ok_or_else(|| {
+                CapabilityError::InvalidParameters(
+                    "abstain_below must be a number in (0, 1]".to_string(),
+                )
+            })?),
+        };
+        let set_size =
+            match params.get("set_size") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(
+                    || {
+                        CapabilityError::InvalidParameters(
+                            "set_size must be a positive integer".to_string(),
+                        )
+                    },
+                )?),
+            };
         let timeout_secs = params
             .get("timeout_secs")
             .and_then(|v| v.as_u64())
             .map(|s| s.clamp(1, 60))
             .unwrap_or(60);
-        let images = decision_images_from_param(params.get("images")).await?;
+
+        let dec_req = neomind_core::decision::DecisionRequest {
+            model,
+            state,
+            questions,
+            images,
+            temperature,
+            score_readout,
+            abstain_below,
+            set_size,
+            timeout_ms: Some(timeout_secs * 1000),
+        };
+        neomind_core::decision::validate_decision_request(&dec_req)
+            .map_err(CapabilityError::InvalidParameters)?;
 
         let manager = neomind_agent::llm_backends::get_instance_manager().map_err(|e| {
             CapabilityError::ProviderError(format!("LLM instance manager unavailable: {e}"))
@@ -3065,14 +3115,6 @@ impl LlmCompleteCapabilityProvider {
             })?;
 
         let runtime_model = runtime.model_name().to_string();
-        let dec_req = neomind_core::decision::DecisionRequest {
-            model,
-            state,
-            questions,
-            images,
-            temperature,
-            timeout_ms: Some(timeout_secs * 1000),
-        };
         tracing::info!(
             backend_id = ?backend_id,
             timeout_secs,
@@ -5151,5 +5193,96 @@ mod tests {
             )["model"],
             "internlm/Intern-Decision-0.8B"
         );
+    }
+
+    #[test]
+    fn format_decision_capability_response_supports_d1_primitives() {
+        let dec_req: neomind_core::decision::DecisionRequest = serde_json::from_value(json!({
+            "state": null,
+            "images": [{ "data": "AAAA", "mime_type": "image/jpeg" }],
+            "questions": {
+                "tags": { "type": "choice", "instructions": "Tags?", "criteria": { "a": "A", "b": "B" }, "multiple": true },
+                "cnt": { "type": "number", "instructions": "Count?", "range": [0, 5], "step": 1 },
+                "obj": { "type": "box", "instructions": "Where?" },
+                "objs": { "type": "boxes", "instructions": "All?", "max": 3 }
+            },
+            "score_readout": "median",
+            "abstain_below": 0.25,
+            "set_size": 2
+        }))
+        .unwrap();
+        assert!(neomind_core::decision::validate_decision_request(&dec_req).is_ok());
+
+        let resp = neomind_core::decision::DecisionResponse {
+            id: Some("d1-cap".into()),
+            model: "d1-2b".into(),
+            answers: neomind_core::decision::IndexMap::from([
+                (
+                    "tags".into(),
+                    serde_json::from_value(json!({
+                        "type": "choice",
+                        "choices": ["a"],
+                        "probabilities": { "a": 0.9, "b": 0.1 }
+                    }))
+                    .unwrap(),
+                ),
+                (
+                    "cnt".into(),
+                    serde_json::from_value(json!({
+                        "type": "number",
+                        "number": 2.0,
+                        "interval": [1.0, 3.0],
+                        "unit": "items"
+                    }))
+                    .unwrap(),
+                ),
+                (
+                    "obj".into(),
+                    serde_json::from_value(json!({
+                        "type": "box",
+                        "box": { "top": 0.1, "bottom": 0.5, "left": 0.2, "right": 0.6 },
+                        "found": 0.9,
+                        "confidence": 0.77
+                    }))
+                    .unwrap(),
+                ),
+                (
+                    "objs".into(),
+                    serde_json::from_value(json!({
+                        "type": "boxes",
+                        "boxes": [],
+                        "count": 0,
+                        "at_least": false,
+                        "presence": [0.1]
+                    }))
+                    .unwrap(),
+                ),
+            ]),
+            usage: None,
+            latency_ms: 42,
+        };
+        let out = format_decision_capability_response_with_model(resp, Some("d1-2b"));
+        assert_eq!(out["answers"]["tags"]["choices"], json!(["a"]));
+        assert_eq!(out["answers"]["cnt"]["number"], 2.0);
+        assert!((out["answers"]["obj"]["certainty"].as_f64().unwrap() - 0.77).abs() < 1e-4);
+        assert!((out["answers"]["objs"]["certainty"].as_f64().unwrap() - 0.8).abs() < 1e-4);
+    }
+
+    #[tokio::test]
+    async fn handle_decision_accepts_files_alias_without_state() {
+        let provider = LlmCompleteCapabilityProvider::new();
+        let err = provider
+            .handle_decision(&json!({
+                "files": ["https://example.com/disallowed.jpg"],
+                "questions": { "q": { "type": "noul", "instructions": "ok?" } }
+            }))
+            .await
+            .expect_err("remote URL in files alias must be rejected");
+        assert!(matches!(err, CapabilityError::InvalidParameters(_)));
+        let imgs = decision_images_from_param(Some(&json!(["data:image/jpeg;base64,AAAA"])))
+            .await
+            .unwrap();
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].mime_type, "image/jpeg");
     }
 }

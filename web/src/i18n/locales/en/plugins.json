@@ -189,6 +189,14 @@
       "lfm3-vl-2b": {
         "name": "LFM3-VL-2B",
         "notes": "Thinking-first local vision companion (VLM) with Q8 mmproj"
+      },
+      "vllm-d3-lite": {
+        "name": "vLLM-d3-Lite (0.8B Decision)",
+        "notes": "Lightweight multimodal System One decision companion (noul/choice/score) · ~1.14 GB"
+      },
+      "d1-2b": {
+        "name": "LiquidAI d1-2B (2B Decision)",
+        "notes": "High-accuracy multimodal System One decision companion (noul/choice/score/number/box/boxes) · LFM Open License v1.0 · ~2.05 GB"
       }
     },
     "builtinWizardCtxLabel": "Context",
@@ -286,6 +294,8 @@
     "decisionCompanionConfirmDelete": "Remove the installed decision companion model files and stop its local service?",
     "decisionCompanionEmptyHint": "No downloadable decision models in the current catalog yet. Import a local RKNN3/GGUF decision model or refresh the catalog.",
     "decisionCompanionImportLocal": "Import local decision model",
+    "decisionCompanionSwitch": "Use",
+    "decisionCompanionPrimitives": "Primitives",
     "builtinImportRoleLabel": "Model role",
     "builtinImportRoleMain": "Main chat model",
     "builtinImportRoleVlm": "Vision companion (VLM)",

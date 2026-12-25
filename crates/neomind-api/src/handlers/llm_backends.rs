@@ -2489,19 +2489,32 @@ pub struct DecisionApiRequest {
     /// Optional model name override forwarded to `/v1/systemone`.
     #[serde(default)]
     pub model: Option<String>,
-    /// Shared input state (text string, JSON object, or messages array).
+    /// Shared input state (text string, JSON object, messages array, or `null`/omitted
+    /// when images are attached).
+    #[serde(default)]
     pub state: serde_json::Value,
-    /// Map of question key -> typed decision question (`noul`, `choice`, `score`).
+    /// Map of question key -> typed decision question (`noul`, `choice` [single/multiple],
+    /// `score`, `number`, `box`, `boxes`).
     #[schema(value_type = Object)]
     pub questions:
         neomind_core::decision::IndexMap<String, neomind_core::decision::DecisionQuestion>,
-    /// Optional image attachments forwarded via top-level `files` as data URLs.
-    #[serde(default)]
+    /// Optional image attachments (RFC 2397 `data:` URL strings or `{ data, mime_type }`
+    /// objects). Accepts `"files"` as an alias to match `/v1/systemone`.
+    #[serde(default, alias = "files")]
     #[schema(value_type = Vec<Object>)]
-    pub images: Vec<neomind_core::decision::DecisionImage>,
+    pub images: Vec<neomind_core::decision::DecisionImageInput>,
     /// Optional temperature override for probability calibration.
     #[serde(default)]
     pub temperature: Option<f32>,
+    /// Optional score aggregation mode (`"mean"`, `"median"`, `"argmax"`).
+    #[serde(default)]
+    pub score_readout: Option<String>,
+    /// Optional abstention threshold share in `(0, 1]` for `choice` with an "I don't know" option.
+    #[serde(default)]
+    pub abstain_below: Option<f32>,
+    /// Optional packed question set size (`>= 1`) for supported `llama.cpp` models.
+    #[serde(default)]
+    pub set_size: Option<u32>,
 }
 
 /// Response payload for `POST /api/llm/decision`.
@@ -2553,14 +2566,25 @@ pub async fn decision_handler(
             )
         })?;
     let runtime_model = runtime.model_name().to_string();
+    let images = req
+        .images
+        .into_iter()
+        .map(neomind_core::decision::DecisionImageInput::into_decision_image)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ErrorResponse::bad_request)?;
     let dec_req = neomind_core::decision::DecisionRequest {
         model: req.model,
         state: req.state,
         questions: req.questions,
-        images: req.images,
+        images,
         temperature: req.temperature,
+        score_readout: req.score_readout,
+        abstain_below: req.abstain_below,
+        set_size: req.set_size,
         timeout_ms: None,
     };
+    neomind_core::decision::validate_decision_request(&dec_req)
+        .map_err(ErrorResponse::bad_request)?;
     let resp = runtime.decide(dec_req).await.map_err(|e| match e {
         neomind_core::decision::DecisionError::InvalidRequest(msg) => {
             ErrorResponse::bad_request(msg)
@@ -2677,6 +2701,9 @@ mod decision_api_tests {
             questions: neomind_core::decision::IndexMap::new(),
             images: vec![],
             temperature: None,
+            score_readout: None,
+            abstain_below: None,
+            set_size: None,
         };
         let err = decision_handler(State(state), Json(req))
             .await
@@ -2730,6 +2757,9 @@ mod decision_api_tests {
                 questions,
                 images: vec![],
                 temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
             }),
         )
         .await
@@ -2738,6 +2768,185 @@ mod decision_api_tests {
         .data
         .expect("data present");
         assert_eq!(resp["model"], "vllm-d3-lite");
+    }
+
+    #[tokio::test]
+    async fn decision_handler_forwards_d1_2b_primitives_and_rejects_bad_params() {
+        let state = ServerState::new_for_testing().await;
+        let body = serde_json::json!({
+            "id": "sysone-d1-rest",
+            "model": "d1-2b",
+            "answers": {
+                "tags": {
+                    "type": "choice",
+                    "choices": ["ppe", "smoke"],
+                    "probabilities": { "ppe": 0.94, "smoke": 0.88, "normal": 0.04 }
+                },
+                "count": { "type": "number", "number": 3.0, "interval": [2.0, 4.0], "unit": "workers" },
+                "helmet": {
+                    "type": "box",
+                    "box": { "top": 0.1, "bottom": 0.3, "left": 0.4, "right": 0.6 },
+                    "found": 0.95,
+                    "confidence": 0.81
+                }
+            }
+        })
+        .to_string();
+        let ep = spawn_mock_systemone(body).await;
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-mock-d1-2b".into(),
+            "Mock d1-2B".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some(ep);
+        inst.model = "d1-2b".into();
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(8192),
+            primitives: neomind_core::decision::D1_DECISION_PRIMITIVES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        });
+        manager.upsert_instance(inst).await.unwrap();
+
+        let bad_req = DecisionApiRequest {
+            backend_id: Some("ext-mock-d1-2b".into()),
+            model: None,
+            state: serde_json::json!("x"),
+            questions: neomind_core::decision::IndexMap::from([(
+                "q".into(),
+                neomind_core::decision::DecisionQuestion::Noul {
+                    instructions: "ok?".into(),
+                    criteria: None,
+                },
+            )]),
+            images: vec![],
+            temperature: None,
+            score_readout: Some("invalid".into()),
+            abstain_below: None,
+            set_size: None,
+        };
+        let err = decision_handler(State(state.clone()), Json(bad_req))
+            .await
+            .expect_err("invalid score_readout must return 400");
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+
+        let req = DecisionApiRequest {
+            backend_id: Some("ext-mock-d1-2b".into()),
+            model: None,
+            state: serde_json::json!("site snapshot"),
+            questions: neomind_core::decision::IndexMap::from([
+                (
+                    "tags".into(),
+                    neomind_core::decision::DecisionQuestion::Choice {
+                        instructions: "tags?".into(),
+                        criteria: neomind_core::decision::IndexMap::from([
+                            ("ppe".into(), "PPE".into()),
+                            ("smoke".into(), "Smoke".into()),
+                            ("normal".into(), "Normal".into()),
+                        ]),
+                        multiple: true,
+                    },
+                ),
+                (
+                    "count".into(),
+                    neomind_core::decision::DecisionQuestion::Number {
+                        instructions: "workers?".into(),
+                        range: [0.0, 10.0],
+                        step: Some(1.0),
+                        unit: Some("workers".into()),
+                    },
+                ),
+                (
+                    "helmet".into(),
+                    neomind_core::decision::DecisionQuestion::Box {
+                        instructions: "helmet?".into(),
+                    },
+                ),
+            ]),
+            images: vec![],
+            temperature: None,
+            score_readout: Some("median".into()),
+            abstain_below: Some(0.25),
+            set_size: Some(2),
+        };
+        let resp = decision_handler(State(state), Json(req))
+            .await
+            .expect("d1-2b decision_handler 200")
+            .0
+            .data
+            .expect("data");
+        assert_eq!(
+            resp["answers"]["tags"]["choices"],
+            serde_json::json!(["ppe", "smoke"])
+        );
+        assert_eq!(resp["answers"]["count"]["number"], 3.0);
+        assert!((resp["answers"]["helmet"]["certainty"].as_f64().unwrap() - 0.81).abs() < 1e-4);
+    }
+
+    #[tokio::test]
+    async fn decision_handler_accepts_files_alias_without_state_and_rejects_remote_url() {
+        let state = ServerState::new_for_testing().await;
+        let body = serde_json::json!({
+            "id": "sysone-files-alias",
+            "model": "d1-2b",
+            "answers": {
+                "cat": {
+                    "type": "box",
+                    "box": null,
+                    "found": 0.08,
+                    "confidence": 0.0
+                }
+            }
+        })
+        .to_string();
+        let ep = spawn_mock_systemone(body).await;
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-mock-files-alias".into(),
+            "Mock Files Alias".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some(ep);
+        inst.model = "d1-2b".into();
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(8192),
+            primitives: neomind_core::decision::D1_DECISION_PRIMITIVES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        });
+        manager.upsert_instance(inst).await.unwrap();
+
+        let req: DecisionApiRequest = serde_json::from_value(serde_json::json!({
+            "backend_id": "ext-mock-files-alias",
+            "files": ["data:image/jpeg;base64,AAAA"],
+            "questions": { "cat": { "type": "box", "instructions": "Where is the cat?" } }
+        }))
+        .unwrap();
+        let resp = decision_handler(State(state.clone()), Json(req))
+            .await
+            .expect("image-only files alias must succeed")
+            .0
+            .data
+            .expect("data");
+        assert!((resp["answers"]["cat"]["certainty"].as_f64().unwrap() - 0.84).abs() < 1e-4);
+
+        let bad_req: DecisionApiRequest = serde_json::from_value(serde_json::json!({
+            "backend_id": "ext-mock-files-alias",
+            "files": ["https://example.com/cat.jpg"],
+            "questions": { "cat": { "type": "box", "instructions": "Where is the cat?" } }
+        }))
+        .unwrap();
+        let err = decision_handler(State(state), Json(bad_req))
+            .await
+            .expect_err("remote URL must be rejected");
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -2786,6 +2995,9 @@ mod decision_api_tests {
                 questions,
                 images: vec![],
                 temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
             }),
         )
         .await

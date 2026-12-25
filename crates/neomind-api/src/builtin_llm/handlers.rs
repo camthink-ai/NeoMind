@@ -2226,17 +2226,38 @@ pub async fn status_handler(
     } else {
         match installed_decision_companion(&mdir) {
             Some(c) => {
-                let inst_ctx = get_instance_manager()
-                    .ok()
-                    .and_then(|m| {
-                        m.list_instances()
-                            .into_iter()
-                            .find(|i| is_decision_instance_id(&i.id))
-                            .map(|i| i.capabilities.max_context)
-                    })
+                let dec_inst = get_instance_manager().ok().and_then(|m| {
+                    let list = m.list_instances();
+                    list.iter()
+                        .find(|i| is_decision_instance_id(&i.id) && i.model == c.manifest.id)
+                        .or_else(|| list.iter().find(|i| is_decision_instance_id(&i.id)))
+                        .cloned()
+                });
+                let inst_ctx = dec_inst
+                    .as_ref()
+                    .map(|i| i.capabilities.max_context)
                     .filter(|c| *c > 0)
                     .or(cfg.decision_ctx)
                     .or(Some(c.default_ctx as usize));
+                let primitives = dec_inst
+                    .as_ref()
+                    .and_then(|i| i.capabilities.decision.as_ref())
+                    .map(|d| d.primitives.clone())
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| {
+                        neomind_core::decision::infer_decision_primitives_for_model(&c.manifest.id)
+                    });
+                let supports_vision = dec_inst
+                    .as_ref()
+                    .and_then(|i| i.capabilities.decision.as_ref())
+                    .map(|d| d.supports_vision)
+                    .unwrap_or_else(|| {
+                        c.manifest.mmproj_path(&mdir).is_some_and(|p| p.exists())
+                            || c.manifest
+                                .rknn3_package_paths(&mdir)
+                                .and_then(|rk| rk.vision)
+                                .is_some_and(|p| p.exists())
+                    });
                 json!({
                     "model_id": c.manifest.id,
                     "name": c.display_name,
@@ -2244,6 +2265,8 @@ pub async fn status_handler(
                     "running": health_check(cfg.decision_port).await,
                     "ctx": inst_ctx,
                     "parallel": 1,
+                    "primitives": primitives,
+                    "supports_vision": supports_vision,
                     "gpu_offload": super::vram::last_decision_on(cfg.decision_port),
                 })
             }
@@ -2830,8 +2853,7 @@ pub async fn download_handler(
                 if let Ok(manager) = get_instance_manager() {
                     if is_decision {
                         if switching_decision && health_check(cfg.decision_port).await {
-                            kill_process_on_port(cfg.decision_port);
-                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            stop_single_port(cfg.decision_port).await;
                         }
                         match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
                             Ok(ep) => {
@@ -2861,7 +2883,7 @@ pub async fn download_handler(
                 "started": false,
                 "already_running": false,
                 "already_installed": true,
-                "switched": false,
+                "switched": switching_decision,
                 "companion": true,
                 "role": companion_role,
             }));
@@ -3469,6 +3491,7 @@ async fn spawn_builtin_server(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        batch_size: None,
         ubatch_size: None,
         rknn3,
     };
@@ -3743,6 +3766,7 @@ async fn spawn_companion_server(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        batch_size: None,
         ubatch_size: None,
         rknn3,
     };
@@ -4022,6 +4046,7 @@ async fn spawn_decision_companion_server(
         mmproj,
         reasoning_budget: None,
         cache_reuse: None,
+        batch_size: ubatch_size,
         ubatch_size,
         rknn3,
     };
@@ -4043,18 +4068,35 @@ async fn spawn_decision_companion_server(
     // reports the actual runtime context window instead of `n_ctx_train`.
     let effective_ctx = effective_spawn_ctx(cfg.decision_port, ctx).await;
     let probed = neomind_agent::llm_backends::probe_decision_capabilities(&endpoint, None).await;
+    let inferred_primitives = {
+        let by_id =
+            neomind_core::decision::infer_decision_primitives_for_model(&installed.manifest.id);
+        if by_id.len() > neomind_core::decision::CORE_DECISION_PRIMITIVES.len() {
+            by_id
+        } else {
+            neomind_core::decision::infer_decision_primitives_for_model(&installed.display_name)
+        }
+    };
     let decision_cap = match probed {
-        Some(c) => neomind_storage::llm_backends::DecisionCapabilities {
-            decision_only: c.decision_only,
-            supports_vision: c.supports_vision || has_vision_files,
-            max_ctx: Some(effective_ctx),
-            primitives: c.primitives,
-        },
+        Some(c) => {
+            let primitives =
+                if c.primitives.len() > neomind_core::decision::CORE_DECISION_PRIMITIVES.len() {
+                    c.primitives
+                } else {
+                    inferred_primitives
+                };
+            neomind_storage::llm_backends::DecisionCapabilities {
+                decision_only: c.decision_only,
+                supports_vision: c.supports_vision || has_vision_files,
+                max_ctx: Some(effective_ctx),
+                primitives,
+            }
+        }
         None => neomind_storage::llm_backends::DecisionCapabilities {
             decision_only: true,
             supports_vision: has_vision_files,
             max_ctx: Some(effective_ctx),
-            primitives: vec!["noul".into(), "choice".into(), "score".into()],
+            primitives: inferred_primitives,
         },
     };
 
@@ -4337,6 +4379,32 @@ pub(crate) fn kill_process_on_port(port: u16) {
     }
 }
 
+/// Stop only the managed server (and any stray listener) bound to `port`,
+/// leaving servers on all other ports untouched.
+async fn stop_single_port(port: u16) {
+    crate::builtin_llm::server::stop_llama_server_on_port_and_wait(port, Duration::from_secs(5))
+        .await;
+    if health_check(port).await {
+        kill_process_on_port(port);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// True when `model_id` is the active decision companion that currently owns
+/// `decision_port` (so deleting it should stop the port, while deleting an
+/// inactive secondary decision model must leave the running companion alive).
+fn is_active_decision_model(mdir: &Path, model_id: &str) -> bool {
+    let active_decision_id = read_active_decision(mdir);
+    let decision_installed: Vec<String> = installed_model_ids(mdir)
+        .into_iter()
+        .filter(|id| is_installed_decision(mdir, id))
+        .collect();
+    active_decision_id.as_deref() == Some(model_id)
+        || (active_decision_id.is_none()
+            && installed_decision_companion(mdir).is_some_and(|m| m.manifest.id == model_id))
+        || (decision_installed.len() <= 1 && decision_installed.iter().any(|id| id == model_id))
+}
+
 /// Stop all managed llama/rkllm child processes, signal any remaining listeners
 /// on `ports` (e.g. main + companion), and wait up to 6s (escalating to `SIGKILL`
 /// after 3s) for both PIDs and local sockets to be released before spawning.
@@ -4490,13 +4558,14 @@ pub async fn delete_model_handler(
     }
 
     if is_installed_decision(&mdir, &model_id) {
-        if health_check(cfg.decision_port).await {
+        let is_active_dec = is_active_decision_model(&mdir, &model_id);
+        if is_active_dec && health_check(cfg.decision_port).await {
             tracing::info!(
                 port = cfg.decision_port,
-                "builtin llm: stopping decision companion for delete"
+                model = %model_id,
+                "builtin llm: stopping active decision companion for delete"
             );
-            kill_process_on_port(cfg.decision_port);
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            stop_single_port(cfg.decision_port).await;
         }
         if let Ok(manager) = get_instance_manager() {
             let id = decision_instance_id(&model_id);
@@ -4624,6 +4693,34 @@ pub async fn restart_handler(
     // re-download. Validated against the downloaded set; unknown/missing →
     // 400 pointing at the download flow.
     let mdir_switch = models_dir(&state.data_dir);
+    if params.contains_key("model") && params.contains_key("decision_model") {
+        return Err(ErrorResponse::bad_request(
+            "cannot specify both 'model' and 'decision_model' in one restart request",
+        ));
+    }
+    let requested_decision_model: Option<String> = match params.get("decision_model") {
+        Some(want) => {
+            let want = want.trim().to_string();
+            if want.is_empty() {
+                return Err(ErrorResponse::bad_request(
+                    "decision_model must not be empty",
+                ));
+            }
+            if !installed_model_ids(&mdir_switch).contains(&want) {
+                return Err(ErrorResponse::bad_request(format!(
+                    "decision model '{want}' is not downloaded — download it first (installed: {})",
+                    installed_model_ids(&mdir_switch).join(", ")
+                )));
+            }
+            if !is_installed_decision(&mdir_switch, &want) {
+                return Err(ErrorResponse::bad_request(format!(
+                    "model '{want}' is not a decision companion"
+                )));
+            }
+            Some(want)
+        }
+        None => None,
+    };
     let model_change_requested = match params.get("model") {
         Some(want) => {
             let want = want.trim().to_string();
@@ -4706,9 +4803,10 @@ pub async fn restart_handler(
             }
         }
     }
-    let decision_only_requested = params
-        .get("decision_only")
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let decision_only_requested = requested_decision_model.is_some()
+        || params.get("decision_only").is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        });
     if decision_only_requested && !cfg.decision_enabled {
         return Err(ErrorResponse::bad_request(
             "builtin decision companion disabled (NEOMIND_BUILTIN_DECISION=off)",
@@ -4924,10 +5022,11 @@ pub async fn restart_handler(
     // whether the main builtin model is healthy or absent (cloud main model).
     if scope == RestartScope::DecisionOnly {
         let manager = get_manager()?;
-        if health_check(cfg.decision_port).await {
-            kill_process_on_port(cfg.decision_port);
-            tokio::time::sleep(Duration::from_millis(300)).await;
+        let prev_active_decision = read_active_decision(&mdir_switch);
+        if let Some(ref want) = requested_decision_model {
+            write_active_decision(&mdir_switch, want);
         }
+        stop_single_port(cfg.decision_port).await;
         match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
             Ok(ep) => {
                 return ok(json!({
@@ -4936,17 +5035,25 @@ pub async fn restart_handler(
                     "decision_endpoint": ep,
                     "decision_only": true,
                     "decision_restarted": true,
+                    "decision_model": requested_decision_model,
                 }));
             }
-            Err(CompanionSkip::NotInstalled) => {
-                return Err(ErrorResponse::not_found(
-                    "decision companion restart failed: not installed",
-                ));
-            }
             Err(skip) => {
-                return Err(ErrorResponse::internal(format!(
-                    "decision companion restart failed: {skip}"
-                )));
+                if requested_decision_model.is_some() {
+                    if let Some(prev) = prev_active_decision.as_deref() {
+                        write_active_decision(&mdir_switch, prev);
+                    } else {
+                        clear_active_decision(&mdir_switch);
+                    }
+                }
+                return match skip {
+                    CompanionSkip::NotInstalled => Err(ErrorResponse::not_found(
+                        "decision companion restart failed: not installed",
+                    )),
+                    other => Err(ErrorResponse::internal(format!(
+                        "decision companion restart failed: {other}"
+                    ))),
+                };
             }
         }
     }
@@ -6460,17 +6567,57 @@ mod rknn3_tests {
             installed_decision_companion(&dir).map(|m| m.manifest.id),
             Some("dec-beta".to_string())
         );
+        assert!(is_active_decision_model(&dir, "dec-beta"));
+        assert!(!is_active_decision_model(&dir, "dec-alpha"));
 
         write_active_decision(&dir, "dec-alpha");
         assert_eq!(
             installed_decision_companion(&dir).map(|m| m.manifest.id),
             Some("dec-alpha".to_string())
         );
+        assert!(is_active_decision_model(&dir, "dec-alpha"));
+        assert!(!is_active_decision_model(&dir, "dec-beta"));
 
         clear_active_decision(&dir);
         assert!(read_active_decision(&dir).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn catalog_parses_d1_2b_decision_entry_from_runtimes_shape() {
+        let raw = r#"{
+            "id": "d1-2b",
+            "name": "LiquidAI d1-2B (2B Decision)",
+            "file_name": "d1-2b-q8_0.gguf",
+            "sha256": "21ae6d9eb6cbb9f5817786b95f3b08f9ea307abef91acc7726ce852c4d7fa687",
+            "quant": "q8_0",
+            "role": "decision",
+            "min_runtime": "b13377",
+            "hf_repo": "LiquidAI/d1-2B-GGUF",
+            "hf_file": "d1-2B-Q8_0.gguf",
+            "size_bytes": 1846242048,
+            "default_ctx": 8192,
+            "max_ctx": 65536,
+            "default_thinking": false,
+            "min_ram_mb": 4096,
+            "mmproj": {
+                "file_name": "mmproj-d1-2b-q8_0.gguf",
+                "sha256": "577bf3ff355e0d68c3c6e06897e4aa3554b371114e063aabc8c8839fc2f3eecc",
+                "hf_repo": "LiquidAI/d1-2B-GGUF",
+                "hf_file": "mmproj-d1-2B-Q8_0.gguf",
+                "size_bytes": 203031872
+            },
+            "notes": "LFM Open License v1.0",
+            "recommended": false
+        }"#;
+        let m: super::super::catalog::CatalogModel = serde_json::from_str(raw).unwrap();
+        assert_eq!(m.id, "d1-2b");
+        assert_eq!(m.role.as_deref(), Some("decision"));
+        assert_eq!(m.min_runtime.as_deref(), Some("b13377"));
+        assert_eq!(m.default_ctx, 8192);
+        assert!(m.mmproj.is_some());
+        assert_eq!(m.sha256.len(), 64);
     }
 }
 

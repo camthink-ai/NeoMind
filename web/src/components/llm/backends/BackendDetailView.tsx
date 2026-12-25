@@ -275,10 +275,24 @@ export function BackendDetailView({
                               </span>
                             )}
                             {supportsDecision && (
-                              <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
+                              <span
+                                className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground"
+                                title={caps.decision?.primitives?.join(', ') || undefined}
+                              >
                                 {t('plugins:llm.cloudCapDecision', { defaultValue: 'Decision' })}
                               </span>
                             )}
+                            {supportsDecision &&
+                              caps.decision?.primitives &&
+                              caps.decision.primitives.some(
+                                (p) => p !== 'noul' && p !== 'choice' && p !== 'score',
+                              ) && (
+                                <span className="rounded bg-muted px-1.5 py-0.5 font-mono leading-none text-muted-foreground">
+                                  {caps.decision.primitives
+                                    .filter((p) => p !== 'noul' && p !== 'choice' && p !== 'score')
+                                    .join(' · ')}
+                                </span>
+                              )}
                             {caps.supports_multimodal && (
                               <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
                                 {t('plugins:llm.cloudCapVision', { defaultValue: 'Vision' })}

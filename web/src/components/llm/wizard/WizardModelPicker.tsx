@@ -38,6 +38,8 @@ interface WizardModelPickerProps {
   ) => void
   onStartCompanionInstall: (id: string) => void
   onDeleteCompanion: (id: string) => void
+  switchingDecisionId?: string | null
+  onSwitchDecisionCompanion?: (id: string) => void
   onOpenImportLocal: () => void
   onOpenImportDecisionLocal?: () => void
   onUploadFile: (file: File) => void
@@ -59,6 +61,8 @@ export function WizardModelPicker({
   onStartDownload,
   onStartCompanionInstall,
   onDeleteCompanion,
+  switchingDecisionId,
+  onSwitchDecisionCompanion,
   onOpenImportLocal,
   onOpenImportDecisionLocal,
   onUploadFile,
@@ -336,6 +340,8 @@ export function WizardModelPicker({
           status={status}
           getModelName={getModelName}
           getModelNotes={getModelNotes}
+          switchingDecisionId={switchingDecisionId}
+          onSwitchDecisionCompanion={onSwitchDecisionCompanion}
           onDeleteCompanion={onDeleteCompanion}
           onStartCompanionInstall={onStartCompanionInstall}
           onOpenImportDecisionLocal={onOpenImportDecisionLocal}

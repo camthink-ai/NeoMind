@@ -1375,6 +1375,9 @@ impl LlmBackendInstanceManager {
                 questions,
                 images: vec![],
                 temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
                 timeout_ms: None,
             };
 

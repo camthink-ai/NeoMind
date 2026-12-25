@@ -96,6 +96,12 @@ struct WireRequest<'a> {
     files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score_readout: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    abstain_below: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    set_size: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,6 +165,89 @@ fn parse_wire_answer(
             confidence,
         });
     }
+    if let Some(choices_val) = obj.get("choices").and_then(|v| v.as_array()) {
+        let choices = choices_val
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let probabilities = obj
+            .get("probabilities")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| DecisionError::InvalidResponse(e.to_string()))?
+            .unwrap_or_default();
+        let confidence = obj
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        return Ok(DecisionAnswer::Choice {
+            choice: String::new(),
+            choices: Some(choices),
+            probabilities,
+            confidence,
+        });
+    }
+    if let Some(number) = obj.get("number").and_then(|v| v.as_f64()) {
+        let interval = obj
+            .get("interval")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| DecisionError::InvalidResponse(e.to_string()))?;
+        let unit = obj.get("unit").and_then(|v| v.as_str()).map(str::to_string);
+        let confidence = obj
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        return Ok(DecisionAnswer::Number {
+            number,
+            interval,
+            unit,
+            confidence,
+        });
+    }
+    if let Some(boxes_val) = obj.get("boxes") {
+        let boxes = serde_json::from_value(boxes_val.clone())
+            .map_err(|e| DecisionError::InvalidResponse(e.to_string()))?;
+        let count = obj.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let at_least = obj
+            .get("at_least")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let presence = obj
+            .get("presence")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| DecisionError::InvalidResponse(e.to_string()))?
+            .unwrap_or_default();
+        return Ok(DecisionAnswer::Boxes {
+            boxes,
+            count,
+            at_least,
+            presence,
+        });
+    }
+    if obj.contains_key("box") || obj.contains_key("found") {
+        let bbox = obj
+            .get("box")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| DecisionError::InvalidResponse(e.to_string()))?;
+        let found = obj.get("found").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let confidence = obj
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32;
+        return Ok(DecisionAnswer::Box {
+            bbox,
+            found,
+            confidence,
+        });
+    }
     let choice = obj
         .get("choice")
         .or_else(|| obj.get("answer"))
@@ -182,6 +271,7 @@ fn parse_wire_answer(
         .map(|v| v as f32);
     Ok(DecisionAnswer::Choice {
         choice,
+        choices: None,
         probabilities,
         confidence,
     })
@@ -190,11 +280,8 @@ fn parse_wire_answer(
 #[async_trait]
 impl DecisionRuntime for SystemOneClient {
     async fn decide(&self, req: DecisionRequest) -> Result<DecisionResponse, DecisionError> {
-        if req.questions.is_empty() {
-            return Err(DecisionError::InvalidRequest(
-                "questions must not be empty".to_string(),
-            ));
-        }
+        neomind_core::decision::validate_decision_request(&req)
+            .map_err(DecisionError::InvalidRequest)?;
         let files: Vec<String> = if !req.images.is_empty() && self.config.max_image_dim > 0 {
             let images = req.images;
             let max_dim = self.config.max_image_dim;
@@ -225,6 +312,9 @@ impl DecisionRuntime for SystemOneClient {
             questions: &req.questions,
             files,
             temperature: req.temperature,
+            score_readout: req.score_readout.as_deref(),
+            abstain_below: req.abstain_below,
+            set_size: req.set_size,
         };
         let req_timeout = req
             .timeout_ms
@@ -391,15 +481,44 @@ pub fn parse_models_decision_capabilities(
             .or_else(|| entry.get("context_length"))
             .and_then(|v| v.as_u64())
             .map(|v| v as usize);
+        let explicit_primitives: Option<Vec<String>> = entry
+            .get("decision_primitives")
+            .or_else(|| arch.get("decision_primitives"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
+        let primitives = explicit_primitives.unwrap_or_else(|| {
+            let mut names: Vec<&str> = Vec::new();
+            if let Some(id) = entry.get("id").and_then(|v| v.as_str()) {
+                names.push(id);
+            }
+            if let Some(aliases) = entry.get("aliases").and_then(|v| v.as_array()) {
+                names.extend(aliases.iter().filter_map(|v| v.as_str()));
+            }
+            if names.iter().any(|n| {
+                neomind_core::decision::infer_decision_primitives_for_model(n).len()
+                    > neomind_core::decision::CORE_DECISION_PRIMITIVES.len()
+            }) {
+                neomind_core::decision::D1_DECISION_PRIMITIVES
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect()
+            } else {
+                neomind_core::decision::CORE_DECISION_PRIMITIVES
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect()
+            }
+        });
         return Some(DecisionCapabilities {
             decision_only: !has_text,
             supports_vision,
             max_ctx,
-            primitives: vec![
-                "noul".to_string(),
-                "choice".to_string(),
-                "score".to_string(),
-            ],
+            primitives,
         });
     }
     None
@@ -600,6 +719,7 @@ mod tests {
                             ("device".to_string(), "iot".to_string()),
                             ("chat".to_string(), "qa".to_string()),
                         ]),
+                        multiple: false,
                     },
                 ),
                 (
@@ -615,6 +735,9 @@ mod tests {
                 mime_type: "image/jpeg".to_string(),
             }],
             temperature: None,
+            score_readout: None,
+            abstain_below: None,
+            set_size: None,
             timeout_ms: None,
         };
 
@@ -622,6 +745,8 @@ mod tests {
         let raw_req = rx.await.unwrap();
         assert!(raw_req.starts_with("POST /v1/systemone HTTP/1.1"));
         assert!(raw_req.contains("\"files\":[\"data:image/jpeg;base64,aGVsbG8=\"]"));
+        assert!(!raw_req.contains("\"multiple\""));
+        assert!(!raw_req.contains("\"score_readout\""));
         assert_eq!(resp.answers.len(), 3);
         assert!((resp.answers["is_alert"].certainty() - 0.85).abs() < 1e-4);
         assert!((resp.answers["route"].certainty() - 0.8).abs() < 1e-4);
@@ -656,10 +781,14 @@ mod tests {
                             ("billing".to_string(), "pay".to_string()),
                             ("technical".to_string(), "tech".to_string()),
                         ]),
+                        multiple: false,
                     },
                 )]),
                 images: vec![],
                 temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
                 timeout_ms: None,
             })
             .await
@@ -685,6 +814,9 @@ mod tests {
                 )]),
                 images: vec![],
                 temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
                 timeout_ms: None,
             })
             .await
@@ -792,6 +924,7 @@ mod tests {
             DecisionQuestion::Choice {
                 instructions: "pick".to_string(),
                 criteria,
+                multiple: false,
             },
         );
         questions.insert(
@@ -808,6 +941,9 @@ mod tests {
                 questions,
                 images: vec![],
                 temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
                 timeout_ms: None,
             })
             .await
@@ -854,6 +990,9 @@ mod tests {
                 )]),
                 images: vec![],
                 temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
                 timeout_ms: None,
             })
             .await
@@ -861,6 +1000,145 @@ mod tests {
         assert!(matches!(
             resp.answers["loaded"],
             DecisionAnswer::Noul { noul } if (noul - 0.91).abs() < 1e-4
+        ));
+    }
+
+    #[test]
+    fn parse_models_infers_d1_primitives_and_keeps_core_for_d3() {
+        let d1_payload = serde_json::json!({
+            "data": [{
+                "id": "/models/d1-2b-q8_0.gguf",
+                "aliases": ["LiquidAI d1-2B (2B Decision)"],
+                "architecture": {
+                    "input_modalities": ["text", "image", "video"],
+                    "output_modalities": ["decisions"]
+                },
+                "meta": { "n_ctx": 8192 }
+            }]
+        });
+        let d1_cap = parse_models_decision_capabilities(&d1_payload).unwrap();
+        assert_eq!(
+            d1_cap.primitives,
+            neomind_core::decision::D1_DECISION_PRIMITIVES
+        );
+        assert!(d1_cap.supports_vision);
+        assert_eq!(d1_cap.max_ctx, Some(8192));
+
+        let d3_payload = serde_json::json!({
+            "data": [{
+                "id": "/models/vllm-d3-lite-Q8_0.gguf",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["decisions"]
+                },
+                "meta": { "n_ctx": 4096 }
+            }]
+        });
+        let d3_cap = parse_models_decision_capabilities(&d3_payload).unwrap();
+        assert_eq!(
+            d3_cap.primitives,
+            neomind_core::decision::CORE_DECISION_PRIMITIVES
+        );
+    }
+
+    #[tokio::test]
+    async fn systemone_sends_and_parses_d1_2b_primitives_and_params() {
+        let body = serde_json::json!({
+            "id": "sysone-d1",
+            "model": "d1-2b",
+            "answers": {
+                "issues": {
+                    "type": "choice",
+                    "choices": ["double_charge", "missing_invoice"],
+                    "probabilities": { "double_charge": 0.96, "missing_invoice": 0.88, "login": 0.04 }
+                },
+                "count": { "type": "number", "number": 2, "interval": [1, 3], "unit": "cats" },
+                "remote": { "type": "box", "box": null, "found": 0.05, "confidence": 0.0 },
+                "cats": {
+                    "type": "boxes",
+                    "boxes": [{ "box": { "top": 0.1, "bottom": 0.5, "left": 0.2, "right": 0.6 }, "found": 0.95, "confidence": 0.82 }],
+                    "count": 1,
+                    "at_least": false,
+                    "presence": [0.95, 0.12]
+                }
+            }
+        })
+        .to_string();
+        let (ep, rx) = spawn_mock_server("200 OK", body).await;
+        let client = SystemOneClient::new(SystemOneConfig::new(ep, "d1-2b")).unwrap();
+        let req = DecisionRequest {
+            model: None,
+            state: serde_json::Value::Null,
+            questions: IndexMap::from([
+                (
+                    "issues".into(),
+                    DecisionQuestion::Choice {
+                        instructions: "Issues?".into(),
+                        criteria: IndexMap::from([
+                            ("double_charge".into(), "Charged twice".into()),
+                            ("missing_invoice".into(), "No invoice".into()),
+                            ("login".into(), "Login fault".into()),
+                        ]),
+                        multiple: true,
+                    },
+                ),
+                (
+                    "count".into(),
+                    DecisionQuestion::Number {
+                        instructions: "How many cats?".into(),
+                        range: [0.0, 10.0],
+                        step: Some(1.0),
+                        unit: Some("cats".into()),
+                    },
+                ),
+                (
+                    "remote".into(),
+                    DecisionQuestion::Box {
+                        instructions: "Remote control?".into(),
+                    },
+                ),
+                (
+                    "cats".into(),
+                    DecisionQuestion::Boxes {
+                        instructions: "All cats?".into(),
+                        max: Some(4),
+                    },
+                ),
+            ]),
+            images: vec![DecisionImage {
+                data: "aGVsbG8=".into(),
+                mime_type: "image/jpeg".into(),
+            }],
+            temperature: None,
+            score_readout: Some("median".into()),
+            abstain_below: Some(0.2),
+            set_size: Some(2),
+            timeout_ms: None,
+        };
+        let resp = client.decide(req).await.unwrap();
+        let raw_req = rx.await.unwrap();
+        assert!(raw_req.contains("\"multiple\":true"));
+        assert!(raw_req.contains("\"score_readout\":\"median\""));
+        assert!(raw_req.contains("\"abstain_below\":0.2"));
+        assert!(raw_req.contains("\"set_size\":2"));
+        assert!(raw_req.contains("\"type\":\"number\""));
+        assert!(raw_req.contains("\"type\":\"box\""));
+        assert!(raw_req.contains("\"type\":\"boxes\""));
+        assert!(matches!(
+            &resp.answers["issues"],
+            DecisionAnswer::Choice { choices: Some(cs), .. } if cs.len() == 2
+        ));
+        assert!(matches!(
+            &resp.answers["count"],
+            DecisionAnswer::Number { number, interval: Some([1.0, 3.0]), .. } if (*number - 2.0).abs() < 1e-6
+        ));
+        assert!(matches!(
+            &resp.answers["remote"],
+            DecisionAnswer::Box { bbox: None, .. }
+        ));
+        assert!(matches!(
+            &resp.answers["cats"],
+            DecisionAnswer::Boxes { count: 1, .. }
         ));
     }
 

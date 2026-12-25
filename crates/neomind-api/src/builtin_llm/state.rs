@@ -408,6 +408,7 @@ pub async fn bootstrap(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        batch_size: None,
         ubatch_size: None,
         rknn3,
     };

@@ -276,6 +276,8 @@ export interface BuiltinLlmStatus {
     running: boolean
     ctx?: number | null
     parallel?: number
+    primitives?: string[]
+    supports_vision?: boolean
     gpu_offload?: GpuOffloadDecision | null
   } | null
   downloaded_bytes: number | null
@@ -294,12 +296,42 @@ export type DecisionQuestion =
       type: 'choice'
       instructions: string
       criteria: Record<string, string>
+      multiple?: boolean
     }
   | {
       type: 'score'
       instructions: string
       criteria: string[]
     }
+  | {
+      type: 'number'
+      instructions: string
+      range: [number, number]
+      step?: number
+      unit?: string
+    }
+  | {
+      type: 'box'
+      instructions: string
+    }
+  | {
+      type: 'boxes'
+      instructions: string
+      max?: number
+    }
+
+export interface DecisionBoundingBox {
+  top: number
+  bottom: number
+  left: number
+  right: number
+}
+
+export interface DecisionBoxDetection {
+  box: DecisionBoundingBox
+  found: number
+  confidence: number
+}
 
 export interface DecisionImage {
   /** Raw base64 payload (or RFC 2397 data URL). */
@@ -308,13 +340,19 @@ export interface DecisionImage {
   mime_type: string
 }
 
+export type DecisionImageInput = string | DecisionImage
+
 export interface DecisionApiRequest {
   backend_id?: string | null
   model?: string | null
-  state: unknown
+  state?: unknown
   questions: Record<string, DecisionQuestion>
-  images?: DecisionImage[]
+  images?: DecisionImageInput[]
+  files?: DecisionImageInput[]
   temperature?: number | null
+  score_readout?: 'mean' | 'median' | 'argmax' | null
+  abstain_below?: number | null
+  set_size?: number | null
 }
 
 export type DecisionAnswer =
@@ -326,7 +364,8 @@ export type DecisionAnswer =
     }
   | {
       type: 'choice'
-      choice: string
+      choice?: string
+      choices?: string[]
       probabilities?: Record<string, number>
       confidence?: number | null
       certainty?: number
@@ -337,6 +376,29 @@ export type DecisionAnswer =
       probabilities?: Record<string, number>
       legend?: Record<string, string>
       confidence?: number | null
+      certainty?: number
+    }
+  | {
+      type: 'number'
+      number: number
+      interval?: [number, number] | null
+      unit?: string | null
+      confidence?: number | null
+      certainty?: number
+    }
+  | {
+      type: 'box'
+      box: DecisionBoundingBox | null
+      found: number
+      confidence: number
+      certainty?: number
+    }
+  | {
+      type: 'boxes'
+      boxes: DecisionBoxDetection[]
+      count: number
+      at_least: boolean
+      presence?: number[]
       certainty?: number
     }
 

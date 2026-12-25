@@ -231,6 +231,8 @@ export const llmApi = {
           vlm_ngl?: number | 'auto'
           /** Restart ONLY the decision companion port without bouncing main/VLM. */
           decision_only?: boolean
+          /** Switch active decision companion to an installed decision model. */
+          decision_model?: string
         },
   ) => {
     const o = typeof opts === 'number' ? { ctx: opts } : (opts ?? {})
@@ -244,13 +246,20 @@ export const llmApi = {
     // GPU layers: 'auto' hands sizing back to the spawn path's VRAM planner.
     if (o.ngl !== undefined) qs.set('ngl', o.ngl === 'auto' ? 'auto' : String(o.ngl))
     if (o.vlm_ngl !== undefined) qs.set('vlm_ngl', o.vlm_ngl === 'auto' ? 'auto' : String(o.vlm_ngl))
-    if (o.decision_only) qs.set('decision_only', 'true')
+    if (o.decision_only || o.decision_model) qs.set('decision_only', 'true')
+    if (o.decision_model) qs.set('decision_model', o.decision_model)
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return fetchAPI<{ restarted: boolean; already_running: boolean; endpoint?: string }>(
       `/builtin-llm/restart${suffix}`,
       { method: 'POST' }
     )
   },
+  /** Switch the running decision companion without bouncing main/VLM servers. */
+  switchDecisionCompanion: (modelId: string) =>
+    fetchAPI<{ restarted: boolean; already_running: boolean; decision_endpoint?: string }>(
+      `/builtin-llm/restart?decision_only=true&decision_model=${encodeURIComponent(modelId)}`,
+      { method: 'POST' },
+    ),
   /**
    * Deliberately stop the builtin engine (main + companion llama-server).
    * No files are deleted; the persisted flag suppresses bootstrap/watchdog

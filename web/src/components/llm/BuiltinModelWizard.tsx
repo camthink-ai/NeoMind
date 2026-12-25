@@ -111,6 +111,8 @@ export function BuiltinModelWizard({
                 onStartDownload={(id, opts) => void state.handleStartDownload(id, opts)}
                 onStartCompanionInstall={state.startCompanionInstall}
                 onDeleteCompanion={(id) => void state.deleteCompanionModel(id)}
+                switchingDecisionId={state.switchingDecisionId}
+                onSwitchDecisionCompanion={(id) => void state.switchDecisionCompanion(id)}
                 onOpenImportLocal={state.openImportLocalModal}
                 onOpenImportDecisionLocal={state.openImportDecisionLocalModal}
                 onUploadFile={(file) => void state.uploadModelFile(file)}

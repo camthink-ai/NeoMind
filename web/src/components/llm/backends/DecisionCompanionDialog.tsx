@@ -209,6 +209,14 @@ export function DecisionCompanionDialog({
               </span>
             </div>
           )}
+          {builtinStatus.decision.primitives && builtinStatus.decision.primitives.length > 0 && (
+            <div className="flex items-center justify-between gap-2 text-muted-foreground">
+              <span>{t('plugins:llm.decisionCompanionPrimitives')}</span>
+              <span className="truncate font-mono text-mini text-foreground">
+                {builtinStatus.decision.primitives.join(' · ')}
+              </span>
+            </div>
+          )}
           {gpuTitle(builtinStatus.decision.gpu_offload) && (
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
               <span>{t('plugins:llm.builtinNgl')}</span>

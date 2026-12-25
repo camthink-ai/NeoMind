@@ -189,6 +189,14 @@
       "lfm3-vl-2b": {
         "name": "LFM3-VL-2B",
         "notes": "思考优先本地视觉伴侣（VLM），配套 Q8 mmproj"
+      },
+      "vllm-d3-lite": {
+        "name": "vLLM-d3-Lite (0.8B 决策)",
+        "notes": "轻量多模态 System One 决策伴侣（noul/choice/score）· 约 1.14 GB"
+      },
+      "d1-2b": {
+        "name": "LiquidAI d1-2B (2B 决策)",
+        "notes": "高精度多模态 System One 决策伴侣（noul/choice/score/number/box/boxes）· LFM Open License v1.0 · 约 2.05 GB"
       }
     },
     "builtinWizardCtxLabel": "上下文",
@@ -286,6 +294,8 @@
     "decisionCompanionConfirmDelete": "确定移除已安装的决策伴侣模型文件并停止其本地服务吗？",
     "decisionCompanionEmptyHint": "当前模型目录暂无可在线下载的决策模型，可直接导入本地 RKNN3/GGUF 决策模型包或刷新目录。",
     "decisionCompanionImportLocal": "导入本地决策模型",
+    "decisionCompanionSwitch": "启用",
+    "decisionCompanionPrimitives": "支持原语",
     "builtinImportRoleLabel": "模型角色",
     "builtinImportRoleMain": "主对话模型",
     "builtinImportRoleVlm": "视觉伴侣 (VLM)",

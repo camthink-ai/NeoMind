@@ -411,4 +411,42 @@ describe('UnifiedLLMBackendsTab decision companion', () => {
     expect(screen.getByText('Intern-Decision-0.8B')).toBeTruthy()
     expect(screen.queryByText('plugins:llm.firstRunBannerTitle')).toBeNull()
   })
+
+  it('displays extended d1-2b primitives with monochrome styling in DecisionCompanionDialog', async () => {
+    vi.mocked(api.getBuiltinLlmStatus).mockResolvedValue({
+      installed: true,
+      model_id: 'sparkx2.6-1.7b',
+      server_state: 'running',
+      ctx: 16384,
+      kv_cache: 'q8_0',
+      decision: {
+        model_id: 'd1-2b',
+        name: 'LiquidAI d1-2B (2B Decision)',
+        port: 29395,
+        running: true,
+        ctx: 8192,
+        primitives: ['noul', 'choice', 'score', 'number', 'box', 'boxes'],
+        supports_vision: true,
+      },
+      downloaded_bytes: null,
+      total_bytes: null,
+    })
+
+    const { container } = render(
+      <UnifiedLLMBackendsTab
+        onCreateBackend={onCreateBackend}
+        onUpdateBackend={onUpdateBackend}
+        onDeleteBackend={onDeleteBackend}
+        onTestBackend={onTestBackend}
+      />,
+    )
+
+    const chip = await screen.findByRole('button', { name: /plugins:llm\.decisionCompanionLabel/ })
+    fireEvent.click(chip)
+
+    expect(await screen.findByText('noul · choice · score · number · box · boxes')).toBeTruthy()
+    expect(container.querySelector('.text-info')).toBeNull()
+    expect(container.querySelector('.bg-success-light')).toBeNull()
+    expect(container.querySelector('.border-success')).toBeNull()
+  })
 })

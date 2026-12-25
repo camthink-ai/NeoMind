@@ -271,4 +271,60 @@ describe('WizardModelPicker companion gating', () => {
     fireEvent.click(deleteButtons[deleteButtons.length - 1])
     expect(props.onDeleteCompanion).toHaveBeenCalledWith('intern-decision-0.8b')
   })
+
+  it('shows switch button only for inactive installed decision companions and calls onSwitchDecisionCompanion', () => {
+    const onSwitchDecisionCompanion = vi.fn()
+    const d3Lite: BuiltinModelDef = {
+      id: 'vllm-d3-lite',
+      name: 'vLLM-d3-Lite (0.8B Decision)',
+      file_name: 'vllm-d3-lite-q8_0.gguf',
+      size_bytes: 1_082_017_408,
+      quant: 'q8_0',
+      format: 'gguf',
+      default_ctx: 4096,
+      min_ram_mb: 2048,
+      memory_ok: true,
+      recommended: false,
+      vision: true,
+      role: 'decision',
+      notes: 'Fast 0.8B decision',
+      installed: true,
+      eligible: true,
+    }
+    const d1TwoB: BuiltinModelDef = {
+      ...d3Lite,
+      id: 'd1-2b',
+      name: 'LiquidAI d1-2B (2B Decision)',
+      file_name: 'd1-2b-q8_0.gguf',
+      size_bytes: 1_846_242_048,
+      default_ctx: 8192,
+      min_ram_mb: 4096,
+      installed: true,
+    }
+    const props = {
+      ...baseProps([...makeModels(), d3Lite, d1TwoB], 'lfm3-1.7b'),
+      onSwitchDecisionCompanion,
+      status: {
+        installed: true,
+        model_id: 'lfm3-1.7b',
+        server_state: 'running' as const,
+        decision: {
+          model_id: 'vllm-d3-lite',
+          name: 'vLLM-d3-Lite (0.8B Decision)',
+          port: 29395,
+          running: true,
+          ctx: 4096,
+        },
+        downloaded_bytes: null,
+        total_bytes: null,
+      },
+    }
+    render(<WizardModelPicker {...props} />)
+
+    expect(screen.getByText('plugins:llm.companionRunning')).toBeTruthy()
+    const switchButtons = screen.getAllByRole('button', { name: /plugins:llm\.decisionCompanionSwitch/ })
+    expect(switchButtons).toHaveLength(1)
+    fireEvent.click(switchButtons[0])
+    expect(onSwitchDecisionCompanion).toHaveBeenCalledWith('d1-2b')
+  })
 })

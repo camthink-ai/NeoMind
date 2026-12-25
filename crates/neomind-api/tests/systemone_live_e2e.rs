@@ -68,6 +68,7 @@ async fn live_systemone_full_pipeline_e2e() {
                 ("dashboard".into(), "Charts and UI dashboards".into()),
                 ("rule".into(), "Automation rule management".into()),
             ]),
+            multiple: false,
         },
     );
     let text_resp = client
@@ -77,6 +78,9 @@ async fn live_systemone_full_pipeline_e2e() {
             questions: qs,
             images: vec![],
             temperature: None,
+            score_readout: None,
+            abstain_below: None,
+            set_size: None,
             timeout_ms: None,
         })
         .await
@@ -111,6 +115,7 @@ async fn live_systemone_full_pipeline_e2e() {
                     ("bus".into(), "large passenger bus".into()),
                     ("bicycle".into(), "bicycle or scooter".into()),
                 ]),
+                multiple: false,
             },
         );
         vqs.insert(
@@ -142,6 +147,9 @@ async fn live_systemone_full_pipeline_e2e() {
                     mime_type: "image/jpeg".into(),
                 }],
                 temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
                 timeout_ms: None,
             })
             .await

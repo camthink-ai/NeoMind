@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchCache } from '@/lib/utils/async'
-import { notifySuccess } from '@/lib/notify'
 import { api } from '@/lib/api'
 import { useEvents } from '@/hooks/useEvents'
 import type { ModelDownloadProgressEvent } from '@/lib/events'
@@ -9,33 +8,16 @@ import type { BuiltinLlmStatus, BuiltinModelDef } from '@/types'
 import {
   calcPercent,
   extractErrorMessage,
+  isCompanionModelRole,
+  selectPreferredMainModel,
   STATUS_POLL_MS,
   type DownloadProgressState,
   type RetryAction,
   type WizardPhase,
 } from './types'
+import { useWizardLocalImport } from './useWizardLocalImport'
 
-/** True for non-chat companion catalog entries (`vlm` or `decision`). */
-export function isCompanionModelRole(role?: string | null): boolean {
-  return role === 'vlm' || role === 'decision'
-}
-
-/** Pick the initial main-model selection for the wizard, never choosing a companion model. */
-export function selectPreferredMainModel(
-  models: BuiltinModelDef[],
-  defaultModelId?: string | null,
-): BuiltinModelDef | undefined {
-  const mainModels = models.filter((m) => !isCompanionModelRole(m.role))
-  const eligibleModels = mainModels.filter((m) => m.eligible !== false)
-  return (
-    mainModels.find((m) => m.installed) ??
-    eligibleModels.find((m) => m.recommended) ??
-    eligibleModels.find((m) => m.id === defaultModelId) ??
-    eligibleModels[0] ??
-    mainModels[0] ??
-    models[0]
-  )
-}
+export { isCompanionModelRole, selectPreferredMainModel }
 
 interface UseBuiltinWizardStateParams {
   open: boolean
@@ -61,14 +43,10 @@ export function useBuiltinWizardState({
   const [models, setModels] = useState<BuiltinModelDef[]>([])
   const [modelsLoaded, setModelsLoaded] = useState(false)
   const [catalogFallback, setCatalogFallback] = useState(false)
-  const [importBusy, setImportBusy] = useState(false)
-  const [importLocalOpen, setImportLocalOpen] = useState(false)
-  const [importLocalPath, setImportLocalPath] = useState('')
-  const [importLocalRole, setImportLocalRole] = useState<'main' | 'vlm' | 'decision'>('main')
-  const importFileRef = useRef<HTMLInputElement>(null)
 
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
   const [alsoInstallCompanionId, setAlsoInstallCompanionId] = useState<string | null>(null)
+  const [switchingDecisionId, setSwitchingDecisionId] = useState<string | null>(null)
   const [downloadingModelName, setDownloadingModelName] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [retryAction, setRetryAction] = useState<RetryAction>('download')
@@ -218,52 +196,12 @@ export function useBuiltinWizardState({
       })
   }, [])
 
-  const openImportLocalModal = useCallback(() => {
-    setImportLocalRole('main')
-    setImportLocalPath('')
-    setImportLocalOpen(true)
-  }, [])
-
-  const openImportDecisionLocalModal = useCallback(() => {
-    setImportLocalRole('decision')
-    setImportLocalPath('')
-    setImportLocalOpen(true)
-  }, [])
-
-  const confirmImportLocalModel = useCallback(async () => {
-    const trimmed = importLocalPath.trim()
-    if (!trimmed) return
-    setImportBusy(true)
-    try {
-      const r = await api.importBuiltinModelLocal(trimmed, { role: importLocalRole })
-      notifySuccess(t('plugins:llm.builtinImported', { name: r.name }))
-      setImportLocalOpen(false)
-      setImportLocalPath('')
-      api.getBuiltinLlmStatus().then(setStatus).catch(() => {})
-      onActivatedRef.current?.()
-      reloadModels()
-    } catch (e) {
-      failWith('download', e)
-    } finally {
-      setImportBusy(false)
-    }
-  }, [importLocalPath, importLocalRole, t, reloadModels, failWith])
-
-  const uploadModelFile = useCallback(
-    async (file: File) => {
-      setImportBusy(true)
-      try {
-        const r = await api.uploadBuiltinModel(file)
-        notifySuccess(t('plugins:llm.builtinImported', { name: r.name }))
-        reloadModels()
-      } catch (e) {
-        failWith('download', e)
-      } finally {
-        setImportBusy(false)
-      }
-    },
-    [t, reloadModels, failWith]
-  )
+  const localImport = useWizardLocalImport({
+    setStatus,
+    onActivatedRef,
+    reloadModels,
+    failWith,
+  })
 
   const handleStartDownload = useCallback(
     async (
@@ -495,6 +433,24 @@ export function useBuiltinWizardState({
     void handleStartDownload(modelId)
   }
 
+  const switchDecisionCompanion = async (modelId: string) => {
+    setErrorMsg(null)
+    setSwitchingDecisionId(modelId)
+    try {
+      await api.switchDecisionCompanion(modelId)
+      fetchCache.invalidate('llmBackends')
+      const [s, r] = await Promise.all([api.getBuiltinLlmStatus(), api.getBuiltinModels()])
+      setStatus(s)
+      setModels(r.models)
+      setCatalogFallback(r.catalog_fallback === true)
+      onActivatedRef.current?.()
+    } catch (error) {
+      failWith('restart', error)
+    } finally {
+      setSwitchingDecisionId(null)
+    }
+  }
+
   const shownModel = models.find((m) => m.id === (status?.model_id ?? selectedModelId))
   const readyActivated = activatedRef.current || isBuiltinActive
   const engineStopped = status?.server_state === 'stopped'
@@ -505,14 +461,7 @@ export function useBuiltinWizardState({
     models,
     modelsLoaded,
     catalogFallback,
-    importBusy,
-    importLocalOpen,
-    setImportLocalOpen,
-    importLocalPath,
-    setImportLocalPath,
-    importLocalRole,
-    setImportLocalRole,
-    importFileRef,
+    ...localImport,
     selectedModelId,
     setSelectedModelId,
     alsoInstallCompanionId,
@@ -524,10 +473,6 @@ export function useBuiltinWizardState({
     readyActivated,
     engineStopped,
     reloadModels,
-    openImportLocalModal,
-    openImportDecisionLocalModal,
-    confirmImportLocalModel,
-    uploadModelFile,
     handleStartDownload,
     handleSwitchModel,
     handleActivate,
@@ -537,5 +482,7 @@ export function useBuiltinWizardState({
     cancelDownload,
     enterModelPicker,
     startCompanionInstall,
+    switchingDecisionId,
+    switchDecisionCompanion,
   }
 }

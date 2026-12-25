@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { Download, RefreshCw, Scale } from 'lucide-react'
+import { Download, Loader2, RefreshCw, Scale } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { BuiltinLlmStatus, BuiltinModelDef } from '@/types'
 
@@ -8,6 +8,8 @@ interface WizardDecisionCompanionSectionProps {
   status: BuiltinLlmStatus | null
   getModelName: (m: BuiltinModelDef) => string
   getModelNotes: (m: BuiltinModelDef) => string | undefined
+  switchingDecisionId?: string | null
+  onSwitchDecisionCompanion?: (id: string) => void
   onDeleteCompanion: (id: string) => void
   onStartCompanionInstall: (id: string) => void
   onOpenImportDecisionLocal?: () => void
@@ -20,6 +22,8 @@ export function WizardDecisionCompanionSection({
   status,
   getModelName,
   getModelNotes,
+  switchingDecisionId,
+  onSwitchDecisionCompanion,
   onDeleteCompanion,
   onStartCompanionInstall,
   onOpenImportDecisionLocal,
@@ -80,14 +84,33 @@ export function WizardDecisionCompanionSection({
                 </p>
               </div>
               {isInstalledCompanion ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive sm:h-7"
-                  onClick={() => onDeleteCompanion(m.id)}
-                >
-                  {t('common:delete', 'Delete')}
-                </Button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {!running && onSwitchDecisionCompanion && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={switchingDecisionId != null}
+                      className="h-7 shrink-0 px-2.5 text-xs sm:h-7"
+                      onClick={() => onSwitchDecisionCompanion(m.id)}
+                    >
+                      {switchingDecisionId === m.id ? (
+                        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="mr-1 h-3 w-3" />
+                      )}
+                      {t('plugins:llm.decisionCompanionSwitch')}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={switchingDecisionId === m.id}
+                    className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive sm:h-7"
+                    onClick={() => onDeleteCompanion(m.id)}
+                  >
+                    {t('common:delete', 'Delete')}
+                  </Button>
+                </div>
               ) : (
                 <Button
                   size="sm"

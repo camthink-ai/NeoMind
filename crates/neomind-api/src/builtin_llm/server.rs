@@ -73,8 +73,12 @@ pub struct LlamaServerConfig {
     /// Minimum chunk size for llama-server KV-shift cache reuse (`--cache-reuse N`).
     /// `None` or `Some(0)` omits the flag.
     pub cache_reuse: Option<usize>,
+    /// Optional `--batch-size N` override. When `ubatch_size` is set, the
+    /// effective `--batch-size` is raised to at least `ubatch_size` so
+    /// `llama-server` never silently clamps `n_ubatch` down to its default 2048.
+    pub batch_size: Option<usize>,
     /// Optional `--ubatch-size N` override (required by non-autoregressive
-    /// decision models such as `vllm-d3`/`laya` when prompts exceed 512 tokens).
+    /// decision models such as `vllm-d3`/`d1-2b`/`laya` when prompts exceed 512 tokens).
     pub ubatch_size: Option<usize>,
     /// Non-empty when spawning `neomind-rkllm-server` (`format == "rknn3"`).
     /// `None` uses the standard llama-server argv dialect.
@@ -593,6 +597,19 @@ fn build_llama_args(cfg: &LlamaServerConfig) -> Vec<String> {
         args.push("--cache-reuse".into());
         args.push(cr.to_string());
     }
+    let effective_batch = match (
+        cfg.batch_size.filter(|&n| n > 0),
+        cfg.ubatch_size.filter(|&n| n > 0),
+    ) {
+        (Some(b), Some(ub)) => Some(b.max(ub)),
+        (Some(b), None) => Some(b),
+        (None, Some(ub)) => Some(ub),
+        (None, None) => None,
+    };
+    if let Some(b) = effective_batch {
+        args.push("--batch-size".into());
+        args.push(b.to_string());
+    }
     if let Some(ub) = cfg.ubatch_size.filter(|&n| n > 0) {
         args.push("--ubatch-size".into());
         args.push(ub.to_string());
@@ -927,6 +944,7 @@ mod tests {
             mmproj,
             reasoning_budget: Some(1536),
             cache_reuse: Some(256),
+            batch_size: None,
             ubatch_size: None,
             rknn3: None,
         }
@@ -1074,6 +1092,31 @@ mod tests {
         assert!(!joined_none.contains("--reasoning-budget"));
         assert!(!joined_none.contains("--reasoning-budget-message"));
         assert!(!joined_none.contains("--cache-reuse"));
+    }
+
+    #[test]
+    fn build_args_pairs_batch_size_with_ubatch_size() {
+        let mut cfg = test_server_config(None);
+        let default_joined = build_llama_args(&cfg).join(" ");
+        assert!(!default_joined.contains("--batch-size"));
+        assert!(!default_joined.contains("--ubatch-size"));
+
+        cfg.batch_size = Some(8192);
+        cfg.ubatch_size = Some(8192);
+        let both_joined = build_llama_args(&cfg).join(" ");
+        assert!(both_joined.contains("--batch-size 8192 --ubatch-size 8192"));
+
+        // Must never leave n_batch unset (defaults to 2048) when ubatch_size > 2048.
+        cfg.batch_size = None;
+        cfg.ubatch_size = Some(4096);
+        let ub_only = build_llama_args(&cfg).join(" ");
+        assert!(ub_only.contains("--batch-size 4096 --ubatch-size 4096"));
+
+        // Explicit batch_size smaller than ubatch_size is raised to ubatch_size.
+        cfg.batch_size = Some(2048);
+        cfg.ubatch_size = Some(8192);
+        let raised = build_llama_args(&cfg).join(" ");
+        assert!(raised.contains("--batch-size 8192 --ubatch-size 8192"));
     }
 
     /// The argv surface a spawn actually produces — locked so a refactor

@@ -1,4 +1,5 @@
 import { isTauriEnv } from '@/lib/api'
+import type { BuiltinModelDef } from '@/types'
 
 export type PlatformHintKey =
   | 'platformHintLinux'
@@ -70,4 +71,26 @@ export function calcPercent(downloaded: number | null, total: number | null): nu
     return Math.min(100, Math.round((downloaded / total) * 100))
   }
   return null
+}
+
+/** True for non-chat companion catalog entries (`vlm` or `decision`). */
+export function isCompanionModelRole(role?: string | null): boolean {
+  return role === 'vlm' || role === 'decision'
+}
+
+/** Pick the initial main-model selection for the wizard, never choosing a companion model. */
+export function selectPreferredMainModel(
+  models: BuiltinModelDef[],
+  defaultModelId?: string | null,
+): BuiltinModelDef | undefined {
+  const mainModels = models.filter((m) => !isCompanionModelRole(m.role))
+  const eligibleModels = mainModels.filter((m) => m.eligible !== false)
+  return (
+    mainModels.find((m) => m.installed) ??
+    eligibleModels.find((m) => m.recommended) ??
+    eligibleModels.find((m) => m.id === defaultModelId) ??
+    eligibleModels[0] ??
+    mainModels[0] ??
+    models[0]
+  )
 }

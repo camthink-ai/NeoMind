@@ -14,6 +14,52 @@ use thiserror::Error;
 const MIN_CERTAINTY: f32 = 0.0;
 const MAX_CERTAINTY: f32 = 1.0;
 
+/// Core System One primitives supported by all `/v1/systemone` engines.
+pub const CORE_DECISION_PRIMITIVES: &[&str] = &["noul", "choice", "score"];
+
+/// Extended System One primitives supported by LiquidAI `d1-2B` / `LFM3-d1` models.
+pub const D1_DECISION_PRIMITIVES: &[&str] = &["noul", "choice", "score", "number", "box", "boxes"];
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Infer the supported `/v1/systemone` primitive list from a model ID, alias, or name.
+///
+/// LiquidAI `d1-2B` (`lfm3-d1`) models expose `number`, `box`, `boxes` (and
+/// `choice` with `multiple: true`) in addition to the core 3 primitives.
+pub fn infer_decision_primitives_for_model(model: &str) -> Vec<String> {
+    let lower = model.trim().to_ascii_lowercase();
+    let is_d1 = lower.contains("d1-2b")
+        || lower.contains("d1_2b")
+        || lower.contains("lfm3-d1")
+        || lower.contains("lfm3_d1");
+    let src = if is_d1 {
+        D1_DECISION_PRIMITIVES
+    } else {
+        CORE_DECISION_PRIMITIVES
+    };
+    src.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Normalized bounding box coordinates returned by `box` / `boxes` questions.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DecisionBoundingBox {
+    pub top: f64,
+    pub bottom: f64,
+    pub left: f64,
+    pub right: f64,
+}
+
+/// One detected instance inside a `boxes` answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecisionBoxDetection {
+    #[serde(rename = "box")]
+    pub bbox: DecisionBoundingBox,
+    pub found: f32,
+    pub confidence: f32,
+}
+
 /// One typed question inside a `/v1/systemone` request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -25,14 +71,34 @@ pub enum DecisionQuestion {
         criteria: Option<IndexMap<String, String>>,
     },
     /// Categorical selection among named options (insertion order preserved).
+    /// Set `multiple: true` on `d1-2B` / `lfm3-d1` for multi-label selection.
     Choice {
         instructions: String,
         criteria: IndexMap<String, String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        multiple: bool,
     },
     /// Ordinal rating over ordered rubric levels (lowest first).
     Score {
         instructions: String,
         criteria: Vec<String>,
+    },
+    /// Calibrated numeric estimate over `[low, high]` (`d1-2B` / `lfm3-d1`).
+    Number {
+        instructions: String,
+        range: [f64; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+    },
+    /// Single-object localization returning a bounding box or `null` (`d1-2B` / `lfm3-d1`).
+    Box { instructions: String },
+    /// Multi-object localization returning up to `max` bounding boxes (`d1-2B` / `lfm3-d1`).
+    Boxes {
+        instructions: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<u32>,
     },
 }
 
@@ -54,6 +120,71 @@ impl DecisionImage {
             format!("data:{};base64,{}", self.mime_type, self.data)
         }
     }
+
+    /// Parse an RFC 2397 `data:<mime>[;base64],<payload>` URL into a `DecisionImage`.
+    pub fn from_data_url(url: &str) -> Option<Self> {
+        let rest = url.trim().strip_prefix("data:")?;
+        let (meta, data) = rest.split_once(',')?;
+        let mime_type = meta.strip_suffix(";base64").unwrap_or(meta).trim();
+        let payload = data.trim();
+        if mime_type.is_empty() || payload.is_empty() {
+            return None;
+        }
+        Some(Self {
+            data: payload.to_string(),
+            mime_type: mime_type.to_string(),
+        })
+    }
+}
+
+/// Canonical image input accepted by `/api/llm/decision` and `llm_decision`:
+/// either an RFC 2397 `data:` URL string (upstream `/v1/systemone` `files` shape)
+/// or an explicit `{ data, mime_type }` object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DecisionImageInput {
+    /// RFC 2397 data URL (`data:image/...;base64,...`).
+    Url(String),
+    /// Explicit `{ data, mime_type }` object.
+    Object(DecisionImage),
+}
+
+impl From<String> for DecisionImageInput {
+    fn from(url: String) -> Self {
+        Self::Url(url)
+    }
+}
+
+impl From<DecisionImage> for DecisionImageInput {
+    fn from(img: DecisionImage) -> Self {
+        Self::Object(img)
+    }
+}
+
+impl DecisionImageInput {
+    /// Validate and normalize into a `DecisionImage` (rejects remote/local URLs
+    /// so public REST callers cannot trigger SSRF or local file reads).
+    pub fn into_decision_image(self) -> Result<DecisionImage, String> {
+        match self {
+            Self::Url(url) => DecisionImage::from_data_url(&url)
+                .ok_or_else(|| "image URL must be a valid RFC 2397 data: URL".to_string()),
+            Self::Object(img) => {
+                if img.data.trim().starts_with("data:") {
+                    return DecisionImage::from_data_url(&img.data)
+                        .ok_or_else(|| "image data URL is incomplete".to_string());
+                }
+                let data = img.data.trim();
+                let mime_type = img.mime_type.trim();
+                if data.is_empty() || mime_type.is_empty() {
+                    return Err("image object requires non-empty data and mime_type".to_string());
+                }
+                Ok(DecisionImage {
+                    data: data.to_string(),
+                    mime_type: mime_type.to_string(),
+                })
+            }
+        }
+    }
 }
 
 /// Request payload for a single batched `/v1/systemone` call.
@@ -67,10 +198,68 @@ pub struct DecisionRequest {
     pub images: Vec<DecisionImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    /// Optional score aggregation mode (`"mean"`, `"median"`, `"argmax"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_readout: Option<String>,
+    /// Optional abstention threshold share in `(0, 1]` for `choice` with an "I don't know" option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abstain_below: Option<f32>,
+    /// Optional packed question set size (`>= 1`) for supported `llama.cpp` models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_size: Option<u32>,
     /// Optional per-request HTTP timeout override in milliseconds.
     /// When omitted, the runtime's configured default timeout applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+}
+
+/// Validate a `DecisionRequest` before sending it to a `/v1/systemone` backend.
+pub fn validate_decision_request(req: &DecisionRequest) -> Result<(), String> {
+    if req.questions.is_empty() {
+        return Err("questions must not be empty".to_string());
+    }
+    if req.state.is_null() && req.images.is_empty() {
+        return Err("state must be provided when no images are attached".to_string());
+    }
+    if let Some(readout) = req.score_readout.as_deref()
+        && !matches!(readout, "mean" | "median" | "argmax")
+    {
+        return Err(format!(
+            "score_readout must be one of: mean, median, argmax (got '{readout}')"
+        ));
+    }
+    if let Some(abstain) = req.abstain_below
+        && (!abstain.is_finite() || abstain <= 0.0 || abstain > 1.0)
+    {
+        return Err("abstain_below must be a finite number in (0, 1]".to_string());
+    }
+    if let Some(set_size) = req.set_size
+        && set_size < 1
+    {
+        return Err("set_size must be >= 1".to_string());
+    }
+    for (key, q) in &req.questions {
+        match q {
+            DecisionQuestion::Number { range, step, .. } => {
+                let [lo, hi] = *range;
+                if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                    return Err(format!(
+                        "questions.{key}.range must be finite [low, high] with low < high"
+                    ));
+                }
+                if let Some(s) = step
+                    && (!s.is_finite() || *s <= 0.0)
+                {
+                    return Err(format!("questions.{key}.step must be a finite number > 0"));
+                }
+            }
+            DecisionQuestion::Boxes { max: Some(m), .. } if *m < 1 => {
+                return Err(format!("questions.{key}.max must be >= 1"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Strongly typed answer returned for one question key.
@@ -80,9 +269,13 @@ pub enum DecisionAnswer {
     /// Binary affirmative probability (`0.0..=1.0`).
     /// Note: upstream `/v1/systemone` omits `confidence` on `noul` responses.
     Noul { noul: f32 },
-    /// Selected choice key plus full normalized probability distribution.
+    /// Selected choice key (single-label) or selected keys (multi-label `multiple: true`)
+    /// plus normalized probability distribution.
     Choice {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         choice: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choices: Option<Vec<String>>,
         #[serde(default)]
         probabilities: IndexMap<String, f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +291,36 @@ pub enum DecisionAnswer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confidence: Option<f32>,
     },
+    /// Estimated numeric value plus optional `[p10, p90]` interval and unit (`d1-2B` / `lfm3-d1`).
+    Number {
+        number: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interval: Option<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confidence: Option<f32>,
+    },
+    /// Single-object bounding box localization (`bbox` is `None` when absent).
+    Box {
+        #[serde(default, rename = "box")]
+        bbox: Option<DecisionBoundingBox>,
+        #[serde(default)]
+        found: f32,
+        #[serde(default)]
+        confidence: f32,
+    },
+    /// Multi-object bounding box detections.
+    Boxes {
+        #[serde(default)]
+        boxes: Vec<DecisionBoxDetection>,
+        #[serde(default)]
+        count: usize,
+        #[serde(default)]
+        at_least: bool,
+        #[serde(default)]
+        presence: Vec<f32>,
+    },
 }
 
 impl DecisionAnswer {
@@ -106,8 +329,14 @@ impl DecisionAnswer {
     ///
     /// - For `Noul`: `|2p - 1|`, matching 2-class `Choice` normalized confidence
     ///   `(2 * p_max - 1) / (2 - 1)` so thresholds share one scale.
-    /// - For `Choice`/`Score`: uses the wire `confidence` when provided, else
+    /// - For single `Choice`/`Score`: uses the wire `confidence` when provided, else
     ///   computes `(n * p_max - 1) / (n - 1)`.
+    /// - For multi-label `Choice` (`choices: Some(_)`): `min_i |2*p_i - 1|`.
+    /// - For `Number`: uses wire `confidence` when finite, or `1.0` for a collapsed
+    ///   zero-width interval `[x, x]`, else `0.0` (fail-closed).
+    /// - For `Box`: uses `confidence` when detected, else `|2*found - 1|`.
+    /// - For `Boxes`: uses minimum box `confidence` when non-empty, else `|2*p_0 - 1|`
+    ///   from `presence[0]`, else `0.0`.
     pub fn certainty(&self) -> f32 {
         match self {
             DecisionAnswer::Noul { noul } => {
@@ -115,6 +344,26 @@ impl DecisionAnswer {
                     return MIN_CERTAINTY;
                 }
                 (2.0 * noul - 1.0).abs().clamp(MIN_CERTAINTY, MAX_CERTAINTY)
+            }
+            DecisionAnswer::Choice {
+                choices: Some(_),
+                probabilities,
+                ..
+            } => {
+                if probabilities.is_empty() {
+                    return MIN_CERTAINTY;
+                }
+                probabilities
+                    .values()
+                    .copied()
+                    .map(|p| {
+                        if p.is_finite() {
+                            (2.0 * p - 1.0).abs().clamp(MIN_CERTAINTY, MAX_CERTAINTY)
+                        } else {
+                            MIN_CERTAINTY
+                        }
+                    })
+                    .fold(MAX_CERTAINTY, f32::min)
             }
             DecisionAnswer::Choice {
                 probabilities,
@@ -132,6 +381,71 @@ impl DecisionAnswer {
                     return c.clamp(MIN_CERTAINTY, MAX_CERTAINTY);
                 }
                 normalized_confidence(probabilities)
+            }
+            DecisionAnswer::Number {
+                number,
+                interval,
+                confidence,
+                ..
+            } => {
+                if let Some(c) = confidence
+                    && c.is_finite()
+                {
+                    return c.clamp(MIN_CERTAINTY, MAX_CERTAINTY);
+                }
+                if !number.is_finite() {
+                    return MIN_CERTAINTY;
+                }
+                if let Some([lo, hi]) = interval
+                    && lo.is_finite()
+                    && hi.is_finite()
+                    && *hi >= *lo
+                    && (*hi - *lo) == 0.0
+                {
+                    return MAX_CERTAINTY;
+                }
+                MIN_CERTAINTY
+            }
+            DecisionAnswer::Box {
+                bbox,
+                found,
+                confidence,
+            } => {
+                if bbox.is_some() {
+                    if confidence.is_finite() {
+                        confidence.clamp(MIN_CERTAINTY, MAX_CERTAINTY)
+                    } else {
+                        MIN_CERTAINTY
+                    }
+                } else if found.is_finite() {
+                    (2.0 * found - 1.0)
+                        .abs()
+                        .clamp(MIN_CERTAINTY, MAX_CERTAINTY)
+                } else {
+                    MIN_CERTAINTY
+                }
+            }
+            DecisionAnswer::Boxes {
+                boxes, presence, ..
+            } => {
+                if !boxes.is_empty() {
+                    boxes
+                        .iter()
+                        .map(|b| {
+                            if b.confidence.is_finite() {
+                                b.confidence.clamp(MIN_CERTAINTY, MAX_CERTAINTY)
+                            } else {
+                                MIN_CERTAINTY
+                            }
+                        })
+                        .fold(MAX_CERTAINTY, f32::min)
+                } else if let Some(&p0) = presence.first()
+                    && p0.is_finite()
+                {
+                    (2.0 * p0 - 1.0).abs().clamp(MIN_CERTAINTY, MAX_CERTAINTY)
+                } else {
+                    MIN_CERTAINTY
+                }
             }
         }
     }
@@ -410,6 +724,7 @@ mod tests {
         probs.insert("no".to_string(), 0.075);
         let choice = DecisionAnswer::Choice {
             choice: "yes".to_string(),
+            choices: None,
             probabilities: probs,
             confidence: None,
         };
@@ -424,6 +739,7 @@ mod tests {
     fn choice_uses_wire_confidence_when_present() {
         let ans = DecisionAnswer::Choice {
             choice: "device".to_string(),
+            choices: None,
             probabilities: IndexMap::new(),
             confidence: Some(0.91),
         };
@@ -437,6 +753,7 @@ mod tests {
             "route".to_string(),
             DecisionAnswer::Choice {
                 choice: "rule".to_string(),
+                choices: None,
                 probabilities: IndexMap::from([
                     ("rule".to_string(), 0.95),
                     ("chat".to_string(), 0.05),
@@ -491,6 +808,7 @@ mod tests {
 
         let empty_choice = DecisionAnswer::Choice {
             choice: "a".to_string(),
+            choices: None,
             probabilities: IndexMap::new(),
             confidence: None,
         };
@@ -535,6 +853,7 @@ mod tests {
             DecisionQuestion::Choice {
                 instructions: "Pick".to_string(),
                 criteria,
+                multiple: false,
             },
         );
         questions.insert(
@@ -550,9 +869,17 @@ mod tests {
             questions,
             images: vec![],
             temperature: None,
+            score_readout: None,
+            abstain_below: None,
+            set_size: None,
             timeout_ms: None,
         };
         let json = serde_json::to_string(&req).unwrap();
+        assert!(
+            !json.contains("\"multiple\""),
+            "false multiple must be omitted: {json}"
+        );
+        assert!(!json.contains("\"score_readout\""));
         let z_pos = json.find("\"z_first\"").unwrap();
         let a_pos = json.find("\"a_second\"").unwrap();
         assert!(z_pos < a_pos, "question order not preserved: {json}");
@@ -632,5 +959,186 @@ mod tests {
             "d3-lite"
         );
         assert_eq!(sanitize_decision_model_name("", None), "decision");
+    }
+
+    #[test]
+    fn d1_primitives_roundtrip_and_certainty() {
+        let multi: DecisionAnswer = serde_json::from_str(
+            r#"{"type":"choice","choices":["double_charge","missing_invoice"],"probabilities":{"double_charge":0.95,"missing_invoice":0.85,"login":0.05}}"#,
+        )
+        .unwrap();
+        assert!((multi.certainty() - 0.70).abs() < 1e-5);
+        let multi_json = serde_json::to_value(&multi).unwrap();
+        assert_eq!(multi_json["type"], "choice");
+        assert!(multi_json.get("choice").is_none());
+
+        let num_interval: DecisionAnswer = serde_json::from_str(
+            r#"{"type":"number","number":2.0,"interval":[1.0,3.0],"unit":"items"}"#,
+        )
+        .unwrap();
+        assert_eq!(num_interval.certainty(), 0.0);
+
+        let num_point: DecisionAnswer =
+            serde_json::from_str(r#"{"type":"number","number":2.0,"interval":[2.0,2.0]}"#).unwrap();
+        assert_eq!(num_point.certainty(), 1.0);
+
+        let box_found: DecisionAnswer = serde_json::from_str(
+            r#"{"type":"box","box":{"top":0.1,"bottom":0.5,"left":0.2,"right":0.6},"found":0.92,"confidence":0.81}"#,
+        )
+        .unwrap();
+        assert!((box_found.certainty() - 0.81).abs() < 1e-5);
+
+        let box_null: DecisionAnswer =
+            serde_json::from_str(r#"{"type":"box","box":null,"found":0.1,"confidence":0.0}"#)
+                .unwrap();
+        assert!((box_null.certainty() - 0.8).abs() < 1e-5);
+
+        let boxes_hit: DecisionAnswer = serde_json::from_str(
+            r#"{"type":"boxes","boxes":[{"box":{"top":0.0,"bottom":0.4,"left":0.1,"right":0.5},"found":0.95,"confidence":0.78},{"box":{"top":0.2,"bottom":0.6,"left":0.4,"right":0.8},"found":0.88,"confidence":0.62}],"count":2,"at_least":false,"presence":[0.95,0.88,0.1]}"#,
+        )
+        .unwrap();
+        assert!((boxes_hit.certainty() - 0.62).abs() < 1e-5);
+
+        let boxes_empty: DecisionAnswer = serde_json::from_str(
+            r#"{"type":"boxes","boxes":[],"count":0,"at_least":false,"presence":[0.08]}"#,
+        )
+        .unwrap();
+        assert!((boxes_empty.certainty() - 0.84).abs() < 1e-5);
+    }
+
+    #[test]
+    fn infer_decision_primitives_matches_d1_and_defaults_core() {
+        assert_eq!(
+            infer_decision_primitives_for_model("d1-2b"),
+            D1_DECISION_PRIMITIVES
+        );
+        assert_eq!(
+            infer_decision_primitives_for_model("/models/d1-2B-Q8_0.gguf"),
+            D1_DECISION_PRIMITIVES
+        );
+        assert_eq!(
+            infer_decision_primitives_for_model("LiquidAI lfm3-d1"),
+            D1_DECISION_PRIMITIVES
+        );
+        assert_eq!(
+            infer_decision_primitives_for_model("vllm-d3-lite-Q8_0.gguf"),
+            CORE_DECISION_PRIMITIVES
+        );
+        assert_eq!(
+            infer_decision_primitives_for_model("Intern-Decision-0.8B"),
+            CORE_DECISION_PRIMITIVES
+        );
+    }
+
+    #[test]
+    fn validate_decision_request_enforces_schema_bounds() {
+        let img = DecisionImage {
+            data: "AAAA".into(),
+            mime_type: "image/jpeg".into(),
+        };
+        let valid_img_only = DecisionRequest {
+            model: None,
+            state: serde_json::Value::Null,
+            questions: IndexMap::from([(
+                "cat".into(),
+                DecisionQuestion::Box {
+                    instructions: "Where is the cat?".into(),
+                },
+            )]),
+            images: vec![img],
+            temperature: None,
+            score_readout: Some("median".into()),
+            abstain_below: Some(0.25),
+            set_size: Some(4),
+            timeout_ms: None,
+        };
+        assert!(validate_decision_request(&valid_img_only).is_ok());
+
+        let mut no_state_no_img = valid_img_only.clone();
+        no_state_no_img.images.clear();
+        assert!(validate_decision_request(&no_state_no_img).is_err());
+
+        let mut bad_range = valid_img_only.clone();
+        bad_range.questions.insert(
+            "cnt".into(),
+            DecisionQuestion::Number {
+                instructions: "count".into(),
+                range: [5.0, 5.0],
+                step: None,
+                unit: None,
+            },
+        );
+        assert!(validate_decision_request(&bad_range).is_err());
+
+        let mut bad_step = valid_img_only.clone();
+        bad_step.questions.insert(
+            "cnt".into(),
+            DecisionQuestion::Number {
+                instructions: "count".into(),
+                range: [0.0, 5.0],
+                step: Some(0.0),
+                unit: None,
+            },
+        );
+        assert!(validate_decision_request(&bad_step).is_err());
+
+        let mut bad_max = valid_img_only.clone();
+        bad_max.questions.insert(
+            "cats".into(),
+            DecisionQuestion::Boxes {
+                instructions: "cats".into(),
+                max: Some(0),
+            },
+        );
+        assert!(validate_decision_request(&bad_max).is_err());
+
+        let mut bad_readout = valid_img_only.clone();
+        bad_readout.score_readout = Some("mode".into());
+        assert!(validate_decision_request(&bad_readout).is_err());
+
+        let mut bad_abstain = valid_img_only.clone();
+        bad_abstain.abstain_below = Some(0.0);
+        assert!(validate_decision_request(&bad_abstain).is_err());
+
+        let mut bad_set = valid_img_only;
+        bad_set.set_size = Some(0);
+        assert!(validate_decision_request(&bad_set).is_err());
+    }
+
+    #[test]
+    fn decision_image_input_normalizes_and_rejects_remote_urls() {
+        let from_url = DecisionImageInput::Url("data:image/png;base64,YWJj".into())
+            .into_decision_image()
+            .unwrap();
+        assert_eq!(from_url.mime_type, "image/png");
+        assert_eq!(from_url.data, "YWJj");
+
+        let from_obj = DecisionImageInput::Object(DecisionImage {
+            data: "data:image/jpeg;base64,ZGVm".into(),
+            mime_type: "image/png".into(),
+        })
+        .into_decision_image()
+        .unwrap();
+        assert_eq!(from_obj.mime_type, "image/jpeg");
+        assert_eq!(from_obj.data, "ZGVm");
+
+        assert!(
+            DecisionImageInput::Url("https://example.com/a.jpg".into())
+                .into_decision_image()
+                .is_err()
+        );
+        assert!(
+            DecisionImageInput::Url("data:image/jpeg;base64,".into())
+                .into_decision_image()
+                .is_err()
+        );
+        assert!(
+            DecisionImageInput::Object(DecisionImage {
+                data: " ".into(),
+                mime_type: "image/jpeg".into(),
+            })
+            .into_decision_image()
+            .is_err()
+        );
     }
 }

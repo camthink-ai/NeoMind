@@ -1,6 +1,6 @@
 # NeoMind Extension SDK
 
-**Version**: 0.9.1 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
+**Version**: 0.9.2 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
 
 Unified SDK for developing NeoMind Edge AI Platform **Native** extensions
 (dynamic library loaded in an isolated runner process).
@@ -18,7 +18,7 @@ Unified SDK for developing NeoMind Edge AI Platform **Native** extensions
 - **Full FFI panic boundary** (0.9) — `catch_unwind` wraps all exported FFI symbols so panics convert to structured errors instead of aborting the runner
 - **Explicit secret parameters** (0.9) — `ParamBuilder::secret()` / `ParameterDefinition::with_secret()` mark credentials so the platform masks them reliably without corrupting numeric/boolean fields
 - **Persistent data directory & migration** (0.9) — `extension_data_dir` and `migrate_legacy_root_file` resolve upgrade-safe storage paths and migrate legacy root-level state files
-- **LLM, VLM & System One Decision capabilities** (0.9.1) — typed `capabilities::llm` helpers (`complete`, `decide`, `list_backends` + `*_sync` wrappers), order-preserving `IndexMap` questions/criteria, and sanitized backend discovery
+- **LLM, VLM & System One Decision capabilities** (0.9.1 / 0.9.2) — typed `capabilities::llm` helpers (`complete`, `decide`, `list_backends` + `*_sync` wrappers), order-preserving `IndexMap` questions/criteria, extended `d1-2B` primitives (`choice` multi-label, `number`, `box`, `boxes`, typed `DecisionAnswer` / `typed_answer`), and sanitized backend discovery
 - **Test kit** — protocol-level testing (in-process mock runner, capability recorder, event injector, timing assertions) behind the `testkit` feature
 
 ## Architecture
@@ -266,7 +266,7 @@ Built-in capabilities:
 | ChatSessionClose | `chat_session_close` | Close a chat session |
 | ChatStreamCancelTurn | `chat_stream_cancel_turn` | Cancel the current turn only |
 | LlmComplete | `llm_complete` | One-shot LLM completion (no session or tools, optional images) |
-| LlmDecision | `llm_decision` | Structured `/v1/systemone` decision (`noul`/`choice`/`score`, optional images) |
+| LlmDecision | `llm_decision` | Structured `/v1/systemone` decision (`noul`/`choice` [single/multiple]/`score`/`number`/`box`/`boxes`, optional images) |
 | LlmBackendList | `llm_backend_list` | List configured LLM, VLM, and decision backends (no credentials) |
 | RuleTrigger | `rule_trigger` | Trigger rules |
 | DeviceTemplateRegister | `device_template_register` | Register device type templates |
