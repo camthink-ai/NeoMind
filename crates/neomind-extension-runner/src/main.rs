@@ -54,12 +54,16 @@ mod ipc_routing;
 
 /// Extension runner arguments
 #[derive(Parser, Debug)]
-#[command(name = "neomind-extension-runner")]
+#[command(name = "neomind-extension-runner", version)]
 #[command(about = "Run a NeoMind extension in isolated mode")]
 struct Args {
     /// Path to the extension library (.so, .dylib, .dll)
-    #[arg(long, short = 'e')]
-    extension_path: PathBuf,
+    #[arg(long, short = 'e', required_unless_present = "runner_info")]
+    extension_path: Option<PathBuf>,
+
+    /// Print runner version, SDK version, ABI version, and supported capabilities as JSON and exit
+    #[arg(long = "runner-info")]
+    runner_info: bool,
 
     /// Enable verbose logging
     #[arg(long, short = 'v')]
@@ -147,7 +151,26 @@ type HostCapabilityFreeFn = unsafe extern "C" fn(*mut c_char);
 static GLOBAL_NATIVE_IPC_CLIENT: std::sync::OnceLock<Arc<SyncIpcClient>> =
     std::sync::OnceLock::new();
 
+fn build_runner_info_json() -> serde_json::Value {
+    let capabilities: Vec<String> = neomind_extension_sdk::ExtensionCapability::all_capabilities()
+        .into_iter()
+        .map(|c| c.name())
+        .collect();
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "sdk_version": neomind_extension_sdk::SDK_VERSION,
+        "abi_version": neomind_extension_sdk::SDK_ABI_VERSION,
+        "capabilities": capabilities,
+    })
+}
+
 fn main() {
+    let args = Args::parse();
+    if args.runner_info {
+        println!("{}", build_runner_info_json());
+        return;
+    }
+
     // Redirect FD 1 (stdout) to FD 2 (stderr) after duplicating FD 1 into a
     // private IPC File BEFORE anything (including native library constructors
     // during `dlopen`) can write stray output to stdout and corrupt binary IPC
@@ -164,10 +187,10 @@ fn main() {
         .enable_all()
         .build()
         .expect("failed to build runner tokio runtime")
-        .block_on(async_main())
+        .block_on(async_main(args))
 }
 
-async fn async_main() {
+async fn async_main(args: Args) {
     // Set up panic hook FIRST to capture any panics during loading
     // This ensures we can report errors to the parent process before dying
     std::panic::set_hook(Box::new(|panic_info| {
@@ -190,7 +213,9 @@ async fn async_main() {
         let _ = std::io::stderr().flush();
     }));
 
-    let args = Args::parse();
+    let extension_path = args
+        .extension_path
+        .expect("extension_path required unless --runner-info");
 
     let log_level = if args.verbose {
         tracing::Level::DEBUG
@@ -208,7 +233,7 @@ async fn async_main() {
 
     debug!("NeoMind Extension Runner starting");
     let _ = std::io::stderr().flush();
-    debug!(extension_path = %args.extension_path.display(), "Extension path");
+    debug!(extension_path = %extension_path.display(), "Extension path");
 
     // Set up resource limits BEFORE loading extension
     let memory_limit = if args.memory_limit_mb > 0 {
@@ -233,12 +258,12 @@ async fn async_main() {
         error!("Failed to set resource limits: {}. Continuing anyway.", e);
     }
 
-    if !args.extension_path.exists() {
-        error!(path = %args.extension_path.display(), "Extension file not found");
+    if !extension_path.exists() {
+        error!(path = %extension_path.display(), "Extension file not found");
         std::process::exit(1);
     }
 
-    let mut runner = match Runner::load(&args.extension_path).await {
+    let mut runner = match Runner::load(&extension_path).await {
         Ok(r) => r,
         Err(e) => {
             error!(error = %e, "Failed to load extension");
@@ -256,6 +281,40 @@ async fn async_main() {
 // ============================================================================
 // Tests
 // ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_info_flag_parses_without_extension_path() {
+        let args = Args::try_parse_from(["neomind-extension-runner", "--runner-info"])
+            .expect("--runner-info should parse without --extension-path");
+        assert!(args.runner_info);
+        assert!(args.extension_path.is_none());
+    }
+
+    #[test]
+    fn runner_info_json_includes_metadata_and_llm_capabilities() {
+        let info = build_runner_info_json();
+        assert!(info.get("version").and_then(|v| v.as_str()).is_some());
+        assert!(info.get("sdk_version").and_then(|v| v.as_str()).is_some());
+        assert_eq!(
+            info.get("abi_version").and_then(|v| v.as_u64()),
+            Some(neomind_extension_sdk::SDK_ABI_VERSION as u64)
+        );
+        let caps: Vec<&str> = info
+            .get("capabilities")
+            .and_then(|v| v.as_array())
+            .expect("capabilities array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(caps.contains(&"llm_complete"));
+        assert!(caps.contains(&"llm_decision"));
+        assert!(caps.contains(&"llm_backend_list"));
+    }
+}
 
 // Domain submodules — the runner binary was a 3.7k-line monolith.
 mod capabilities;

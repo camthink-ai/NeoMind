@@ -8,38 +8,14 @@ use serde_json::json;
 
 use tracing::error;
 
-use neomind_extension_sdk::capability_constants as cap;
-
-/// Allowed capability names that can be invoked through the native bridge.
-/// Unknown names are rejected before reaching the host process.
-pub(crate) const ALLOWED_CAPABILITIES: &[&str] = &[
-    cap::DEVICE_METRICS_READ,
-    cap::DEVICE_METRICS_WRITE,
-    cap::DEVICE_CONTROL,
-    cap::DEVICE_TEMPLATE_REGISTER,
-    cap::DEVICE_REGISTER,
-    cap::DEVICE_UNREGISTER,
-    cap::DEVICE_LIST,
-    cap::DEVICE_STATUS_UPDATE,
-    cap::STORAGE_QUERY,
-    cap::EVENT_PUBLISH,
-    cap::EVENT_SUBSCRIBE,
-    cap::TELEMETRY_HISTORY,
-    cap::METRICS_AGGREGATE,
-    cap::EXTENSION_CALL,
-    cap::AGENT_TRIGGER,
-    cap::CHAT_STREAM,
-    cap::CHAT_STREAM_CANCEL,
-    cap::CHAT_SESSION_OPEN,
-    cap::CHAT_SESSION_SEND,
-    cap::CHAT_SESSION_CLOSE,
-    cap::CHAT_STREAM_CANCEL_TURN,
-    cap::LLM_COMPLETE,
-    cap::LLM_DECISION,
-    cap::LLM_BACKEND_LIST,
-    cap::RULE_TRIGGER,
-    cap::MESSAGE_SEND,
-];
+/// Single source of truth derived from `neomind-extension-sdk`.
+/// Custom/unknown capability names are rejected before reaching the host process.
+pub(crate) fn is_known_standard_capability(capability: &str) -> bool {
+    matches!(
+        neomind_extension_sdk::ExtensionCapability::from_name(capability),
+        Some(cap) if !cap.is_custom()
+    )
+}
 
 pub(crate) unsafe extern "C" fn runner_native_capability_invoke(
     input_ptr: *const u8,
@@ -89,8 +65,8 @@ pub(crate) unsafe extern "C" fn runner_native_capability_invoke(
             .unwrap_or_default();
         let params = input.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        // Validate capability name against allowlist
-        if !ALLOWED_CAPABILITIES.contains(&capability) {
+        // Validate capability name against SDK-defined standard capabilities
+        if !is_known_standard_capability(capability) {
             error!(
                 capability = %capability,
                 "Rejected capability invocation: name not in allowlist"
@@ -131,4 +107,31 @@ pub(crate) unsafe extern "C" fn runner_native_capability_free(ptr: *mut c_char) 
             }
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_sdk_standard_capabilities_are_allowed() {
+        for cap in neomind_extension_sdk::ExtensionCapability::all_capabilities() {
+            assert!(
+                is_known_standard_capability(&cap.name()),
+                "SDK standard capability '{}' should be allowed",
+                cap.name()
+            );
+        }
+        assert!(is_known_standard_capability("llm_complete"));
+        assert!(is_known_standard_capability("llm_decision"));
+        assert!(is_known_standard_capability("llm_backend_list"));
+    }
+
+    #[test]
+    fn unknown_and_empty_capabilities_are_rejected() {
+        assert!(!is_known_standard_capability(""));
+        assert!(!is_known_standard_capability(
+            "unknown_nonexistent_capability"
+        ));
+    }
 }

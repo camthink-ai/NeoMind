@@ -15,11 +15,12 @@
 //!
 //! This design is based on patterns from mature RPC frameworks like tarpc.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::Mutex;
@@ -122,6 +123,268 @@ fn is_capability_allowed(allowed: Option<&HashSet<String>>, capability_name: &st
     match allowed {
         None => true,
         Some(set) => set.contains("*") || set.contains(capability_name),
+    }
+}
+
+/// Fail-closed check against the `allowed_capabilities` lock.
+/// If the lock is poisoned, deny the capability rather than failing open.
+fn check_capability_allowed_lock(
+    lock: &std::sync::RwLock<Option<HashSet<String>>>,
+    extension_id: &str,
+    capability_name: &str,
+) -> bool {
+    match lock.read() {
+        Ok(guard) => is_capability_allowed(guard.as_ref(), capability_name),
+        Err(e) => {
+            error!(
+                extension_id = %extension_id,
+                capability = %capability_name,
+                error = %e,
+                "allowed_capabilities RwLock poisoned; failing closed and denying capability"
+            );
+            false
+        }
+    }
+}
+
+/// Metadata reported by `neomind-extension-runner --runner-info`.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RunnerProbeInfo {
+    version: String,
+    #[allow(dead_code)]
+    sdk_version: String,
+    abi_version: u32,
+    capabilities: HashSet<String>,
+}
+
+const RUNNER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone)]
+struct ProbeOutcome {
+    result: Result<RunnerProbeInfo, String>,
+    cacheable: bool,
+}
+
+impl ProbeOutcome {
+    fn ok(info: RunnerProbeInfo) -> Self {
+        Self {
+            result: Ok(info),
+            cacheable: true,
+        }
+    }
+
+    fn deterministic_err(msg: String) -> Self {
+        Self {
+            result: Err(msg),
+            cacheable: true,
+        }
+    }
+
+    fn transient_err(msg: String) -> Self {
+        Self {
+            result: Err(msg),
+            cacheable: false,
+        }
+    }
+}
+
+fn spawn_pipe_drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut reader) = pipe {
+            let _ = reader.read_to_string(&mut buf);
+        }
+        buf
+    })
+}
+
+fn probe_runner_info_uncached(runner_path: &Path) -> ProbeOutcome {
+    let mut child = match Command::new(runner_path)
+        .arg("--runner-info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => {
+            return ProbeOutcome::transient_err(format!("failed to spawn --runner-info: {e}"));
+        }
+    };
+
+    // Drain stdout/stderr concurrently so verbose stderr or >64 KB output cannot deadlock exit.
+    let stdout_handle = spawn_pipe_drain(child.stdout.take());
+    let stderr_handle = spawn_pipe_drain(child.stderr.take());
+
+    let deadline = Instant::now() + RUNNER_PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return ProbeOutcome::transient_err(format!(
+                        "runner --runner-info timed out after {}s",
+                        RUNNER_PROBE_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return ProbeOutcome::transient_err(format!(
+                    "failed waiting for --runner-info: {e}"
+                ));
+            }
+        }
+    };
+
+    let stdout_buf = stdout_handle.join().unwrap_or_default();
+    let stderr_buf = stderr_handle.join().unwrap_or_default();
+
+    if !status.success() {
+        let snippet = stderr_buf.trim().chars().take(200).collect::<String>();
+        return ProbeOutcome::deterministic_err(format!(
+            "--runner-info exited with {}{}",
+            status,
+            if snippet.is_empty() {
+                String::new()
+            } else {
+                format!(": {snippet}")
+            }
+        ));
+    }
+
+    match serde_json::from_str::<RunnerProbeInfo>(stdout_buf.trim()) {
+        Ok(info) => ProbeOutcome::ok(info),
+        Err(e) => ProbeOutcome::deterministic_err(format!("invalid --runner-info JSON: {e}")),
+    }
+}
+
+type RunnerProbeCacheKey = (PathBuf, u64, u128);
+type RunnerProbeCache = HashMap<RunnerProbeCacheKey, Result<RunnerProbeInfo, String>>;
+
+/// Probe a runner binary via `--runner-info` with a 5s timeout, cached by `(path, size, mtime_nanos)`.
+/// Transient failures (spawn/wait/timeout) are never cached so a cold-boot timeout cannot
+/// permanently bypass ABI and capability validation.
+fn probe_runner_info(runner_path: &Path) -> Result<RunnerProbeInfo, String> {
+    static CACHE: OnceLock<std::sync::Mutex<RunnerProbeCache>> = OnceLock::new();
+
+    let cache_key = std::fs::metadata(runner_path).ok().and_then(|meta| {
+        let mtime_nanos = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        Some((runner_path.to_path_buf(), meta.len(), mtime_nanos))
+    });
+
+    if let Some(ref key) = cache_key {
+        let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock()
+            && let Some(cached) = guard.get(key)
+        {
+            return cached.clone();
+        }
+    }
+
+    let outcome = probe_runner_info_uncached(runner_path);
+
+    if outcome.cacheable
+        && let Some(key) = cache_key
+    {
+        let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(key, outcome.result.clone());
+        }
+    }
+
+    outcome.result
+}
+
+/// Validate host compatibility with the probed `neomind-extension-runner`.
+fn validate_runner_compatibility(
+    extension_id: &str,
+    runner_path: &Path,
+    host_version: &str,
+    probe: &Result<RunnerProbeInfo, String>,
+    required_capabilities: Option<&HashSet<String>>,
+) -> Result<(), String> {
+    match probe {
+        Ok(info) => {
+            if info.abi_version != neomind_extension_sdk::SDK_ABI_VERSION {
+                error!(
+                    extension_id = %extension_id,
+                    runner_path = %runner_path.display(),
+                    runner_abi = info.abi_version,
+                    host_abi = neomind_extension_sdk::SDK_ABI_VERSION,
+                    "Extension runner ABI mismatch"
+                );
+                return Err(format!(
+                    "Extension runner ABI mismatch for '{}' at {}: runner ABI {} != host ABI {}. Rebuild neomind-extension-runner and refresh sidecar binaries.",
+                    extension_id,
+                    runner_path.display(),
+                    info.abi_version,
+                    neomind_extension_sdk::SDK_ABI_VERSION
+                ));
+            }
+            if info.version != host_version {
+                warn!(
+                    extension_id = %extension_id,
+                    runner_path = %runner_path.display(),
+                    runner_version = %info.version,
+                    host_version = %host_version,
+                    "neomind-extension-runner version differs from host version"
+                );
+            }
+            if let Some(req) = required_capabilities {
+                let mut missing: Vec<String> = req
+                    .iter()
+                    .filter(|cap| {
+                        cap.as_str() != "*"
+                            && matches!(
+                                super::super::context::ExtensionCapability::from_name(cap),
+                                Some(c) if !c.is_custom()
+                            )
+                            && !info.capabilities.contains(cap.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                missing.sort();
+                if !missing.is_empty() {
+                    error!(
+                        extension_id = %extension_id,
+                        runner_path = %runner_path.display(),
+                        missing = ?missing,
+                        runner_version = %info.version,
+                        host_version = %host_version,
+                        "Extension requires standard capabilities not supported by runner"
+                    );
+                    return Err(format!(
+                        "Extension '{}' requires standard capabilities {:?} not supported by neomind-extension-runner at {} (runner v{}, host v{}). Rebuild neomind-extension-runner and refresh sidecar binaries.",
+                        extension_id,
+                        missing,
+                        runner_path.display(),
+                        info.version,
+                        host_version
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Err(reason) => {
+            warn!(
+                extension_id = %extension_id,
+                runner_path = %runner_path.display(),
+                host_version = %host_version,
+                reason = %reason,
+                "Runner binary does not support --runner-info handshake and may be stale; rebuild neomind-extension-runner"
+            );
+            Ok(())
+        }
     }
 }
 
@@ -883,14 +1146,29 @@ impl IsolatedExtension {
         }
 
         // Load optional manifest-declared capability allowlist for host-side gating
+        let allowed = load_manifest_allowed_capabilities(&extension_dir_absolute);
         {
-            let allowed = load_manifest_allowed_capabilities(&extension_dir_absolute);
             let mut guard = self
                 .allowed_capabilities
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            *guard = allowed;
+            *guard = allowed.clone();
         }
+
+        // Verify runner ABI / capability compatibility before spawning the extension
+        let probe_path = runner_path.clone();
+        let probe = tokio::task::spawn_blocking(move || probe_runner_info(&probe_path))
+            .await
+            .map_err(|e| format!("runner probe task panicked: {e}"))
+            .and_then(|r| r);
+        validate_runner_compatibility(
+            &self.extension_id,
+            &runner_path,
+            env!("CARGO_PKG_VERSION"),
+            &probe,
+            allowed.as_ref(),
+        )
+        .map_err(IsolatedExtensionError::SpawnFailed)?;
 
         let mut child = {
             #[cfg(target_os = "linux")]
@@ -1325,11 +1603,12 @@ impl IsolatedExtension {
                             "Received CapabilityRequest from extension"
                         );
 
-                        // Enforce optional manifest capability allowlist
-                        let permitted = allowed_capabilities
-                            .read()
-                            .map(|guard| is_capability_allowed(guard.as_ref(), &capability))
-                            .unwrap_or(true);
+                        // Enforce optional manifest capability allowlist (fail closed on poisoned lock)
+                        let permitted = check_capability_allowed_lock(
+                            &allowed_capabilities,
+                            &extension_id,
+                            &capability,
+                        );
                         if !permitted {
                             warn!(
                                 extension_id = %extension_id,
@@ -4044,6 +4323,124 @@ mod tests {
             )
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_validate_runner_compatibility() {
+        let runner = Path::new("/tmp/neomind-extension-runner");
+        let make_info = |version: &str, abi: u32, caps: &[&str]| RunnerProbeInfo {
+            version: version.to_string(),
+            sdk_version: "0.9.1".to_string(),
+            abi_version: abi,
+            capabilities: caps.iter().map(|s| s.to_string()).collect(),
+        };
+        let host_abi = neomind_extension_sdk::SDK_ABI_VERSION;
+
+        // Matching capabilities succeed
+        let ok_probe = Ok(make_info(
+            "0.9.0",
+            host_abi,
+            &["llm_complete", "llm_decision", "llm_backend_list"],
+        ));
+        let req: HashSet<String> = ["llm_complete", "llm_backend_list"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(
+            validate_runner_compatibility("vision-hub", runner, "0.9.0", &ok_probe, Some(&req))
+                .is_ok()
+        );
+
+        // Missing declared standard capability fails with actionable message
+        let stale_probe = Ok(make_info("0.8.0", host_abi, &["llm_complete"]));
+        let err =
+            validate_runner_compatibility("vision-hub", runner, "0.9.0", &stale_probe, Some(&req))
+                .expect_err("missing standard capability should fail");
+        assert!(err.contains("llm_backend_list"));
+        assert!(err.contains("Rebuild neomind-extension-runner"));
+
+        // Wildcard "*" and custom capability names pass even if not in standard list
+        let ext_req: HashSet<String> = ["*", "my_custom_cap"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(
+            validate_runner_compatibility(
+                "vision-hub",
+                runner,
+                "0.9.0",
+                &stale_probe,
+                Some(&ext_req)
+            )
+            .is_ok()
+        );
+
+        // ABI mismatch fails
+        let bad_abi_probe = Ok(make_info("0.9.0", host_abi + 1, &["llm_complete"]));
+        let err =
+            validate_runner_compatibility("vision-hub", runner, "0.9.0", &bad_abi_probe, None)
+                .expect_err("ABI mismatch should fail");
+        assert!(err.contains("ABI mismatch"));
+
+        // Version mismatch warns and succeeds when capabilities match
+        let ver_diff_probe = Ok(make_info(
+            "0.8.9",
+            host_abi,
+            &["llm_complete", "llm_backend_list"],
+        ));
+        assert!(
+            validate_runner_compatibility(
+                "vision-hub",
+                runner,
+                "0.9.0",
+                &ver_diff_probe,
+                Some(&req)
+            )
+            .is_ok()
+        );
+
+        // Probe error warns and succeeds (legacy/custom test runner compatibility)
+        let err_probe = Err("unknown flag --runner-info".to_string());
+        assert!(
+            validate_runner_compatibility("vision-hub", runner, "0.9.0", &err_probe, Some(&req))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_capability_lock_fails_closed_when_poisoned() {
+        let lock = Arc::new(std::sync::RwLock::new(None));
+        let lock_clone = Arc::clone(&lock);
+        let _ = std::thread::spawn(move || {
+            let _guard = lock_clone.write().unwrap();
+            panic!("poison lock intentionally");
+        })
+        .join();
+        assert!(lock.is_poisoned());
+        assert!(!check_capability_allowed_lock(
+            &lock,
+            "ext-a",
+            "device_metrics_read"
+        ));
+    }
+
+    #[test]
+    fn test_probe_runner_outcome_cacheability() {
+        let info = RunnerProbeInfo {
+            version: "1.5.4".to_string(),
+            sdk_version: "0.9.1".to_string(),
+            abi_version: neomind_extension_sdk::SDK_ABI_VERSION,
+            capabilities: HashSet::new(),
+        };
+        assert!(ProbeOutcome::ok(info).cacheable);
+        assert!(ProbeOutcome::deterministic_err("exited with 1".to_string()).cacheable);
+        assert!(!ProbeOutcome::transient_err("timed out after 5s".to_string()).cacheable);
+
+        // Nonexistent binary fails to spawn -> transient error, must not be marked cacheable.
+        let missing = Path::new("/tmp/neomind-nonexistent-runner-probe-test");
+        let outcome = probe_runner_info_uncached(missing);
+        assert!(outcome.result.is_err());
+        assert!(!outcome.cacheable);
     }
 
     #[test]
