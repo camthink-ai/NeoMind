@@ -22,6 +22,7 @@ import {
   saveSessionDraft,
 } from "@/lib/chat/contentProtocol"
 import { seedSlashSkillsCatalog } from "@/lib/chat/slashSkillCatalog"
+import { useExtensionPages } from "@/hooks/useExtensionPages"
 import type { RestoreExtras } from "@/hooks/useChatStream"
 import type { BackgroundTaskInfo, ChatContentNode, ChatImage, ChatReference, Message } from "@/types"
 import type { SkillSummary } from "@/types/skill"
@@ -127,10 +128,15 @@ export function usePanelSession({
   const pendingChatAttachment = useStore((s) => s.pendingChatAttachment)
   const consumePendingChatAttachment = useStore((s) => s.consumePendingChatAttachment)
 
+  const { pages: extensionPages, loading: extensionPagesLoading } = useExtensionPages({
+    autoSync: false,
+  })
+
   const baseAssistant = useMemo(
-    () => pickPageAssistant(location.pathname, i18n.language),
-    [location.pathname, i18n.language],
+    () => pickPageAssistant(location.pathname, i18n.language, extensionPages),
+    [location.pathname, i18n.language, extensionPages],
   )
+  const waitingForExtensionPages = extensionPagesLoading && !baseAssistant
   const sessionFingerprint = useMemo(() => profileFingerprint(baseAssistant), [baseAssistant])
 
   const assistant = useMemo(() => {
@@ -152,6 +158,15 @@ export function usePanelSession({
     }
     return baseAssistant
   }, [baseAssistant, location.pathname, dashboards])
+
+  const fallbackPageContext = useMemo(() => {
+    if (assistant) return undefined
+    const path = location.pathname
+    if (!path || path === "/" || path.startsWith("/chat")) return undefined
+    return i18n.language.startsWith("zh")
+      ? `[当前页面路径: ${path}]`
+      : `[Current page route: ${path}]`
+  }, [assistant, location.pathname, i18n.language])
 
   const pageKey = assistant?.key ?? "default"
   const currentPageKeyRef = useRef(pageKey)
@@ -262,6 +277,10 @@ export function usePanelSession({
 
   useEffect(() => {
     const d = initDepsRef.current
+    if (waitingForExtensionPages) {
+      d.setIsHistoryLoading(true)
+      return
+    }
     d.bumpHistorySyncEpoch?.()
     d.loadBackends()
     currentPageKeyRef.current = pageKey
@@ -369,19 +388,20 @@ export function usePanelSession({
       d.setIsHistoryLoading(false)
     }
 
-    if (d.assistant && d.assistant.skillKeywords.length > 0) {
+    if (d.assistant && (d.assistant.extensionId || d.assistant.skillKeywords.length > 0)) {
       const keywords = d.assistant.skillKeywords
+      const extensionId = d.assistant.extensionId
       api.listSkills(1, 100).then((res) => {
         if (initCancelled) return
         const skills = res.skills || []
         seedSlashSkillsCatalog(skills)
-        matchedSkillIdsRef.current = matchSkills(skills, keywords)
+        matchedSkillIdsRef.current = matchSkills(skills, keywords, extensionId)
       }).catch(() => {})
     }
     return () => {
       initCancelled = true
     }
-  }, [pageKey, sessionFingerprint])
+  }, [pageKey, sessionFingerprint, waitingForExtensionPages])
 
   useEffect(() => {
     if (suppressPanelDraftSyncRef.current) {
@@ -460,6 +480,7 @@ export function usePanelSession({
 
   return {
     assistant,
+    fallbackPageContext,
     currentPageKeyRef,
     matchedSkillIdsRef,
     createPanelSession,

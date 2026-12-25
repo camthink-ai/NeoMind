@@ -30,17 +30,48 @@ export const EMPTY_PANEL_COMPOSER: PanelComposerState = {
   selectedSkill: null,
 }
 
-/** Match installed skills against a page's domain keywords (name/category/keywords). */
-export function matchSkills(skills: SkillSummary[], keywords: string[]): string[] {
-  if (keywords.length === 0) return []
-  const kw = keywords.map((k) => k.toLowerCase())
-  return skills
-    .filter((s) => {
-      const hay = [s.name, s.category, ...(s.keywords || [])].join(" ").toLowerCase()
-      return kw.some((k) => hay.includes(k))
-    })
-    .slice(0, MAX_PINNED_SKILLS)
-    .map((s) => s.id)
+/** Match installed skills against an exact extension ID and/or page domain keywords. */
+export function matchSkills(
+  skills: SkillSummary[],
+  keywords: string[],
+  extensionId?: string,
+): string[] {
+  const picked: string[] = []
+  const seen = new Set<string>()
+  const add = (id: string) => {
+    if (seen.has(id) || picked.length >= MAX_PINNED_SKILLS) return
+    seen.add(id)
+    picked.push(id)
+  }
+
+  if (extensionId) {
+    for (const s of skills) {
+      if (s.source_extension_id === extensionId || s.id === extensionId) {
+        add(s.id)
+      }
+    }
+  }
+
+  if (keywords.length > 0 && picked.length < MAX_PINNED_SKILLS) {
+    const kw = keywords.map((k) => k.toLowerCase())
+    for (const s of skills) {
+      if (seen.has(s.id)) continue
+      const hay = [
+        s.id,
+        s.name,
+        s.category,
+        s.source_extension_id || "",
+        ...(s.keywords || []),
+      ]
+        .join(" ")
+        .toLowerCase()
+      if (kw.some((k) => hay.includes(k))) {
+        add(s.id)
+      }
+    }
+  }
+
+  return picked
 }
 
 /** Persist or clear a panel session draft when leaving/resetting a conversation. */

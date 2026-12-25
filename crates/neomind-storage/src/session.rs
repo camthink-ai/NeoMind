@@ -108,6 +108,12 @@ pub struct SessionMetadata {
     /// valid token take over any sessionId and replay its full history.
     #[serde(default)]
     pub owner: Option<String>,
+    /// Optional session-scoped system prompt suffix (e.g., floating chat page focus).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt_suffix: Option<String>,
+    /// Optional session-scoped tool allowlist (empty = all tools).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
 }
 
 impl Default for SessionMetadata {
@@ -120,6 +126,8 @@ impl Default for SessionMetadata {
             preview: None,
 
             owner: None,
+            system_prompt_suffix: None,
+            allowed_tools: Vec::new(),
         }
     }
 }
@@ -2467,6 +2475,8 @@ mod tests {
             summary_up_to_index: Some(5),
             preview: None,
             owner: None,
+            system_prompt_suffix: None,
+            allowed_tools: Vec::new(),
         };
         store
             .save_session_metadata("test-session", &metadata)

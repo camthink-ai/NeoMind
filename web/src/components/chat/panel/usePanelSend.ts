@@ -52,6 +52,7 @@ interface UsePanelSendOptions {
   panelComposerRef: MutableRefObject<PanelComposerState>
   panelSessionIdRef: MutableRefObject<string | null>
   matchedSkillIdsRef: MutableRefObject<string[]>
+  fallbackPageContext?: string
   editorHostRef: RefObject<HTMLElement | null>
   inputRef: RefObject<HTMLTextAreaElement | null>
   isStreaming: boolean
@@ -94,6 +95,7 @@ export function usePanelSend({
   panelComposerRef,
   panelSessionIdRef,
   matchedSkillIdsRef,
+  fallbackPageContext,
   editorHostRef,
   inputRef,
   isStreaming,
@@ -280,7 +282,7 @@ export function usePanelSend({
       outboundText,
       sentImages,
       skillIds,
-      undefined,
+      fallbackPageContext,
       sentReferences,
       sentContentNodes,
       authorizeNewOperation,
@@ -378,6 +380,7 @@ export function usePanelSend({
     editorHostRef,
     inputRef,
     matchedSkillIdsRef,
+    fallbackPageContext,
     panelComposerRef,
     panelSessionIdRef,
     pendingAssistantMessageIdRef,

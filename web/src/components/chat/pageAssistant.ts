@@ -17,12 +17,21 @@
  * namespaces if the copy stabilizes.
  */
 
+import {
+  getExtensionPageDescription,
+  getExtensionPageLabel,
+  getExtensionPageTitle,
+  type ExtensionPage,
+} from '@/hooks/useExtensionPages'
+
 export interface PageQuickAction {
   label: { zh: string; en: string }
   prompt: { zh: string; en: string }
 }
 
 export interface PageAssistantConfig {
+  /** Short UI context label shown in the floating chat header */
+  label: { zh: string; en: string }
   /** Persistent system-prompt suffix for this page's panel session */
   systemPromptSuffix: { zh: string; en: string }
   /** Tool allowlist for the session (empty = all tools) */
@@ -35,8 +44,12 @@ export interface PageAssistantConfig {
 }
 
 export interface ResolvedPageAssistant {
-  /** Route key ('devices' | 'agents' | …), used for per-page session storage */
+  /** Route key ('devices' | 'agents' | 'ext:<id>' | …), used for per-page session storage */
   key: string
+  /** Optional short label shown in the floating chat header */
+  contextLabel?: string
+  /** Set when resolved from an extension-contributed page */
+  extensionId?: string
   systemPromptSuffix: string
   tools: string[]
   skillKeywords: string[]
@@ -47,12 +60,130 @@ export interface ResolvedPageAssistant {
 const pick = (lang: string, c: { zh: string; en: string }) =>
   lang.startsWith('zh') ? c.zh : c.en
 
-export function pickPageAssistant(pathname: string, lang: string): ResolvedPageAssistant | null {
+function normalizeRoutePath(raw: string): string {
+  const clean = raw.split(/[?#]/)[0].trim()
+  if (!clean) return '/'
+  const withSlash = clean.startsWith('/') ? clean : `/${clean}`
+  return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') : withSlash
+}
+
+export function isRoutableExtensionPage(page: ExtensionPage): boolean {
+  return (
+    Boolean(page.route?.trim()) &&
+    page.nav_section !== 'add-device' &&
+    page.nav_section !== 'overlay' &&
+    page.nav_section !== 'settings' &&
+    !page.nav_section?.startsWith('settings:')
+  )
+}
+
+export function matchExtensionPage(
+  pathname: string,
+  pages: ExtensionPage[],
+): ExtensionPage | null {
+  const normPath = normalizeRoutePath(pathname)
+  let best: ExtensionPage | null = null
+  let bestLen = -1
+  for (const page of pages) {
+    if (!isRoutableExtensionPage(page)) continue
+    const normRoute = normalizeRoutePath(page.route)
+    if (normRoute === '/') continue
+    if (normPath === normRoute || normPath.startsWith(`${normRoute}/`)) {
+      if (normRoute.length > bestLen) {
+        best = page
+        bestLen = normRoute.length
+      }
+    }
+  }
+  return best
+}
+
+export function buildExtensionPageAssistant(
+  page: ExtensionPage,
+  lang: string,
+): ResolvedPageAssistant {
+  const isZh = lang.startsWith('zh')
+  const title =
+    getExtensionPageTitle(page, lang) ||
+    getExtensionPageLabel(page, lang) ||
+    page.extension_id
+  const navLabel = getExtensionPageLabel(page, lang)
+  const desc = getExtensionPageDescription(page, lang)
+  const descLine = desc
+    ? isZh
+      ? `\n功能简介：${desc}`
+      : `\nDescription: ${desc}`
+    : ''
+
+  const systemPromptSuffix = isZh
+    ? `## 当前页面专注域：扩展页面「${title}」（${page.extension_id}）\n当前用户正在查看扩展「${page.extension_id}」的页面「${title}」（路由：${page.route}）。${descLine}\n当用户提到「这个页面 / 当前页面 / 这里」时，指的就是这个扩展页面。请优先结合该扩展的技能说明（SKILL.md）以及扩展命令（\`neomind extension status ${page.extension_id}\`、\`neomind extension invoke ${page.extension_id} <command>\`）来回答或执行操作。`
+    : `## Current page focus: extension page "${title}" (${page.extension_id})\nThe user is currently viewing the "${title}" page contributed by extension "${page.extension_id}" (route: ${page.route}).${descLine}\nWhen the user says "this page / here", they mean this extension page. Prioritize this extension's skill guidance (SKILL.md) and extension commands (\`neomind extension status ${page.extension_id}\`, \`neomind extension invoke ${page.extension_id} <command>\`) when answering or taking action.`
+
+  const skillKeywords = Array.from(
+    new Set(
+      [page.extension_id, title, navLabel]
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  )
+
+  const greeting = isZh
+    ? desc
+      ? `当前在「${title}」—— ${desc}`
+      : `当前在扩展页面「${title}」，需要我帮忙查看状态或执行操作吗？`
+    : desc
+      ? `In "${title}" — ${desc}`
+      : `In extension page "${title}" — need help checking status or running an action?`
+
+  return {
+    key: `ext:${page.extension_id}`,
+    contextLabel: title,
+    extensionId: page.extension_id,
+    systemPromptSuffix,
+    tools: [],
+    skillKeywords,
+    greeting,
+    quickActions: isZh
+      ? [
+          {
+            label: '这个页面能做什么？',
+            prompt: `介绍一下当前扩展页面「${title}」（${page.extension_id}）的核心功能和常用操作。`,
+          },
+          {
+            label: '查看当前扩展状态与数据',
+            prompt: `检查扩展 ${page.extension_id} 的当前运行状态，并查看它最近的数据或记录。`,
+          },
+        ]
+      : [
+          {
+            label: 'What can I do here?',
+            prompt: `Summarize the capabilities and common workflows of the "${title}" extension page (${page.extension_id}).`,
+          },
+          {
+            label: 'Check extension status & data',
+            prompt: `Check the runtime status of extension ${page.extension_id} and inspect its recent data or records.`,
+          },
+        ],
+  }
+}
+
+export function pickPageAssistant(
+  pathname: string,
+  lang: string,
+  extensionPages?: ExtensionPage[],
+): ResolvedPageAssistant | null {
+  if (extensionPages && extensionPages.length > 0) {
+    const extPage = matchExtensionPage(pathname, extensionPages)
+    if (extPage) {
+      return buildExtensionPageAssistant(extPage, lang)
+    }
+  }
   const key = routeKey(pathname)
   const cfg = PAGE_ASSISTANTS[key]
   if (!cfg) return null
   return {
     key,
+    contextLabel: pick(lang, cfg.label),
     systemPromptSuffix: pick(lang, cfg.systemPromptSuffix),
     tools: cfg.tools,
     skillKeywords: cfg.skillKeywords,
@@ -131,6 +262,7 @@ const FILE_TOOLS = ['file_write', 'file_edit']
 
 const PAGE_ASSISTANTS: Record<string, PageAssistantConfig> = {
   devices: {
+    label: { zh: '设备接入', en: 'Devices' },
     systemPromptSuffix: {
       zh: `## 当前页面专注域：设备接入
 你是 NeoMind 平台的「设备接入助手」。优先引导用户：产品设备接入（MQTT/Webhook/蓝牙）、创建模拟设备、构建设备类型（指标/命令）、待注册设备的准入审批。需要实际操作时用 neomind CLI 完成。回答优先给出具体操作步骤。
@@ -171,6 +303,7 @@ Notes: the MQTT route works equally (publish the same JSON to the device topic o
     ],
   },
   agents: {
+    label: { zh: '智能体', en: 'Agents' },
     systemPromptSuffix: {
       zh: '## 当前页面专注域：智能体构建\n你是 NeoMind 平台的「智能体构建助手」。优先引导用户：创建、修改、测试 AI 智能体（提示词、工具选择、记忆、技能、定时触发），调试失败运行（执行时间线）。需要实际操作时用 neomind CLI 完成。',
       en: '## Current page focus: agent building\nYou are the NeoMind agent-building assistant. Prioritize: creating, editing, and testing AI agents (prompts, tool selection, memory, skills, schedules), debugging failed runs via the execution timeline. Perform real operations via the neomind CLI.',
@@ -188,6 +321,7 @@ Notes: the MQTT route works equally (publish the same JSON to the device topic o
     ],
   },
   'visual-dashboard': {
+    label: { zh: '可视化看板', en: 'Dashboards' },
     systemPromptSuffix: {
       zh: '## 当前页面专注域：可视化看板\n你是 NeoMind 平台的「看板助手」。优先引导用户：看板的创建/编辑/切换、组件管理与新增、自定义组件代码编写（清单格式/代码结构）、数据源绑定、布局修改。需要实际操作时用 neomind CLI 完成。',
       en: '## Current page focus: visual dashboards\nYou are the NeoMind dashboard assistant. Prioritize: dashboard create/edit/switch, component management, custom component code (manifest/structure), data-source binding, layout editing. Perform real operations via the neomind CLI.',
@@ -207,6 +341,7 @@ Notes: the MQTT route works equally (publish the same JSON to the device topic o
     ],
   },
   automation: {
+    label: { zh: '自动化', en: 'Automation' },
     systemPromptSuffix: {
       zh: '## 当前页面专注域：自动化\n你是 NeoMind 平台的「自动化助手」。优先引导用户：规则引擎（条件/动作/定时触发）与数据转换的构建和调试。需要实际操作时用 neomind CLI 完成。',
       en: '## Current page focus: automation\nYou are the NeoMind automation assistant. Prioritize: the rule engine (conditions/actions/schedules) and data transforms — building and debugging. Perform real operations via the neomind CLI.',
@@ -223,6 +358,7 @@ Notes: the MQTT route works equally (publish the same JSON to the device topic o
     ],
   },
   data: {
+    label: { zh: '数据分析', en: 'Data' },
     systemPromptSuffix: {
       zh: '## 当前页面专注域：数据分析与转发\n你是 NeoMind 平台的「数据助手」。优先引导用户：数据源浏览与分析（指标查询/趋势解读）、数据推送到外部系统（Data Push 目标配置）。需要实际操作时用 neomind CLI 完成。',
       en: '## Current page focus: data analysis & forwarding\nYou are the NeoMind data assistant. Prioritize: browsing/analyzing data sources (metric queries, trend reading) and pushing data to external systems (push targets). Perform real operations via the neomind CLI.',
@@ -239,6 +375,7 @@ Notes: the MQTT route works equally (publish the same JSON to the device topic o
     ],
   },
   messages: {
+    label: { zh: '消息', en: 'Messages' },
     systemPromptSuffix: {
       zh: '## 当前页面专注域：消息\n你是 NeoMind 平台的「消息助手」。优先引导用户：通知消息分析、告警上报处理、通知通道（渠道）管理。需要实际操作时用 neomind CLI 完成。',
       en: '## Current page focus: messaging\nYou are the NeoMind messaging assistant. Prioritize: notification analysis, alert triage, and channel management. Perform real operations via the neomind CLI.',
@@ -255,6 +392,7 @@ Notes: the MQTT route works equally (publish the same JSON to the device topic o
     ],
   },
   extensions: {
+    label: { zh: '扩展', en: 'Extensions' },
     systemPromptSuffix: {
       zh: '## 当前页面专注域：扩展\n你是 NeoMind 平台的「扩展助手」。优先引导用户：扩展市场的安装/更新/卸载管理、扩展代码开发（SDK、能力声明、打包发布）。需要实际操作时用 neomind CLI 完成。',
       en: '## Current page focus: extensions\nYou are the NeoMind extensions assistant. Prioritize: marketplace install/update/uninstall management and extension development (SDK, capability manifest, packaging). Perform real operations via the neomind CLI.',

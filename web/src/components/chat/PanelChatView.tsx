@@ -246,6 +246,7 @@ export function PanelChatView({
 
   const {
     assistant,
+    fallbackPageContext,
     currentPageKeyRef,
     matchedSkillIdsRef,
     createPanelSession,
@@ -374,6 +375,7 @@ export function PanelChatView({
     panelComposerRef,
     panelSessionIdRef,
     matchedSkillIdsRef,
+    fallbackPageContext,
     editorHostRef,
     inputRef,
     isStreaming,
@@ -412,6 +414,7 @@ export function PanelChatView({
   return (
     <div className="flex flex-col h-full bg-background">
       <PanelHeader
+        contextLabel={assistant?.contextLabel}
         sendPhase={sendPhase}
         isStreaming={isStreaming}
         hasReceivedEvent={hasReceivedEvent}

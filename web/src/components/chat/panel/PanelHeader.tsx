@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import type { PanelSendPhase } from "./panelTypes"
 
 interface PanelHeaderProps {
+  contextLabel?: string
   sendPhase: PanelSendPhase
   isStreaming: boolean
   hasReceivedEvent: boolean
@@ -14,6 +15,7 @@ interface PanelHeaderProps {
 }
 
 export function PanelHeader({
+  contextLabel,
   sendPhase,
   isStreaming,
   hasReceivedEvent,
@@ -32,6 +34,11 @@ export function PanelHeader({
         </div>
         <div className="flex min-w-0 flex-col gap-0.5">
           <span className="text-sm font-semibold leading-tight">{t("panelTitle")}</span>
+          {sendPhase === "idle" && !isStreaming && contextLabel ? (
+            <span className="truncate text-xs text-muted-foreground" title={contextLabel}>
+              {contextLabel}
+            </span>
+          ) : null}
           {(sendPhase !== "idle" || isStreaming) && (
             <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" role="status" aria-live="polite">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-info animate-pulse" />

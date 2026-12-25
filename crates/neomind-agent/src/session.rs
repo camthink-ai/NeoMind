@@ -2116,8 +2116,27 @@ impl SessionManager {
 
     pub async fn create_session_with_options(&self, opts: CreateSessionOptions) -> Result<String> {
         let temperature = opts.temperature;
+        let persisted_suffix = if opts.system_prompt.is_none() {
+            opts.system_prompt_suffix
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else {
+            None
+        };
+        let persisted_tools = opts.allowed_tools.clone();
         let config = self.merge_options(opts);
         let session_id = self.create_session_with_config(config).await?;
+        if persisted_suffix.is_some() || !persisted_tools.is_empty() {
+            let mut meta = self
+                .store
+                .get_session_metadata(&session_id)
+                .unwrap_or_default();
+            meta.system_prompt_suffix = persisted_suffix;
+            meta.allowed_tools = persisted_tools;
+            let _ = self.store.save_session_metadata(&session_id, &meta);
+        }
         if let Some(temperature) = temperature {
             self.get_session(&session_id)
                 .await?
@@ -2190,11 +2209,21 @@ impl SessionManager {
 
         // Use tool registry if set, otherwise create default agent
         let tool_registry = self.tool_registry.read().await.clone();
+        let agent_config = match self.store.get_session_metadata(session_id).ok() {
+            Some(meta) if meta.system_prompt_suffix.is_some() || !meta.allowed_tools.is_empty() => {
+                self.merge_options(CreateSessionOptions {
+                    system_prompt_suffix: meta.system_prompt_suffix,
+                    allowed_tools: meta.allowed_tools,
+                    ..Default::default()
+                })
+            }
+            _ => self.default_config.clone(),
+        };
 
         let agent = if let Some(tools) = tool_registry {
-            Agent::with_tools(self.default_config.clone(), session_id.to_string(), tools)
+            Agent::with_tools(agent_config, session_id.to_string(), tools)
         } else {
-            Agent::new(self.default_config.clone(), session_id.to_string())
+            Agent::new(agent_config, session_id.to_string())
         };
 
         agent.set_memory_enabled(self.is_memory_enabled(session_id).await);
@@ -5007,6 +5036,46 @@ mod tests {
         assert!(
             streaming_prompt.contains("## Current page focus: dashboards"),
             "streaming chat prompt must carry the session suffix"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_restore_session_from_db_preserves_suffix_and_allowed_tools() {
+        let manager = create_temp_manager();
+        let opts = CreateSessionOptions {
+            system_prompt_suffix: Some("## Current page focus: ext:vision-hub".to_string()),
+            allowed_tools: vec!["shell".to_string(), "vision".to_string()],
+            ..Default::default()
+        };
+        let session_id = manager.create_session_with_options(opts).await.unwrap();
+        // Seed one persisted message so the redb `history` table exists as in real sessions.
+        manager
+            .store
+            .save_history(
+                &session_id,
+                &[neomind_storage::SessionMessage::user("hello")],
+            )
+            .unwrap();
+        let persisted = manager.store.get_session_metadata(&session_id).unwrap();
+        assert_eq!(
+            persisted.allowed_tools,
+            vec!["shell".to_string(), "vision".to_string()]
+        );
+        assert_eq!(
+            persisted.system_prompt_suffix.as_deref(),
+            Some("## Current page focus: ext:vision-hub")
+        );
+        // Evict in-memory agent to force DB restore on next get_session().
+        manager.sessions.write().await.remove(&session_id);
+
+        let restored = manager.get_session(&session_id).await.unwrap();
+        let streaming_prompt = restored
+            .llm_interface()
+            .build_system_prompt_with_tools(Some("hi"))
+            .await;
+        assert!(
+            streaming_prompt.contains("Current page focus: ext:vision-hub"),
+            "restored session streaming prompt must preserve system_prompt_suffix"
         );
     }
 

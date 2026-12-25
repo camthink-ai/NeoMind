@@ -9,6 +9,45 @@ const mockGetSessionHistory = vi.fn()
 const mockGetPendingStream = vi.fn()
 const mockListSkills = vi.fn()
 const mockGetBuiltinLlmStatus = vi.fn()
+const mockCreateSession = vi.fn()
+
+const mockExtensionPages = [
+  {
+    extension_id: 'vision-hub',
+    type: 'VisionConsolePage',
+    title: '视觉中心',
+    title_i18n: { zh: '视觉中心', en: 'Vision Hub' },
+    description: '边缘视觉中心',
+    description_i18n: { zh: '边缘视觉中心', en: 'Edge Vision Hub' },
+    route: '/vision/console',
+    nav_section: 'main',
+    nav_label: '视觉控制台',
+    nav_label_i18n: { zh: '视觉控制台', en: 'Vision Hub' },
+    icon: 'focus',
+    bundle_url: '/api/extensions/vision-hub/assets/frontend/vision-hub-frontend.umd.cjs',
+    export_name: 'VisionConsole',
+    global_name: 'VisionHubFrontend',
+  },
+]
+
+vi.mock('@/hooks/useExtensionPages', () => ({
+  useExtensionPages: () => ({
+    loading: false,
+    pages: mockExtensionPages,
+    refresh: vi.fn(),
+  }),
+  resolveLocalizedText: (fallback: string, map?: Record<string, string> | null, lang?: string) => {
+    if (!map || !lang) return fallback
+    const key = lang.toLowerCase().split(/[-_]/)[0]
+    return map[lang.toLowerCase()] || map[key] || fallback
+  },
+  getExtensionPageTitle: (p: { title: string; title_i18n?: Record<string, string> | null }, lang?: string) =>
+    (lang && p.title_i18n?.[lang.toLowerCase().split(/[-_]/)[0]]) || p.title,
+  getExtensionPageLabel: (p: { nav_label: string | null; nav_label_i18n?: Record<string, string> | null; title: string }, lang?: string) =>
+    (lang && p.nav_label_i18n?.[lang.toLowerCase().split(/[-_]/)[0]]) || p.nav_label || p.title,
+  getExtensionPageDescription: (p: { description: string; description_i18n?: Record<string, string> | null }, lang?: string) =>
+    (lang && p.description_i18n?.[lang.toLowerCase().split(/[-_]/)[0]]) || p.description,
+}))
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -16,7 +55,7 @@ vi.mock('@/lib/api', () => ({
     getPendingStream: (...args: unknown[]) => mockGetPendingStream(...args),
     listSkills: (...args: unknown[]) => mockListSkills(...args),
     getBuiltinLlmStatus: (...args: unknown[]) => mockGetBuiltinLlmStatus(...args),
-    createSession: vi.fn(),
+    createSession: (...args: unknown[]) => mockCreateSession(...args),
   },
 }))
 
@@ -231,5 +270,37 @@ describe('PanelChatView dashboard route session continuity', () => {
     expect(result).toHaveLength(2)
     expect(result[1].content).toBe('Phase 2 final')
     expect(result[1].tool_calls).toHaveLength(2)
+  })
+
+  it('recognizes /vision/console as ext:vision-hub, displays context label, and pins the extension skill', async () => {
+    const extAssistant = pickPageAssistant('/vision/console', 'zh', mockExtensionPages)
+    expect(extAssistant?.key).toBe('ext:vision-hub')
+    mockListSkills.mockResolvedValue({
+      skills: [
+        {
+          id: 'vision-hub',
+          name: 'Vision Hub Edge Inference',
+          category: 'extension',
+          origin: 'extension',
+          source_extension_id: 'vision-hub',
+          priority: 70,
+          token_budget: 1000,
+          keywords: ['vision-hub'],
+          body_length: 500,
+        },
+      ],
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/vision/console']}>
+        <TestHarness />
+      </MemoryRouter>
+    )
+
+    await waitFor(() => {
+      expect(mockListSkills).toHaveBeenCalledTimes(1)
+    })
+    // i18n language in test env defaults to 'en' (or 'zh') — accept localized context title
+    expect(screen.getByTitle(/Vision Hub|视觉中心/)).toBeInTheDocument()
   })
 })
