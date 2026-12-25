@@ -558,10 +558,14 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
             })
             .catch(e => console.warn('[SharedDashboard] Community components:', e)),
 
-          fetchAPI<{ components: Array<DashboardComponentDto & { extension_id?: string; extension_name?: string }> }>('/extensions/dashboard-components', { skipAuth: true })
+          fetchAPI<
+            | Array<DashboardComponentDto & { extension_id?: string; extension_name?: string }>
+            | { components?: Array<DashboardComponentDto & { extension_id?: string; extension_name?: string }> }
+          >('/extensions/dashboard-components', { skipAuth: true })
             .then(res => {
-              if (mounted && res.components?.length) {
-                for (const comp of res.components) {
+              const components = Array.isArray(res) ? res : (res?.components ?? [])
+              if (mounted && components.length > 0) {
+                for (const comp of components) {
                   dynamicRegistry.register(comp.extension_id || 'unknown', comp.extension_name || '', comp)
                 }
               }

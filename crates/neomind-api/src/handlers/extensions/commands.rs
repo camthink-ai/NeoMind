@@ -44,6 +44,10 @@ pub(crate) fn derive_extension_caller_kind(
     }
 }
 
+fn is_share_proxy_session(session: Option<&SessionInfo>) -> bool {
+    session.is_some_and(|s| s.user_id == "share-proxy")
+}
+
 /// Request to execute an extension command.
 #[derive(utoipa::ToSchema, Debug, Deserialize)]
 pub struct ExecuteCommandRequest {
@@ -115,13 +119,16 @@ pub async fn execute_extension_command_handler(
         session.as_ref().map(|e| &e.0),
         req.prepared_operation_id.as_deref(),
     );
-    let mut prepared = prepare_or_consume_extension_invoke(
+    let allow_share_proxy_readonly = is_share_proxy_session(session.as_ref().map(|e| &e.0))
+        && req.prepared_operation_id.is_none();
+    let mut prepared = prepare_or_consume_extension_invoke_inner(
         &state,
         &id,
         &req.command,
         &req.args,
         req.prepared_operation_id.as_deref(),
         caller,
+        allow_share_proxy_readonly,
     )
     .await?;
     // NM-314: host-side materialize `/api/images/` → raw base64 before IPC.
@@ -237,13 +244,16 @@ pub async fn invoke_extension_handler(
         session.as_ref().map(|e| &e.0),
         req.prepared_operation_id.as_deref(),
     );
-    let mut prepared = prepare_or_consume_extension_invoke(
+    let allow_share_proxy_readonly = is_share_proxy_session(session.as_ref().map(|e| &e.0))
+        && req.prepared_operation_id.is_none();
+    let mut prepared = prepare_or_consume_extension_invoke_inner(
         &state,
         &id,
         &req.command,
         &req.params,
         req.prepared_operation_id.as_deref(),
         caller,
+        allow_share_proxy_readonly,
     )
     .await?;
     // NM-314: CLI-only Chat `extension invoke` lands here — resolve platform
@@ -356,6 +366,7 @@ async fn materialize_prepared_image_params(
 /// When `prepared_operation_id` is set (Chat path / AiChat), consumes that exact
 /// Chat-authorized [`PreparedInvoke`] (NM-240). Otherwise mints a fresh
 /// prepare for same-request human/direct execute.
+#[cfg(test)]
 async fn prepare_or_consume_extension_invoke(
     state: &ServerState,
     instance_id: &str,
@@ -363,6 +374,27 @@ async fn prepare_or_consume_extension_invoke(
     raw_params: &serde_json::Value,
     prepared_operation_id: Option<&str>,
     caller: ExtensionCallerKind,
+) -> Result<neomind_core::extension::PreparedInvoke, ErrorResponse> {
+    prepare_or_consume_extension_invoke_inner(
+        state,
+        instance_id,
+        command_name,
+        raw_params,
+        prepared_operation_id,
+        caller,
+        false,
+    )
+    .await
+}
+
+async fn prepare_or_consume_extension_invoke_inner(
+    state: &ServerState,
+    instance_id: &str,
+    command_name: &str,
+    raw_params: &serde_json::Value,
+    prepared_operation_id: Option<&str>,
+    caller: ExtensionCallerKind,
+    allow_share_proxy_readonly: bool,
 ) -> Result<neomind_core::extension::PreparedInvoke, ErrorResponse> {
     // Descriptor + generation from the proxy registry load snapshot (same
     // entry execute binds). Do not require isolated liveness here — the
@@ -388,7 +420,22 @@ async fn prepare_or_consume_extension_invoke(
             ))
         })?;
 
-    if caller.ai_policy_applies() {
+    // Verified share-proxy sessions (already gated by share_proxy_handler on
+    // token validity, dashboard binding, and CommandEffect::ReadOnly) may run
+    // explicitly read-only UI commands such as `get_record` without tripping
+    // AI-only visibility gates (`ai_exposed=false`, `ai_enabled=false`,
+    // `disabled_commands`).
+    let share_proxy_readonly = allow_share_proxy_readonly
+        && cmd.effect == Some(neomind_core::extension::CommandEffect::ReadOnly);
+    if share_proxy_readonly
+        && let Ok(Some(r)) = state.extensions.store.load(instance_id)
+        && r.uninstalled
+    {
+        return Err(ErrorResponse::forbidden(format!(
+            "extension '{instance_id}' is marked uninstalled; refuse invoke"
+        )));
+    }
+    if caller.ai_policy_applies() && !share_proxy_readonly {
         // Shared pre-opened store — never reopen via global path (and never
         // default-allow on open/load failure).
         let (ext_ai_enabled, disabled_cmds) =
@@ -1541,6 +1588,192 @@ mod ai_policy_fail_closed_tests {
         .await
         .unwrap_err();
         assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn share_proxy_allows_readonly_ai_hidden_command_even_when_ai_disabled() {
+        let state = ServerState::new_for_testing().await;
+        let id = "nm-share-ro-hidden";
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        fn ro_hidden_cmd() -> ExtensionCommand {
+            let mut c = ping_cmd();
+            c.name = "get_record".into();
+            c.ai_exposed = false;
+            c.effect = Some(neomind_core::extension::CommandEffect::ReadOnly);
+            c
+        }
+
+        struct Ext {
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl Extension for Ext {
+            fn metadata(&self) -> &ExtensionMetadata {
+                static M: OnceLock<ExtensionMetadata> = OnceLock::new();
+                M.get_or_init(|| ExtensionMetadata::new("nm-share-ro-hidden", "SRO", "1.0.0"))
+            }
+            fn metrics(&self) -> Vec<MetricDefinition> {
+                Vec::new()
+            }
+            fn commands(&self) -> Vec<ExtensionCommand> {
+                vec![ro_hidden_cmd()]
+            }
+            async fn execute_command(
+                &self,
+                _command: &str,
+                _args: &serde_json::Value,
+            ) -> neomind_core::extension::system::Result<serde_json::Value> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"ok": true}))
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+
+        let ext: DynExtension = Arc::new(tokio::sync::RwLock::new(Box::new(Ext {
+            calls: calls.clone(),
+        })));
+        state
+            .extensions
+            .registry
+            .register(id.into(), ext)
+            .await
+            .unwrap();
+        let mut rec = base_record(id);
+        rec.ai_enabled = false;
+        state.extensions.store.save(&rec).unwrap();
+
+        // Standard AgentRuntime caller is still blocked by AI policy.
+        let err = prepare_or_consume_extension_invoke_inner(
+            &state,
+            id,
+            "get_record",
+            &json!({}),
+            None,
+            ExtensionCallerKind::AgentRuntime,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Verified share-proxy caller may execute explicitly ReadOnly command.
+        let prepared = prepare_or_consume_extension_invoke_inner(
+            &state,
+            id,
+            "get_record",
+            &json!({}),
+            None,
+            ExtensionCallerKind::AgentRuntime,
+            true,
+        )
+        .await
+        .expect("share-proxy may run ReadOnly ai_exposed=false command");
+        state
+            .extensions
+            .registry
+            .execute_prepared(&prepared)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Uninstalled extension must still be refused for share-proxy.
+        rec.uninstalled = true;
+        state.extensions.store.save(&rec).unwrap();
+        let err = prepare_or_consume_extension_invoke_inner(
+            &state,
+            id,
+            "get_record",
+            &json!({}),
+            None,
+            ExtensionCallerKind::AgentRuntime,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn share_proxy_still_blocks_mutating_ai_hidden_command() {
+        let state = ServerState::new_for_testing().await;
+        let id = "nm-share-mut-hidden";
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        fn mut_hidden_cmd() -> ExtensionCommand {
+            let mut c = ping_cmd();
+            c.name = "delete_records".into();
+            c.ai_exposed = false;
+            c.effect = Some(neomind_core::extension::CommandEffect::Mutating);
+            c
+        }
+
+        fn undeclared_hidden_cmd() -> ExtensionCommand {
+            let mut c = ping_cmd();
+            c.name = "legacy_cmd".into();
+            c.ai_exposed = false;
+            c.effect = None;
+            c
+        }
+
+        struct Ext {
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl Extension for Ext {
+            fn metadata(&self) -> &ExtensionMetadata {
+                static M: OnceLock<ExtensionMetadata> = OnceLock::new();
+                M.get_or_init(|| ExtensionMetadata::new("nm-share-mut-hidden", "SMUT", "1.0.0"))
+            }
+            fn metrics(&self) -> Vec<MetricDefinition> {
+                Vec::new()
+            }
+            fn commands(&self) -> Vec<ExtensionCommand> {
+                vec![mut_hidden_cmd(), undeclared_hidden_cmd()]
+            }
+            async fn execute_command(
+                &self,
+                _command: &str,
+                _args: &serde_json::Value,
+            ) -> neomind_core::extension::system::Result<serde_json::Value> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"ok": true}))
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+
+        let ext: DynExtension = Arc::new(tokio::sync::RwLock::new(Box::new(Ext {
+            calls: calls.clone(),
+        })));
+        state
+            .extensions
+            .registry
+            .register(id.into(), ext)
+            .await
+            .unwrap();
+        state.extensions.store.save(&base_record(id)).unwrap();
+
+        for cmd_name in ["delete_records", "legacy_cmd"] {
+            let err = prepare_or_consume_extension_invoke_inner(
+                &state,
+                id,
+                cmd_name,
+                &json!({}),
+                None,
+                ExtensionCallerKind::AgentRuntime,
+                true,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN, "cmd={cmd_name}");
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }
