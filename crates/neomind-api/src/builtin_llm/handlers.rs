@@ -1283,6 +1283,8 @@ pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, 
     let mut vision_weights: Vec<String> = Vec::new();
     let mut audio_rknns: Vec<String> = Vec::new();
     let mut tokenizers: Vec<String> = Vec::new();
+    let mut hf_tokenizers: Vec<String> = Vec::new();
+    let mut calibrations: Vec<String> = Vec::new();
     let mut embeds: Vec<String> = Vec::new();
     let mut ropes: Vec<String> = Vec::new();
 
@@ -1317,6 +1319,10 @@ pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, 
             }
         } else if lower.ends_with(".gguf") {
             tokenizers.push(name);
+        } else if lower == "tokenizer.json" {
+            hf_tokenizers.push(name);
+        } else if lower == "calibration.json" {
+            calibrations.push(name);
         } else if lower.ends_with(".bin") {
             embeds.push(name);
         } else if lower.ends_with(".safetensors") {
@@ -1343,13 +1349,20 @@ pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, 
     let weight = pick_preferred(weights, "model.weight", ".weight")
         .ok_or_else(|| format!("missing *.weight file in {}", dir.display()))?;
     let tokenizer = pick_preferred(tokenizers, "tokenizer.gguf", "tokenizer")
-        .ok_or_else(|| format!("missing tokenizer *.gguf in {}", dir.display()))?;
+        .or_else(|| pick_preferred(hf_tokenizers, "tokenizer.json", "tokenizer"))
+        .ok_or_else(|| {
+            format!(
+                "missing tokenizer *.gguf or tokenizer.json in {}",
+                dir.display()
+            )
+        })?;
     let embed = pick_preferred(embeds, "embed.bin", "embed")
         .ok_or_else(|| format!("missing embedding *.bin in {}", dir.display()))?;
     let rope = pick_preferred(ropes, "rope.safetensors", "rope");
     let vision = pick_preferred(vision_rknns, "vision.rknn", "vision");
     let vision_weight = pick_preferred(vision_weights, "vision.weight", "vision");
     let audio = pick_preferred(audio_rknns, "audio.rknn", "audio");
+    let calibration = pick_preferred(calibrations, "calibration.json", "calibration");
 
     let file_entry = |file_name: String, role: &str| -> ModelPackageFile {
         let size_bytes = std::fs::metadata(dir.join(&file_name))
@@ -1383,6 +1396,9 @@ pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, 
     }
     if let Some(audio_name) = audio {
         out.push(file_entry(audio_name, "audio"));
+    }
+    if let Some(cal_name) = calibration {
+        out.push(file_entry(cal_name, "calibration"));
     }
     Ok(out)
 }
