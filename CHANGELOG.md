@@ -7,13 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.5.4] - 2026-12-23 — Storage quotas & S3 image offloading, extension runtime hardening & SDK 0.9.0, global overlay/settings host, per-turn overrides & RKNN3 eligibility
+## [1.5.4] - 2026-12-25 — System One decision foundation, SDK 0.9.1, llama.cpp b13683 / RKNN3 v0.5.6, storage quotas & S3 offloading, extension runtime hardening & RKNN3 auto-detection
 
-Patch release following `v1.5.3`. Adds storage quotas, disk watermark protection, and S3-compatible image offloading, hardens the extension runtime with atomic `.nep` upgrades, an extension-to-skill bridge, and `neomind-extension-sdk` **0.9.0**, expands the extension host with persistent global overlays, embedded Settings tabs, and page i18n, introduces generic opt-in per-turn `TurnOverrides` and cross-client `stream_resync` for extension-driven chat sessions, adds a per-turn same-URL `web_fetch` circuit breaker, hardens isolated extension process-group reaping, `ShellTool` dynamic port resolution, and RKNN3 hardware eligibility checks, and refines the built-in LLM management UI. Workspace/Web/Tauri/OpenAPI at **1.5.4** (SDK **0.9.0**, `.nep` **v3**).
+Patch release following `v1.5.3`. Introduces the System One (`/v1/systemone`) decision foundation, built-in decision companion (`:29395`, GGUF + RKNN3), and external decision-only backend probing & UI; exposes `llm_decision` and `llm_backend_list` extension capabilities alongside `neomind-extension-sdk` **0.9.1**; upgrades `llama.cpp` pins to **b13683** and RKNN3 runtime to **v0.5.6**; adds RKNN/RKNN3 & custom extension hardware variant auto-detection, marketplace source presets with pre-save connectivity/SSRF verification, explicit `secret` extension config flags, JS Transform `__deviceId`, storage quotas/disk watermark protection/S3 image offloading, atomic `.nep` upgrades, extension-to-skill bridge, persistent global overlays & embedded Settings tabs, generic opt-in per-turn `TurnOverrides`, cross-client `stream_resync`, and per-turn `web_fetch` circuit breaking. Workspace/Web/Tauri/OpenAPI at **1.5.4** (SDK **0.9.1**, `.nep` **v3**).
 
 ### Added
-- **Extension runtime hardening, atomic upgrades, extension-to-skill bridge & SDK `0.9.0` (`neomind-extension-sdk`, `neomind-extension-runner`, `neomind-core`, `neomind-storage`, `neomind-agent`, `neomind-api`, `neomind-cli-ops`, `web/`)**:
-  - Upgraded `neomind-extension-sdk` to **0.9.0** adding the `message` capability, IPC routing/types refinements, and shared `utils` helpers.
+- **System One (`/v1/systemone`) decision foundation, built-in companion & UI (`neomind-core`, `neomind-storage`, `neomind-agent`, `neomind-api`, `web/`)**:
+  - Added `neomind-core::decision` primitives (`noul`, `choice`, `score`), order-preserving `IndexMap` questions/criteria, `truncate_state_for_ctx`, `SystemOneClient`, and `POST /api/llm/decision`.
+  - Added built-in decision companion lifecycle (`builtin-decision-*`, port `:29395`, GGUF + RKNN3 `--mode decision` / `--decision-temp`, watchdog self-healing, `decision_only` restart scope) and external decision-only backend capability probing (`GET /v1/models` `output_modalities: ["decisions"]`) while blocking decision-only backends from becoming the active chat model.
+  - Added monochrome decision companion UI across `BuiltinLlmSection`, `DecisionCompanionDialog`, `WizardDecisionCompanionSection`, and external `llamacpp` instance lists.
+- **Extension `llm_decision` / `llm_backend_list` capabilities & SDK `0.9.1` (`neomind-extension-sdk`, `neomind-extension-runner`, `neomind-core`, `neomind-api`)**:
+  - Exposed `llm_decision` and `llm_backend_list` capabilities to isolated extensions, hardened `llm_complete`, and published `neomind-extension-sdk` **0.9.1** with typed `capabilities::llm` helpers (`complete`, `decide`, `list_backends` + `*_sync` wrappers).
+  - Upgraded from `0.8.1` → `0.9.0` (adding `message` capability, IPC routing/types refinements, shared `utils` helpers, and explicit `secret` config flag) → `0.9.1`.
+- **RKNN/RKNN3 auto-detection & custom extension hardware variants (`neomind-core`, `neomind-api`)**:
+  - Added `neomind_core::extension::accel` platform/variant detection for `rknn`, `rknn3` (fallback directly to CPU, never ABI-incompatible `rknn`), and validated custom slugs via `NEOMIND_EXTENSION_VARIANT`.
+- **Marketplace source presets & pre-save URL verification (`neomind-api`, `web/`)**:
+  - Added marketplace source preset dropdown with custom URL input, `/main` normalization, redacted logging, and admin-only `POST /api/settings/market/test` connectivity + multi-hop SSRF/DNS-pinned probe before saving.
+- **Extension diagnostics, explicit secret config flag & JS Transform `__deviceId` (`neomind-extension-sdk`, `neomind-core`, `neomind-api`, `web/`)**:
+  - Added explicit `secret` flag on extension config parameters (`ParameterDefinition`), runtime diagnostics panel in `ExtensionDetailsDialog`, and global `__deviceId` injection in JS transforms so device-type/global transforms can tag records per physical device.
+- **Extension runtime hardening, atomic upgrades & extension-to-skill bridge (`neomind-extension-sdk`, `neomind-extension-runner`, `neomind-core`, `neomind-storage`, `neomind-agent`, `neomind-api`, `neomind-cli-ops`, `web/`)**:
   - Hardened isolated extension lifecycle with atomic `.nep` package upgrades, improved extension metrics and marketplace handling, and an extension-to-skill bridge (`skills/extension_skill.rs`) surfaced through `skill_tool`, `ChatComposer`, and `MessageAttachments` (`extension` / `info` badges).
 - **Storage quotas, disk watermark guard & S3-compatible image offloading (`neomind-core`, `neomind-storage`, `neomind-devices`, `neomind-agent`, `neomind-api`, `neomind-cli-ops`, `web/`)**:
   - Centralized `NEOMIND_IMAGES_DIR` resolution in `neomind_core::paths` (`images_dir`, `images_dir_for`, `paths_refer_to_same_dir`, `path_is_inside_dir`, `canonicalize_or_ancestor`) across devices, agent, API, and CLI.
@@ -29,24 +41,35 @@ Patch release following `v1.5.3`. Adds storage quotas, disk watermark protection
   - Added `WebFetchTurnTracker` and `normalize_fetch_url` in `agent/streaming/dedup.rs` (wired alongside `web_search_tracker` in `stream_core/{state,tool_batch}.rs`) to block repeated fetches of an already-succeeded `(normalized_url, format)` pair and cap total attempts per normalized URL at `2` per turn.
 
 ### Changed
+- **Runtime version bumps (`neomind-core`, `Dockerfile`, `README*.md`)**:
+  - Bumped `llama.cpp` runtime pins across server/Dockerfile/CI/docs to **`b13683`** and RKNN3 runtime pin to **`v0.5.6`** (with verified release assets on `NeoMind-Runtimes`).
+- **Native-only extensions & Tauri drag-drop (`neomind-core`, `web/src-tauri`)**:
+  - Removed legacy WASM extension package fallback (native binaries only; explicit error when only `wasm` is packaged) and disabled Tauri native `dragDropEnabled` so web drag-and-drop handlers receive events directly.
 - **Built-in LLM card, RKNN3 eligibility & runtime channel status (`neomind-api`, `web/`)**:
-  - Refined `BuiltinLlmSection`, `ProviderCardsGrid`, and `UnifiedLLMBackendsTab` layouts with bilingual `plugins.json` keys and unit tests (`UnifiedLLMBackendsTab.test.tsx`).
+  - Refined `BuiltinLlmSection`, `ProviderCardsGrid`, and `UnifiedLLMBackendsTab` layouts with bilingual `plugins.json` keys and split unit tests.
   - Split `rk3572` / `rk1828` RKNN3 target-hardware eligibility checks and messages, stopped RKNN3 hosts from falling back to GGUF default model IDs, and distinguished `unchecked` vs `unreachable` runtime channel states with diagnostic reasons (`builtin_llm/{catalog,handlers,runtime_manager}.rs`).
 - **Eval archive & contract hardening (`eval/`, `docs/`)**:
-  - Archived `v1.5.3` `Spark-X2.6-1.7B` and `Spark-X2.6-4B` evaluation baselines and tightened eval path-rigidity contracts (`eval/lib/state_query.py`, `eval/shard_run.py`).
+  - Archived `v1.5.3` `Spark-X2.6-1.7B` and `Spark-X2.6-4B` evaluation baselines, split `hard77` text/VLM suites, hardened compact retry, normalized multi-turn scoring, and tightened eval path-rigidity contracts (`eval/lib/state_query.py`, `eval/shard_run.py`).
 
 ### Fixed
-- **Isolated extension process-group orphan reaping & chunk log storm (`neomind-core`, `neomind-api`)**:
+- **Dashboard widget schemas, `web_fetch` errors & extension UI polish (`neomind-api`, `neomind-agent`, `neomind-cli-ops`, `web/`)**:
+  - Aligned built-in dashboard widget schemas, prioritized `config` over `display`, warned on unknown patch keys, and normalized extension widget size constraints (`dashboards.rs`, `frontend_components.rs`, `DynamicRegistry.ts`).
+  - Surfaced HTTP error body excerpts in `web_fetch` and canonicalized root/redirect URL deduplication (`dedup.rs`, `web_fetch.rs`).
+  - Aligned extension data-change event routing, config param DTO, bundle epoch query, removed hardcoded market URLs, and enforced uniform card heights across marketplace grid rows.
+- **Isolated extension process-group orphan reaping, event-channel test race & chunk log storm (`neomind-core`, `neomind-extension-runner`, `neomind-api`)**:
   - Placed isolated extension runners in dedicated Unix process groups (`process_group(0)`), switched forced kills to `kill_process_tree` (`SIGKILL` on `-pgid`), swept remaining grandchildren on unexpected exit (`!stopping`) and async graceful `stop()` with fast `ESRCH` return and `SIGTERM` → `SIGKILL` escalation (`isolated/process.rs`), and added `tracing::debug!` logging on `ClientMessage::Control` forwarding errors (`extension_stream.rs`).
   - Downgraded `AgentStreamChunk` forwarding logs from `info!` to `trace!` (`extension_event_subscription.rs`).
+  - Merged global `EVENT_TX` unit tests in `neomind-extension-runner/src/ipc_routing.rs` into deterministic `test_event_channel_lifecycle` to eliminate parallel test races.
 - **Extension chat session owner, `ShellTool` port resolution & Semantic Stop Gate phatic handling (`neomind-agent`, `neomind-api`)**:
   - Fixed `ChatSessionOpen` `created` detection for stale/deleted `session_id` (`existing != Some(session_id.as_str())`) while preserving existing user owners (`capability_providers.rs`).
   - Added `ShellTool::resolve_api_base()` reading `NEOMIND_API_BASE` → `neomind_core::advertise::http_listen_port()` to prevent `401 Unauthorized` when running on non-9375 ports (`toolkit/shell/exec.rs`, `dispatch.rs`).
   - Skipped Semantic Stop Gate for pure greetings/thanks/farewells while keeping affirmative confirmation phrases (`"好的"`/`"ok"`) gated (`turn_policy.rs`, `no_tool_reply.rs`).
+- **Frontend i18n & router test hygiene (`web/`)**:
+  - Added missing `common:ok` translation key in EN/ZH locales (`ExtensionOverlayHost.tsx`) and wrapped `ExtensionsSettingsTab.test.tsx` in `<MemoryRouter>` for `ExtensionDetailsDialog`'s `useNavigate()`.
 
 ### Verification
-- **Version, changelog, lockfile & drift gates**: `node scripts/sync-version.js --dry-run` (all at `v1.5.4`), `python3 scripts/extract_changelog.py --version 1.5.4 --check`, `bash -n scripts/verify-upgrade.sh`, `bash -n scripts/install.sh`, `check_skill_cli_drift.py` + `skill_cli_drift` (`2/2`), `check_skill_flag_syntax.py` (`677` commands, `0` problems), `check_cli_api_drift.py` (`0` orphans), and `eval/check_cli_drift.py` (`2384` expectations / `31` domains / `27` widgets, `0` drift).
-- **Rust, Tauri & Web gates (debug only)**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `web/src-tauri` `cargo test --locked`, `neomind-core` (`isolated::process` `16/16`, `extension_event_subscription` `3/3`), `neomind-agent` (`dedup` `19/19`, `max_tokens_cap` `1/1`, `backend_binding_snapshot` `1/1`, `resolve_api_base` `1/1`, `stream_core` `42/42`, `turn_policy` `14/14`, `--features llamacpp` `backend_request_tests` `2/2`), `neomind-api` (`builtin_llm` `138/138`, `capability_providers` `14/14`), and Web `eslint` (`0` errors / `0` warnings), `tsc --noEmit`, `vitest` (`152` files / `979` tests), and `npm run build`.
+- **Version, changelog, lockfile & drift gates**: `node scripts/sync-version.js --dry-run` (all at `v1.5.4`), `python3 scripts/check_llama_pin_sync.py` (`b13683`, `4` sites), `python3 scripts/extract_changelog.py --version 1.5.4 --check`, `bash -n scripts/verify-upgrade.sh scripts/install.sh`, `check_skill_cli_drift.py` + `skill_cli_drift`, `check_skill_flag_syntax.py` (`677` commands, `0` problems), `check_cli_api_drift.py` (`0` orphans), and `eval/check_cli_drift.py` (`2384` expectations / `31` domains / `27` widgets, `0` drift).
+- **Rust, Tauri & Web gates (`scripts/verify-all.sh`, `ALL GATES GREEN`)**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `live-eval` compile check, `cargo test --workspace --locked --features neomind-agent/test-utils` (`5656` passed, `0` failed, `58` ignored), isolated extension IPC E2E (`4/4`), `web/src-tauri` `cargo check --locked` & `cargo test --locked` (`4/4`), Web `eslint` (`0` errors / `0` warnings), `tsc --noEmit`, `build:check` (entry+preload `283 / 380 KB gzip`, chat cold-start `590 / 720 KB gzip`), and `vitest` (`155` files / `995` tests passed).
 
 ---
 
