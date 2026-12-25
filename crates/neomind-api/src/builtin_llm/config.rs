@@ -410,12 +410,11 @@ impl WatchdogRecovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
 
-    /// 环境变量是进程全局的,并行测试会互相踩;用模块级锁串行化。
+    /// 环境变量是进程全局的，与 handlers / runtime_manager 共用同一把锁避免并行互踩。
     fn env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
+        super::super::handlers::builtin_llm_test_serial()
     }
 
     #[test]

@@ -6047,6 +6047,7 @@ mod tests {
         };
         let prev_main = pin("NEOMIND_BUILTIN_LLM_PORT");
         let prev_vlm = pin("NEOMIND_BUILTIN_VLM_PORT");
+        let prev_decision = pin("NEOMIND_BUILTIN_DECISION_PORT");
 
         let dir = temp_data_dir("stop-flag");
         let overrides_path = dir.join("builtin_engine.json");
@@ -6097,6 +6098,7 @@ mod tests {
         for (var, prev) in [
             ("NEOMIND_BUILTIN_LLM_PORT", prev_main),
             ("NEOMIND_BUILTIN_VLM_PORT", prev_vlm),
+            ("NEOMIND_BUILTIN_DECISION_PORT", prev_decision),
         ] {
             match prev {
                 // SAFETY: Test-scoped environment override serialized within the test harness.

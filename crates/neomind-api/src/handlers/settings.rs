@@ -1117,11 +1117,14 @@ pub async fn update_market_source_handler(
     }
 
     use neomind_storage::SettingsStore;
-    let store = SettingsStore::open_default()
-        .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
+    let open_store = || {
+        SettingsStore::open_default()
+            .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))
+    };
 
     let raw_trimmed = req.market_url.trim().trim_end_matches('/');
     if raw_trimmed.is_empty() {
+        let store = open_store()?;
         // Reset: drop the saved override entirely.
         let _ = store.save("extension_market_url", "");
         tracing::info!(admin = %admin.username, "Extension marketplace source reset to default");
@@ -1159,6 +1162,7 @@ pub async fn update_market_source_handler(
             };
         }
 
+        let store = open_store()?;
         store
             .save("extension_market_url", &trimmed)
             .map_err(|e| ErrorResponse::internal(format!("Failed to save market source: {}", e)))?;
@@ -1181,6 +1185,7 @@ pub async fn update_market_source_handler(
 
     crate::handlers::extensions::validate_market_url(&trimmed).await?;
 
+    let store = open_store()?;
     store
         .save("extension_market_url", &trimmed)
         .map_err(|e| ErrorResponse::internal(format!("Failed to save market source: {}", e)))?;
@@ -1987,7 +1992,11 @@ mod s2_4_tests {
                 .expect_err(&format!(
                     "must reject private URL: {bad_url} (skip_verify={skip_verify})"
                 ));
-                assert_eq!(err.status, StatusCode::BAD_REQUEST);
+                assert_eq!(
+                    err.status,
+                    StatusCode::BAD_REQUEST,
+                    "unexpected status for {bad_url} (skip_verify={skip_verify}): {err:?}"
+                );
             }
         }
     }
