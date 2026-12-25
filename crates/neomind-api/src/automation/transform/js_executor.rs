@@ -8,7 +8,8 @@ use crate::automation::error::{AutomationError, Result};
 use serde_json::Value;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use neomind_core::event::MetricValue;
 
@@ -27,8 +28,45 @@ fn boa_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
 const BOA_LOOP_ITERATION_LIMIT: u64 = 200_000;
 /// Hard recursion depth ceiling per Boa transform invocation.
 const BOA_RECURSION_LIMIT: usize = 128;
-/// Per-call timeout for pre-executed `extensions.invoke(...)` calls.
-const EXTENSION_INVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Default per-call timeout for live `extensions.invoke(...)` calls.
+const DEFAULT_EXTENSION_INVOKE_TIMEOUT_SECS: u64 = 60;
+/// Default total time budget across all `extensions.invoke(...)` calls in one transform run.
+const DEFAULT_EXTENSION_TOTAL_BUDGET_SECS: u64 = 120;
+/// Default maximum number of `extensions.invoke(...)` calls allowed in one transform run.
+const DEFAULT_MAX_EXTENSION_INVOKES: usize = 8;
+
+/// Safety limits for synchronous `extensions.invoke(...)` calls inside Boa JS.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InvokeGuardrails {
+    pub per_call_timeout: Duration,
+    pub total_budget: Duration,
+    pub max_calls: usize,
+}
+
+impl InvokeGuardrails {
+    fn from_env() -> Self {
+        let per_call_secs = std::env::var("NEOMIND_TRANSFORM_INVOKE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_EXTENSION_INVOKE_TIMEOUT_SECS)
+            .clamp(1, 300);
+        let budget_secs = std::env::var("NEOMIND_TRANSFORM_INVOKE_BUDGET_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_EXTENSION_TOTAL_BUDGET_SECS.max(per_call_secs))
+            .clamp(1, 600);
+        let max_calls = std::env::var("NEOMIND_TRANSFORM_MAX_INVOKES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(DEFAULT_MAX_EXTENSION_INVOKES)
+            .clamp(1, 32);
+        Self {
+            per_call_timeout: Duration::from_secs(per_call_secs),
+            total_budget: Duration::from_secs(budget_secs),
+            max_calls,
+        }
+    }
+}
 
 /// Escape a string for safe embedding as a JavaScript property-access key.
 ///
@@ -40,151 +78,11 @@ pub(crate) fn js_string_literal(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-/// Params argument of `extensions.invoke(...)` after host-side parsing.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum InvokeParams {
-    /// Valid JSON object / value body.
-    Json(Value),
-    /// Non-JSON `{...}` body — evaluate as a JS expression in-context.
-    JsExpr(String),
-    /// Missing / unparsable params → empty object.
-    Empty,
-}
-
-impl InvokeParams {
-    pub(crate) fn into_value_or_expr(self) -> (Value, Option<String>) {
-        match self {
-            InvokeParams::Json(v) => (v, None),
-            InvokeParams::JsExpr(s) => (serde_json::json!({}), Some(s)),
-            InvokeParams::Empty => (serde_json::json!({}), None),
-        }
-    }
-}
-
-/// Parse `extensions.invoke(ext_id, command, params)` argument list after `(`.
-///
-/// Walks with [`str::char_indices`] so CJK extension IDs never mix char
-/// offsets into byte slices (the old `chars().nth(parse_pos)` +
-/// `after_open[start..end]` path panicked on multi-byte IDs).
-pub(crate) fn parse_extensions_invoke_args(
-    after_open: &str,
-) -> Option<(String, String, InvokeParams)> {
-    let mut iter = after_open.char_indices().peekable();
-
-    // Skip leading whitespace.
-    while matches!(iter.peek(), Some((_, c)) if c.is_whitespace()) {
-        iter.next();
-    }
-
-    let (_, quote) = iter.next()?;
-    if quote != '\'' && quote != '"' {
-        return None;
-    }
-    let ext_start = iter.peek().map(|(i, _)| *i).unwrap_or(after_open.len());
-    let mut ext_end = ext_start;
-    let mut found_ext_close = false;
-    for (i, c) in iter.by_ref() {
-        if c == quote {
-            ext_end = i;
-            found_ext_close = true;
-            break;
-        }
-    }
-    if !found_ext_close {
-        return None;
-    }
-    let ext_id = after_open[ext_start..ext_end].to_string();
-
-    // Skip whitespace / comma before command.
-    while matches!(iter.peek(), Some((_, c)) if c.is_whitespace() || *c == ',') {
-        iter.next();
-    }
-
-    let (_, cmd_quote) = iter.next()?;
-    if cmd_quote != '\'' && cmd_quote != '"' {
-        return None;
-    }
-    let cmd_start = iter.peek().map(|(i, _)| *i).unwrap_or(after_open.len());
-    let mut cmd_end = cmd_start;
-    let mut found_cmd_close = false;
-    for (i, c) in iter.by_ref() {
-        if c == cmd_quote {
-            cmd_end = i;
-            found_cmd_close = true;
-            break;
-        }
-    }
-    if !found_cmd_close {
-        return None;
-    }
-    let cmd_str = after_open[cmd_start..cmd_end].to_string();
-
-    // Skip whitespace / comma before params.
-    while matches!(iter.peek(), Some((_, c)) if c.is_whitespace() || *c == ',') {
-        iter.next();
-    }
-
-    let params = match iter.peek().copied() {
-        Some((_, '{')) => {
-            let mut brace_count = 0isize;
-            let params_start = iter.peek().map(|(i, _)| *i).unwrap_or(after_open.len());
-            let mut params_end = params_start;
-            let mut closed = false;
-            for (i, c) in iter.by_ref() {
-                match c {
-                    '{' => brace_count += 1,
-                    '}' => {
-                        brace_count -= 1;
-                        if brace_count == 0 {
-                            params_end = i + c.len_utf8();
-                            closed = true;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !closed || params_end <= params_start + 1 {
-                InvokeParams::Empty
-            } else {
-                let params_str = after_open[params_start + 1..params_end - 1].trim();
-                if params_str.is_empty() {
-                    InvokeParams::Empty
-                } else if let Ok(v) = serde_json::from_str::<Value>(&format!("{{{}}}", params_str))
-                {
-                    // Wrap back into object — body was the inside of `{...}`.
-                    InvokeParams::Json(v)
-                } else if let Ok(v) = serde_json::from_str(params_str) {
-                    InvokeParams::Json(v)
-                } else {
-                    InvokeParams::JsExpr(params_str.to_string())
-                }
-            }
-        }
-        Some((_, q)) if q == '\'' || q == '"' => {
-            let _ = iter.next();
-            let str_start = iter.peek().map(|(i, _)| *i).unwrap_or(after_open.len());
-            let mut str_end = str_start;
-            let mut closed = false;
-            for (i, c) in iter.by_ref() {
-                if c == q {
-                    str_end = i;
-                    closed = true;
-                    break;
-                }
-            }
-            if !closed {
-                InvokeParams::Empty
-            } else if let Ok(s) = serde_json::from_str::<Value>(&after_open[str_start..str_end]) {
-                InvokeParams::Json(s)
-            } else {
-                InvokeParams::Empty
-            }
-        }
-        _ => InvokeParams::Empty,
-    };
-
-    Some((ext_id, cmd_str, params))
+fn json_to_js_value(
+    value: &Value,
+    context: &mut boa_engine::context::Context,
+) -> boa_engine::JsResult<boa_engine::JsValue> {
+    boa_engine::JsValue::from_json(value, context)
 }
 
 /// Outcome of a JavaScript transform run.
@@ -311,6 +209,8 @@ impl JsTransformExecutor {
             extension_registry,
             mode,
             false,
+            tokio::runtime::Handle::try_current().ok(),
+            InvokeGuardrails::from_env(),
         )
     }
 
@@ -325,12 +225,38 @@ impl JsTransformExecutor {
         extension_registry: Option<Arc<ExtensionRegistry>>,
         mode: crate::automation::transform::TransformExecutionMode,
     ) -> Result<JsTransformOutput> {
+        Self::execute_async_with_guardrails(
+            code,
+            input,
+            output_prefix,
+            device_id,
+            timestamp,
+            extension_registry,
+            mode,
+            InvokeGuardrails::from_env(),
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_async_with_guardrails(
+        code: String,
+        input: Value,
+        output_prefix: String,
+        device_id: String,
+        timestamp: i64,
+        extension_registry: Option<Arc<ExtensionRegistry>>,
+        mode: crate::automation::transform::TransformExecutionMode,
+        guardrails: InvokeGuardrails,
+    ) -> Result<JsTransformOutput> {
         let _permit = boa_semaphore().clone().acquire_owned().await.map_err(|_| {
             AutomationError::TransformError {
                 operation: "JsTransform".to_string(),
                 message: "JS executor semaphore closed".to_string(),
             }
         })?;
+        // Capture Tokio handle BEFORE entering spawn_blocking (blocking pool threads
+        // do not have an entered runtime context, so Handle::try_current() returns Err there).
+        let runtime_handle = tokio::runtime::Handle::try_current().ok();
 
         tokio::task::spawn_blocking(move || {
             Self::execute_sync(
@@ -342,6 +268,8 @@ impl JsTransformExecutor {
                 extension_registry.as_ref(),
                 mode,
                 true,
+                runtime_handle,
+                guardrails,
             )
         })
         .await
@@ -360,6 +288,8 @@ impl JsTransformExecutor {
         extension_registry: Option<&Arc<ExtensionRegistry>>,
         mode: crate::automation::transform::TransformExecutionMode,
         on_blocking_thread: bool,
+        runtime_handle: Option<tokio::runtime::Handle>,
+        guardrails: InvokeGuardrails,
     ) -> Result<JsTransformOutput> {
         use boa_engine::{
             JsNativeError, JsValue, Source, context::Context, js_string,
@@ -530,234 +460,177 @@ impl JsTransformExecutor {
                 })?;
         }
 
-        // Pre-execute extension calls if registry is provided
-        // We parse the code for extensions.invoke() calls, execute them asynchronously,
-        // and inject the results into the JS context before running user code
-        let mut extension_results: std::collections::HashMap<String, Value> =
-            std::collections::HashMap::new();
-
+        // Live synchronous bridge for `extensions.invoke(ext_id, command, params)`.
+        // Executes on-demand only when JS actually evaluates the call, enabling
+        // conditional multi-model chaining (`if`/`for`), dynamic params/ROIs, and
+        // repeated calls to the same `(ext_id, command)` without key collisions.
         if let Some(registry) = extension_registry.filter(|_| {
             !matches!(
                 mode,
                 crate::automation::transform::TransformExecutionMode::DryRun
             )
         }) {
-            // Try to get current tokio runtime handle
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                // Parse code for extension invocations using simple string matching
-                // Pattern: extensions.invoke('ext_id', 'command', {...})
-                let mut pending_calls: Vec<(String, String, Value)> = Vec::new();
+            let registry = registry.clone();
+            let call_count = Arc::new(AtomicUsize::new(0));
+            let started_at = Instant::now();
 
-                // Simple parser for extensions.invoke calls
-                let code_str = code;
-                let mut search_start = 0;
+            // SAFETY: captures contain only Arc/Handle/Copy Rust values — nothing GC-traceable.
+            let invoke_fn = unsafe {
+                boa_engine::NativeFunction::from_closure(
+                    move |_this, args: &[JsValue], ctx: &mut Context| {
+                        let ext_id = args
+                            .first()
+                            .and_then(|v| v.as_string())
+                            .map(|s| s.to_std_string_escaped())
+                            .unwrap_or_default();
+                        let command = args
+                            .get(1)
+                            .and_then(|v| v.as_string())
+                            .map(|s| s.to_std_string_escaped())
+                            .unwrap_or_default();
+                        if ext_id.trim().is_empty() || command.trim().is_empty() {
+                            return json_to_js_value(
+                                &serde_json::json!({
+                                    "error": "extensions.invoke requires non-empty (extension_id, command, [params])"
+                                }),
+                                ctx,
+                            );
+                        }
 
-                while let Some(invoke_pos) = code_str[search_start..].find("extensions.invoke") {
-                    let full_invoke_pos = search_start + invoke_pos;
-                    let remaining = &code_str[full_invoke_pos..];
-
-                    // Find opening parenthesis
-                    if let Some(open_pos) = remaining.find('(') {
-                        let after_open = &remaining[open_pos + 1..];
-                        let mut found_calls = false;
-
-                        if let Some((ext_id, cmd_str, params_kind)) =
-                            parse_extensions_invoke_args(after_open)
-                        {
-                            let (mut params_val, js_expr) = params_kind.into_value_or_expr();
-                            if let Some(params_str) = js_expr {
-                                // Fallback: evaluate as JavaScript expression
-                                // (input_raw, __imageData, etc. are already in context)
-                                let eval_expr = format!("JSON.stringify({{{}}})", params_str);
-                                match context.eval(Source::from_bytes(eval_expr.as_bytes())) {
-                                    Ok(val) => {
-                                        if let Some(s) = val.as_string() {
-                                            let std_str = s.to_std_string_escaped();
-                                            if let Ok(v) = serde_json::from_str::<Value>(&std_str) {
-                                                params_val = v;
-                                            }
+                        let params_val = match args.get(2) {
+                            None => serde_json::json!({}),
+                            Some(v) if v.is_undefined() || v.is_null() => serde_json::json!({}),
+                            Some(v) => {
+                                if let Some(s) = v.as_string() {
+                                    let raw = s.to_std_string_escaped();
+                                    serde_json::from_str::<Value>(&raw)
+                                        .unwrap_or_else(|_| serde_json::json!({}))
+                                } else {
+                                    match v.to_json(ctx) {
+                                        Ok(Some(json_val)) => json_val,
+                                        Ok(None) => serde_json::json!({}),
+                                        Err(e) => {
+                                            return json_to_js_value(
+                                                &serde_json::json!({
+                                                    "error": format!("Invalid extension invoke params: {e}")
+                                                }),
+                                                ctx,
+                                            );
                                         }
                                     }
-                                    Err(e) => {
-                                        tracing::debug!(
-                                            "Failed to evaluate extension params as JS: {}",
-                                            e
-                                        );
-                                    }
                                 }
                             }
-                            pending_calls.push((ext_id, cmd_str, params_val));
-                            found_calls = true;
+                        };
+
+                        let prev = call_count.fetch_add(1, Ordering::SeqCst);
+                        if prev >= guardrails.max_calls {
+                            tracing::warn!(
+                                extension_id = %ext_id,
+                                command = %command,
+                                max_calls = guardrails.max_calls,
+                                "Transform extension invoke blocked: call limit exceeded"
+                            );
+                            return json_to_js_value(
+                                &serde_json::json!({
+                                    "error": format!(
+                                        "Extension call limit exceeded (max {} calls per transform)",
+                                        guardrails.max_calls
+                                    )
+                                }),
+                                ctx,
+                            );
                         }
 
-                        if found_calls {
-                            // Move past this invocation
-                            if let Some(close_pos) = remaining[open_pos..].find(')') {
-                                search_start = full_invoke_pos + open_pos + close_pos + 1;
-                            } else {
-                                break;
-                            }
-                        } else {
-                            search_start = full_invoke_pos + 1;
+                        let remaining =
+                            guardrails.total_budget.saturating_sub(started_at.elapsed());
+                        if remaining.is_zero() {
+                            tracing::warn!(
+                                extension_id = %ext_id,
+                                command = %command,
+                                budget_secs = guardrails.total_budget.as_secs(),
+                                "Transform extension invoke blocked: total budget exceeded"
+                            );
+                            return json_to_js_value(
+                                &serde_json::json!({
+                                    "error": format!(
+                                        "Extension total invoke budget exceeded ({}s)",
+                                        guardrails.total_budget.as_secs()
+                                    )
+                                }),
+                                ctx,
+                            );
                         }
-                    } else {
-                        search_start = full_invoke_pos + 1;
-                    }
-                }
 
-                // Execute all pending extension calls
-                if !pending_calls.is_empty() {
-                    let registry = registry.clone();
-
-                    let run_calls = async move {
-                        let mut results_map = std::collections::HashMap::new();
-
-                        for (ext_id, cmd_str, params_val) in pending_calls {
+                        let effective_timeout = guardrails.per_call_timeout.min(remaining);
+                        let result_val = if let Some(handle) = runtime_handle.as_ref() {
                             tracing::info!(
-                                "Pre-executing extension call for Transform: {}::{} with params keys: {:?}",
-                                ext_id,
-                                cmd_str,
-                                params_val
+                                call_index = prev + 1,
+                                extension_id = %ext_id,
+                                command = %command,
+                                timeout_ms = effective_timeout.as_millis() as u64,
+                                params_keys = ?params_val
                                     .as_object()
                                     .map(|o| o.keys().collect::<Vec<_>>())
-                                    .unwrap_or_default()
+                                    .unwrap_or_default(),
+                                "Executing live extension invoke from Transform JS"
                             );
-
-                            match tokio::time::timeout(
-                                EXTENSION_INVOKE_TIMEOUT,
-                                registry.execute_command(&ext_id, &cmd_str, &params_val),
-                            )
-                            .await
+                            let fut = tokio::time::timeout(
+                                effective_timeout,
+                                registry.execute_command(&ext_id, &command, &params_val),
+                            );
+                            let outcome = if on_blocking_thread {
+                                Some(handle.block_on(fut))
+                            } else if handle.runtime_flavor()
+                                == tokio::runtime::RuntimeFlavor::MultiThread
                             {
-                                Ok(Ok(result)) => {
-                                    tracing::debug!("Extension call result: {:?}", result);
-                                    results_map.insert(format!("{}::{}", ext_id, cmd_str), result);
-                                }
-                                Ok(Err(e)) => {
+                                Some(tokio::task::block_in_place(|| handle.block_on(fut)))
+                            } else {
+                                None
+                            };
+
+                            match outcome {
+                                Some(Ok(Ok(val))) => val,
+                                Some(Ok(Err(e))) => {
                                     tracing::warn!(
-                                        "Extension call failed: {}::{} - {:?}",
-                                        ext_id,
-                                        cmd_str,
-                                        e
+                                        extension_id = %ext_id,
+                                        command = %command,
+                                        error = %e,
+                                        "Transform live extension invoke failed"
                                     );
-                                    results_map.insert(
-                                        format!("{}::{}", ext_id, cmd_str),
-                                        serde_json::json!({ "error": e.to_string() }),
-                                    );
+                                    serde_json::json!({ "error": e.to_string() })
                                 }
-                                Err(_) => {
+                                Some(Err(_)) => {
+                                    let secs = effective_timeout.as_secs().max(1);
                                     tracing::warn!(
-                                        "Extension call timed out after {:?}: {}::{}",
-                                        EXTENSION_INVOKE_TIMEOUT,
-                                        ext_id,
-                                        cmd_str
+                                        extension_id = %ext_id,
+                                        command = %command,
+                                        timeout_secs = secs,
+                                        "Transform live extension invoke timed out"
                                     );
-                                    results_map.insert(
-                                        format!("{}::{}", ext_id, cmd_str),
-                                        serde_json::json!({ "error": "Extension call timed out" }),
-                                    );
+                                    serde_json::json!({
+                                        "error": format!("Extension call timed out after {secs}s")
+                                    })
                                 }
+                                None => serde_json::json!({
+                                    "error": "extensions.invoke requires async or multi-threaded transform execution"
+                                }),
                             }
-                        }
+                        } else {
+                            serde_json::json!({
+                                "error": "extensions.invoke requires an active Tokio runtime"
+                            })
+                        };
 
-                        results_map
-                    };
-
-                    // Inside `spawn_blocking`, we are already on a blocking thread so
-                    // `handle.block_on` is safe directly (calling `block_in_place`
-                    // from a blocking thread would panic).
-                    let results = if on_blocking_thread {
-                        handle.block_on(run_calls)
-                    } else if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
-                    {
-                        tokio::task::block_in_place(|| handle.block_on(run_calls))
-                    } else {
-                        std::collections::HashMap::new()
-                    };
-
-                    extension_results = results;
-                }
-            }
-
-            // Inject extension results into JS context as variables
-            // Also create a global lookup object for extensions.invoke()
-            let mut results_json = serde_json::Map::new();
-            for (key, value) in &extension_results {
-                results_json.insert(key.clone(), value.clone());
-
-                let value_json = serde_json::to_string(value).unwrap_or_default();
-                // Sanitize to a valid JS identifier. The old replace chain
-                // left dots intact: an extension id like `weather.ext`
-                // (this module's own doc example) produced
-                // `const ext_result_weather.ext_get_current = ...` — a JS
-                // SyntaxError that failed the whole transform even when the
-                // user only used the __extension_results__ lookup.
-                let suffix: String = key
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                    .collect();
-                let var_name = format!("ext_result_{}", suffix);
-
-                let inject_code = format!("const {} = {};", var_name, value_json);
-
-                context
-                    .eval(Source::from_bytes(inject_code.as_bytes()))
-                    .map_err(|e| AutomationError::TransformError {
-                        operation: "JsTransform".to_string(),
-                        message: format!("Failed to inject extension result: {}", e),
-                    })?;
-
-                tracing::debug!("Injected extension result as variable: {}", var_name);
-            }
-
-            // Create a global lookup object for extensions.invoke()
-            let results_json_str = serde_json::to_string(&results_json).unwrap_or_default();
-            let lookup_code = format!("const __extension_results__ = {};", results_json_str);
-            context
-                .eval(Source::from_bytes(lookup_code.as_bytes()))
-                .map_err(|e| AutomationError::TransformError {
-                    operation: "JsTransform".to_string(),
-                    message: format!("Failed to inject extension results lookup: {}", e),
-                })?;
-
-            // Provide extensions.invoke() function that looks up pre-computed results
-            let invoke_fn = boa_engine::NativeFunction::from_copy_closure(
-                |_this, args: &[JsValue], context: &mut Context| {
-                    let extension_id = args
-                        .first()
-                        .and_then(|v| v.as_string())
-                        .map(|s| s.to_std_string_escaped())
-                        .unwrap_or_default();
-                    let command = args
-                        .get(1)
-                        .and_then(|v| v.as_string())
-                        .map(|s| s.to_std_string_escaped())
-                        .unwrap_or_default();
-
-                    let key = format!("{}::{}", extension_id, command);
-
-                    // Look up in the global __extension_results__ object
-                    let lookup_code = format!(
-                        "__extension_results__['{}']",
-                        key.replace('\\', "\\\\").replace('\'', "\\'")
-                    );
-                    match context.eval(Source::from_bytes(lookup_code.as_bytes())) {
-                        Ok(val) => Ok(val),
-                        Err(_) => Ok(JsValue::from(js_string!(format!(
-                            "Extension result not found: {}",
-                            key
-                        )))),
-                    }
-                },
-            );
+                        json_to_js_value(&result_val, ctx)
+                    },
+                )
+            };
 
             let invoke_fn_obj = FunctionObjectBuilder::new(context.realm(), invoke_fn)
                 .name("invoke")
                 .length(3)
                 .build();
 
-            // Register extensions.invoke() as a proper object method
-            // Create the `extensions` global object with `invoke` property
             context
                 .register_global_property(
                     js_string!("__extensions_invoke__"),
@@ -769,7 +642,6 @@ impl JsTransformExecutor {
                     message: format!("Failed to register __extensions_invoke__ function: {}", e),
                 })?;
 
-            // Build the extensions object via JS so users can call extensions.invoke(...)
             context
                 .eval(Source::from_bytes(
                     b"const extensions = { invoke: __extensions_invoke__ };",
@@ -778,13 +650,6 @@ impl JsTransformExecutor {
                     operation: "JsTransform".to_string(),
                     message: format!("Failed to create extensions object: {}", e),
                 })?;
-
-            if !extension_results.is_empty() {
-                tracing::debug!(
-                    "Extension invocation support registered in Transform context (pre-execution mode with {} results)",
-                    extension_results.len()
-                );
-            }
         }
 
         // Wrap user code in a function to allow `return` statements
@@ -1033,41 +898,7 @@ impl Default for JsTransformExecutor {
 
 #[cfg(test)]
 mod unicode_safety_tests {
-    use super::{InvokeParams, js_string_literal, parse_extensions_invoke_args};
-    use serde_json::json;
-
-    #[test]
-    fn parse_invoke_cjk_extension_id_uses_byte_safe_indices() {
-        // Multi-byte ID must not panic (old chars().nth + byte slice mix).
-        let after = "'天气扩展', 'get_current', { \"location\": \"北京\" })";
-        let (ext, cmd, params) =
-            parse_extensions_invoke_args(after).expect("CJK invoke args parse");
-        assert_eq!(ext, "天气扩展");
-        assert_eq!(cmd, "get_current");
-        match params {
-            InvokeParams::Json(v) => assert_eq!(v["location"], "北京"),
-            other => panic!("expected Json params, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_invoke_ascii_still_works() {
-        let after = "\"weather.ext\", \"get\", {\"k\": 1})";
-        let (ext, cmd, params) = parse_extensions_invoke_args(after).expect("ascii invoke");
-        assert_eq!(ext, "weather.ext");
-        assert_eq!(cmd, "get");
-        assert_eq!(params, InvokeParams::Json(json!({"k": 1})));
-    }
-
-    #[test]
-    fn parse_invoke_js_expr_params_preserved() {
-        let after = "'ext', 'cmd', { location: input_raw.city })";
-        let (_, _, params) = parse_extensions_invoke_args(after).expect("js expr");
-        match params {
-            InvokeParams::JsExpr(s) => assert!(s.contains("input_raw.city")),
-            other => panic!("expected JsExpr, got {other:?}"),
-        }
-    }
+    use super::js_string_literal;
 
     #[test]
     fn js_string_literal_escapes_quotes_and_backslash() {
@@ -1084,6 +915,297 @@ mod unicode_safety_tests {
         );
         assert!(code.contains(r#"__obj["temp'ure"]"#), "code={code}");
         assert!(!code.contains("__obj['temp'ure']"));
+    }
+}
+
+#[cfg(test)]
+mod live_invoke_tests {
+    use super::{InvokeGuardrails, JsTransformExecutor};
+    use crate::automation::transform::TransformExecutionMode;
+    use neomind_core::event::MetricValue;
+    use neomind_core::extension::registry::ExtensionRegistry;
+    use neomind_core::extension::system::{
+        DynExtension, Extension, ExtensionCommand, ExtensionMetadata, MetricDefinition,
+    };
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    struct RecordingVisionExt {
+        meta: ExtensionMetadata,
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+        fail_msg: Option<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl Extension for RecordingVisionExt {
+        fn metadata(&self) -> &ExtensionMetadata {
+            &self.meta
+        }
+
+        fn metrics(&self) -> Vec<MetricDefinition> {
+            vec![]
+        }
+
+        fn commands(&self) -> Vec<ExtensionCommand> {
+            vec![ExtensionCommand {
+                name: "infer".to_string(),
+                display_name: "Infer".to_string(),
+                description: "Mock vision inference command".to_string(),
+                payload_template: String::new(),
+                parameters: Vec::new(),
+                fixed_values: std::collections::HashMap::new(),
+                samples: Vec::new(),
+                parameter_groups: Vec::new(),
+                ai_exposed: true,
+                effect: Some(neomind_core::extension::system::CommandEffect::ReadOnly),
+                replay_safety: Some(neomind_core::extension::system::CommandReplaySafety::Safe),
+                execution: Some(neomind_core::extension::system::CommandExecutionKind::Immediate),
+            }]
+        }
+
+        async fn execute_command(
+            &self,
+            command: &str,
+            args: &Value,
+        ) -> neomind_core::extension::system::Result<Value> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((command.to_string(), args.clone()));
+            if let Some(ref msg) = self.fail_msg {
+                return Err(
+                    neomind_core::extension::system::ExtensionError::ExecutionFailed(msg.clone()),
+                );
+            }
+            let task = args.get("task").and_then(Value::as_str).unwrap_or("");
+            match task {
+                "open_detect" => {
+                    let has_hit = args
+                        .get("prompts")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .contains("meter");
+                    if has_hit {
+                        Ok(json!({
+                            "skipped": false,
+                            "count": 1,
+                            "image_size": [100, 200],
+                            "detections": [{ "label": "meter", "confidence": 0.9, "bbox": [10, 20, 40, 60] }]
+                        }))
+                    } else {
+                        Ok(json!({ "skipped": false, "count": 0, "detections": [] }))
+                    }
+                }
+                "ocr" => Ok(json!({ "skipped": false, "text": "TEMP 42.5C" })),
+                "decision" => Ok(json!({
+                    "skipped": false,
+                    "triggered": true,
+                    "certainty": 0.88,
+                    "primary_value": true
+                })),
+                _ => Ok(json!({ "echo_task": task, "n": self.calls.lock().unwrap().len() })),
+            }
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    async fn make_registry(
+        ext_id: &str,
+        fail_msg: Option<&str>,
+    ) -> (Arc<ExtensionRegistry>, Arc<Mutex<Vec<(String, Value)>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let registry = Arc::new(ExtensionRegistry::new());
+        let ext: DynExtension = Arc::new(tokio::sync::RwLock::new(Box::new(RecordingVisionExt {
+            meta: ExtensionMetadata::new(ext_id, ext_id, "1.0.0"),
+            calls: calls.clone(),
+            fail_msg: fail_msg.map(str::to_string),
+        })));
+        registry.register(ext_id.to_string(), ext).await.unwrap();
+        (registry, calls)
+    }
+
+    #[tokio::test]
+    async fn live_invoke_conditional_multi_model_chaining_and_dynamic_args() {
+        let (registry, calls) = make_registry("vision-hub-chain", None).await;
+        let code = r#"
+            const det = extensions.invoke('vision-hub-chain', 'infer', {
+                image: __imageData,
+                task: 'open_detect',
+                prompts: input_raw.prompts,
+                save: false
+            });
+            if (!det || det.count === 0) return { stage: 'empty', calls_seen: 1 };
+            const d = det.detections[0];
+            const W = det.image_size[0], H = det.image_size[1];
+            const b = d.bbox;
+            const roi = [[b[0]/W, b[1]/H], [(b[0]+b[2])/W, b[1]/H], [(b[0]+b[2])/W, (b[1]+b[3])/H], [b[0]/W, (b[1]+b[3])/H]];
+            const ocr = extensions.invoke('vision-hub-chain', 'infer', {
+                image: __imageData,
+                task: 'ocr',
+                roi: JSON.stringify(roi),
+                roi_mode: 'crop'
+            });
+            const dec = extensions.invoke('vision-hub-chain', 'infer', {
+                image: __imageData,
+                task: 'decision',
+                instructions: '检查(区域){1}'
+            });
+            return {
+                stage: 'chained',
+                ocr_text: ocr.text,
+                hazard: (dec.triggered && dec.certainty >= 0.7) ? 1 : 0
+            };
+        "#;
+
+        // 1) Empty frame: conditional branch skips stage 2 & 3 (only 1 call executed)
+        let out_empty = JsTransformExecutor::execute_async(
+            code.to_string(),
+            json!({ "prompts": "cat", "image": "data:image/jpeg;base64,AAAA" }),
+            "vh".to_string(),
+            "cam-01".to_string(),
+            100,
+            Some(registry.clone()),
+            TransformExecutionMode::Production,
+        )
+        .await
+        .expect("empty frame transform");
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        let stage_empty = out_empty
+            .metrics
+            .iter()
+            .find(|m| m.metric == "vh.stage")
+            .unwrap();
+        assert_eq!(stage_empty.value, MetricValue::String("empty".to_string()));
+
+        // 2) Hit frame: all 3 calls execute sequentially with dynamic ROI and special chars
+        calls.lock().unwrap().clear();
+        let out_hit = JsTransformExecutor::execute_async(
+            code.to_string(),
+            json!({ "prompts": "person, meter", "image": "data:image/jpeg;base64,BBBB" }),
+            "vh".to_string(),
+            "cam-02".to_string(),
+            200,
+            Some(registry),
+            TransformExecutionMode::Production,
+        )
+        .await
+        .expect("hit frame transform");
+
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 3, "expected 3 chained calls: {recorded:?}");
+        assert_eq!(recorded[0].1["task"], "open_detect");
+        assert_eq!(recorded[1].1["task"], "ocr");
+        let roi_parsed: Value =
+            serde_json::from_str(recorded[1].1["roi"].as_str().expect("roi string")).unwrap();
+        assert_eq!(
+            roi_parsed,
+            json!([[0.1, 0.1], [0.5, 0.1], [0.5, 0.4], [0.1, 0.4]])
+        );
+        assert_eq!(recorded[2].1["task"], "decision");
+        assert_eq!(recorded[2].1["instructions"], "检查(区域){1}");
+
+        assert_eq!(
+            out_hit
+                .metrics
+                .iter()
+                .find(|m| m.metric == "vh.ocr_text")
+                .unwrap()
+                .value,
+            MetricValue::String("TEMP 42.5C".to_string())
+        );
+        assert_eq!(
+            out_hit
+                .metrics
+                .iter()
+                .find(|m| m.metric == "vh.hazard")
+                .unwrap()
+                .value,
+            MetricValue::Float(1.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_invoke_enforces_max_call_limit() {
+        let (registry, calls) = make_registry("vision-hub-limit", None).await;
+        let code = r#"
+            let ok = 0;
+            let blocked = 0;
+            for (let i = 0; i < 10; i++) {
+                const r = extensions.invoke('vision-hub-limit', 'infer', { task: 'ping' });
+                if (r && r.error && r.error.includes('limit exceeded')) blocked++;
+                else ok++;
+            }
+            return { ok, blocked };
+        "#;
+        let out = JsTransformExecutor::execute_async_with_guardrails(
+            code.to_string(),
+            json!({ "k": 1 }),
+            "vh".to_string(),
+            "cam-03".to_string(),
+            300,
+            Some(registry),
+            TransformExecutionMode::Production,
+            InvokeGuardrails {
+                per_call_timeout: Duration::from_secs(5),
+                total_budget: Duration::from_secs(10),
+                max_calls: 8,
+            },
+        )
+        .await
+        .expect("call limit transform");
+        assert_eq!(calls.lock().unwrap().len(), 8);
+        assert_eq!(
+            out.metrics
+                .iter()
+                .find(|m| m.metric == "vh.ok")
+                .unwrap()
+                .value,
+            MetricValue::Float(8.0)
+        );
+        assert_eq!(
+            out.metrics
+                .iter()
+                .find(|m| m.metric == "vh.blocked")
+                .unwrap()
+                .value,
+            MetricValue::Float(2.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_invoke_handles_cjk_extension_id_and_error_result() {
+        let (registry, calls) = make_registry("视觉扩展", Some("model offline")).await;
+        let code = r#"
+            const r = extensions.invoke('视觉扩展', 'infer', { note: '测试{1}(ok)' });
+            return { err: (r && r.error) ? r.error : '' };
+        "#;
+        let out = JsTransformExecutor::execute_async(
+            code.to_string(),
+            json!({ "x": 1 }),
+            "vh".to_string(),
+            "cam-04".to_string(),
+            400,
+            Some(registry),
+            TransformExecutionMode::Production,
+        )
+        .await
+        .expect("cjk error transform");
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(calls.lock().unwrap()[0].1["note"], "测试{1}(ok)");
+        let err_val = &out
+            .metrics
+            .iter()
+            .find(|m| m.metric == "vh.err")
+            .unwrap()
+            .value;
+        match err_val {
+            MetricValue::String(s) => assert!(s.contains("model offline"), "got: {s}"),
+            other => panic!("expected string error metric, got {other:?}"),
+        }
     }
 }
 
