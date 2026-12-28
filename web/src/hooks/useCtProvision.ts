@@ -10,90 +10,35 @@ import {
   SoftapHttpCtTransport,
   SoftapTransportError,
   isTauriEnv,
-  mqttSectionFromResolve,
   CONFIG_SET_TIMEOUT_MS,
   CT_PROV_BLE_SCAN_MS,
-  openCtGattChannel,
-  parseApSsid,
-  pruneIncompleteConfigSections,
+  SCAN_NETWORKS_TIMEOUT_MS,
+  formatProvUserMessage,
+  rediscoverBleDevice,
   retainActiveBleSession,
   scanCtDevicesWithWebStash,
   softapFailureKind,
   softapHostForModel,
   stopBleScan,
   type CapabilitiesResult,
-  type CtMqttConfig,
   type CtScanDevice,
   type DeviceInfoResult,
-  type JsonObject,
   type NetworkScanItem,
   type ProvTransport,
   type SetConfigResult,
 } from '@/lib/ct-prov'
+import {
+  buildCtConfigSections,
+  connectBleGattWithGuard,
+  isCtDisconnectError,
+  resolveSoftapConnectTarget,
+  withTimeout,
+  type ApplyConfigOptions,
+  type CtProvisionChannel,
+  type UseCtProvisionReturn,
+} from './ctProvisionHelpers'
 
-export type CtProvisionChannel = 'ble' | 'ap'
-
-export interface UseCtProvisionReturn {
-  channel: CtProvisionChannel
-  scanning: boolean
-  connecting: boolean
-  provisioning: boolean
-  connected: boolean
-  error: string | null
-  scannedDevices: CtScanDevice[]
-  deviceInfo: DeviceInfoResult | null
-  capabilities: CapabilitiesResult | null
-  selectedScan: CtScanDevice | null
-  provisioningStep: string | null
-  /** SoftAP: detected / chosen model hint */
-  apModelHint: string | null
-  apHost: string
-  apSsidInput: string
-
-  checkAdapter: () => Promise<'ok' | 'off' | 'unavailable'>
-  scan: () => Promise<CtScanDevice[]>
-  selectBleDevice: (device: CtScanDevice) => Promise<boolean>
-  /** SoftAP: set SSID (optional) + model/host, then open HTTP session. */
-  connectAp: (opts: {
-    ssid?: string
-    model?: string
-    host?: string
-  }) => Promise<{ ok: true } | { ok: false; error: string; kind: ReturnType<typeof softapFailureKind> }>
-  setApSsidInput: (v: string) => void
-  setApHost: (v: string) => void
-  setApModelHint: (v: string | null) => void
-  /** Run config.set with wifi/cellular/webhook (+ mqtt from resolve) then session.close. */
-  applyConfig: (opts: {
-    wifiSsid?: string
-    wifiPassword?: string
-    mqtt: CtMqttConfig
-    networkSection?: string
-    /** CT cellular section when capabilities declare it configurable. */
-    cellular?: Record<string, unknown>
-    /** CT webhook section when capabilities declare it configurable. */
-    webhook?: Record<string, unknown>
-  }) => Promise<SetConfigResult>
-  /** Device-side Wi-Fi / HaLow scan when the section is scannable. */
-  scanWifiNetworks: (section?: string) => Promise<NetworkScanItem[]>
-  disconnect: () => void
-  clearError: () => void
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
-    promise.then(
-      (v) => {
-        clearTimeout(timer)
-        resolve(v)
-      },
-      (e) => {
-        clearTimeout(timer)
-        reject(e)
-      },
-    )
-  })
-}
+export type { CtProvisionChannel, UseCtProvisionReturn }
 
 export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionReturn {
   const [scanning, setScanning] = useState(false)
@@ -112,12 +57,19 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
 
   const clientRef = useRef<CtSessionClient | null>(null)
   const transportRef = useRef<ProvTransport | null>(null)
+  const selectedScanRef = useRef<CtScanDevice | null>(null)
+  const connectedRef = useRef(false)
   /** Bumped on disconnect/cancel so in-flight scan/connect ignore late results. */
   const opGenRef = useRef(0)
   /** Unregister from the process-wide BLE session registry (does not release). */
   const clearBleRetainRef = useRef<(() => void) | null>(null)
   /** Stable disconnect entry for retainActiveBleSession (avoids stale closures). */
   const disconnectImplRef = useRef<() => void>(() => {})
+
+  const setConnectedState = useCallback((next: boolean) => {
+    connectedRef.current = next
+    setConnected(next)
+  }, [])
 
   const clearError = useCallback(() => setError(null), [])
 
@@ -214,7 +166,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       transportRef.current = transport
       try {
         if (transport instanceof BleGattCtTransport) {
-          await transport.start()
+          await withTimeout(transport.start(), 25_000, 'BLE subscribe')
           if (await abortStale()) return false
         }
         localClient = new CtSessionClient(transport)
@@ -228,7 +180,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
         const caps = await withTimeout(localClient.fetchCapabilities(), 15_000, 'capabilities.get')
         if (await abortStale()) return false
         setCapabilities(caps)
-        setConnected(true)
+        setConnectedState(true)
       } catch (err) {
         if (stale()) {
           await cleanupLocal()
@@ -246,7 +198,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       }
       return true
     },
-    [channel, clearBleRetain, disposeSession],
+    [channel, clearBleRetain, disposeSession, setConnectedState],
   )
 
   const selectBleDevice = useCallback(
@@ -254,6 +206,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       const gen = ++opGenRef.current
       // Selecting mid-scan cancels progressive updates (gen bump) and clears spinner.
       setScanning(false)
+      selectedScanRef.current = device
       setSelectedScan(device)
       setConnecting(true)
       setError(null)
@@ -269,22 +222,12 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
         // Stop any running BLE scan before attempting GATT connect.
         await stopBleScan()
         if (gen !== opGenRef.current) return false
-        let connectTimedOut = false
-        const channelGatt = await withTimeout(
-          openCtGattChannel(device.id, () => {
-            if (gen === opGenRef.current) setConnected(false)
-          }).then(async (ch) => {
-            if (connectTimedOut || gen !== opGenRef.current) {
-              await Promise.resolve(ch.disconnect()).catch(() => {})
-            }
-            return ch
-          }),
+        const { channelGatt, attachTransport } = await connectBleGattWithGuard(
+          device.id,
           30_000,
-          'BLE connect',
-        ).catch((err) => {
-          connectTimedOut = true
-          throw err
-        })
+          () => gen !== opGenRef.current,
+          () => setConnectedState(false),
+        )
         if (gen !== opGenRef.current) {
           await channelGatt.disconnect()
           return false
@@ -299,18 +242,105 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
           throw new Error('Device META reports BUSY')
         }
         const transport = new BleGattCtTransport(channelGatt)
+        attachTransport(transport)
         return await openWithTransport(transport, gen)
       } catch (err: unknown) {
         if (gen !== opGenRef.current) return false
         setError(err instanceof Error ? err.message : String(err))
-        setConnected(false)
+        setConnectedState(false)
         await disposeSession()
         return false
       } finally {
         if (gen === opGenRef.current) setConnecting(false)
       }
     },
-    [disposeSession, openWithTransport],
+    [disposeSession, openWithTransport, setConnectedState],
+  )
+
+  const reconnectBleInternal = useCallback(
+    async (opts?: {
+      silentError?: boolean
+    }): Promise<{ ok: boolean; gen: number; cancelled: boolean }> => {
+      if (channel !== 'ble') {
+        return { ok: false, gen: opGenRef.current, cancelled: false }
+      }
+      const target = selectedScanRef.current
+      if (!target) {
+        return { ok: false, gen: opGenRef.current, cancelled: false }
+      }
+      const gen = ++opGenRef.current
+      setConnecting(true)
+      setError(null)
+      try {
+        await disposeSession()
+        if (gen !== opGenRef.current) {
+          return { ok: false, gen, cancelled: true }
+        }
+
+        const found = await rediscoverBleDevice(target.id, 6_000)
+        if (gen !== opGenRef.current) {
+          return { ok: false, gen, cancelled: true }
+        }
+        if (!found) {
+          throw new Error('No device connected')
+        }
+
+        const { channelGatt, attachTransport } = await connectBleGattWithGuard(
+          target.id,
+          20_000,
+          () => gen !== opGenRef.current,
+          () => setConnectedState(false),
+        )
+        if (gen !== opGenRef.current) {
+          await channelGatt.disconnect()
+          return { ok: false, gen, cancelled: true }
+        }
+
+        const transport = new BleGattCtTransport(channelGatt)
+        attachTransport(transport)
+        transportRef.current = transport
+        await withTimeout(transport.start(), 25_000, 'BLE subscribe')
+        if (gen !== opGenRef.current) {
+          await transport.close().catch(() => {})
+          if (transportRef.current === transport) transportRef.current = null
+          return { ok: false, gen, cancelled: true }
+        }
+
+        const localClient = new CtSessionClient(transport)
+        await localClient.open()
+        if (gen !== opGenRef.current) {
+          await localClient.dispose().catch(() => {})
+          if (transportRef.current === transport) transportRef.current = null
+          return { ok: false, gen, cancelled: true }
+        }
+
+        clientRef.current = localClient
+        setConnectedState(true)
+        clearBleRetain()
+        clearBleRetainRef.current = retainActiveBleSession(() => {
+          disconnectImplRef.current()
+        })
+        return { ok: true, gen, cancelled: false }
+      } catch (err: unknown) {
+        if (gen !== opGenRef.current) {
+          return { ok: false, gen, cancelled: true }
+        }
+        if (!opts?.silentError) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+        setConnectedState(false)
+        await disposeSession()
+        return { ok: false, gen, cancelled: false }
+      } finally {
+        if (gen === opGenRef.current) setConnecting(false)
+      }
+    },
+    [channel, clearBleRetain, disposeSession, setConnectedState],
+  )
+
+  const reconnectBle = useCallback(
+    async () => (await reconnectBleInternal()).ok,
+    [reconnectBleInternal],
   )
 
   const connectAp = useCallback(
@@ -327,34 +357,19 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       setDeviceInfo(null)
       setCapabilities(null)
       try {
-        let model = opts.model ?? apModelHint ?? undefined
-        let host = (opts.host ?? apHost).trim()
-        const ssid = opts.ssid ?? apSsidInput
-        if (ssid) {
-          const parsed = parseApSsid(ssid.trim())
-          if (parsed?.modelHint) {
-            model = parsed.modelHint
-            setApModelHint(parsed.modelHint)
-          }
-          if (!opts.host && model) {
-            host = softapHostForModel(model)
-            setApHost(host)
-          }
-        }
-        if (opts.model) {
-          setApModelHint(opts.model)
-          if (!opts.host) {
-            host = softapHostForModel(opts.model)
-            setApHost(host)
-          }
-        }
-        if (!host && model) {
-          host = softapHostForModel(model)
-          setApHost(host)
-        }
+        const target = resolveSoftapConnectTarget({
+          ssid: opts.ssid,
+          model: opts.model,
+          host: opts.host,
+          apModelHint,
+          apHost,
+          apSsidInput,
+        })
+        if (target.detectedModelHint) setApModelHint(target.detectedModelHint)
+        if (target.updatedHost) setApHost(target.updatedHost)
         const transport = new SoftapHttpCtTransport({
-          host: host || undefined,
-          model: model ?? undefined,
+          host: target.host || undefined,
+          model: target.model ?? undefined,
         })
         const opened = await openWithTransport(transport, gen)
         if (gen !== opGenRef.current) {
@@ -375,46 +390,42 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
           return { ok: false, error: msg, kind: softapFailureKind(err) }
         }
         setError(msg)
-        setConnected(false)
+        setConnectedState(false)
         await disposeSession()
         return { ok: false, error: msg, kind: softapFailureKind(err) }
       } finally {
         if (gen === opGenRef.current) setConnecting(false)
       }
     },
-    [apHost, apModelHint, apSsidInput, disposeSession, openWithTransport],
+    [apHost, apModelHint, apSsidInput, disposeSession, openWithTransport, setConnectedState],
   )
 
   const scanWifiNetworks = useCallback(
     async (section = 'wifi'): Promise<NetworkScanItem[]> => {
-      const client = clientRef.current
-      if (!client) {
-        throw new Error('Not connected')
+      const runScan = (c: CtSessionClient) =>
+        withTimeout(
+          c.scanNetworks(section, { timeoutMs: SCAN_NETWORKS_TIMEOUT_MS }),
+          SCAN_NETWORKS_TIMEOUT_MS + 5_000,
+          'communication.scan',
+        )
+      if (channel === 'ble' && (!connectedRef.current || !clientRef.current)) {
+        const re = await reconnectBleInternal({ silentError: true })
+        if (!re.ok || !clientRef.current) throw new Error('No device connected')
       }
-      // Do not set session-level `error` here — scan is optional. A failed
-      // communication.scan (e.g. wifi_init) must not poison the apply path or
-      // leave a raw ProvSessionError under the configure form.
-      return await withTimeout(
-        client.scanNetworks(section),
-        25_000,
-        'communication.scan',
-      )
+      const client = clientRef.current
+      if (!client) throw new Error('Not connected')
+      // Do not auto-retry if BLE drops mid-scan: devices with 2.4G Wi-Fi/BLE
+      // coexistence contention (e.g. NE301) can drop on every scan, so fall
+      // through to manual SSID entry immediately. applyConfig still auto-reconnects.
+      return await runScan(client)
     },
-    [],
+    [channel, reconnectBleInternal],
   )
 
   const applyConfig = useCallback(
-    async (opts: {
-      wifiSsid?: string
-      wifiPassword?: string
-      mqtt: CtMqttConfig
-      networkSection?: string
-      cellular?: Record<string, unknown>
-      webhook?: Record<string, unknown>
-    }): Promise<SetConfigResult> => {
-      const gen = opGenRef.current
-      const client = clientRef.current
-      if (!client) {
+    async (opts: ApplyConfigOptions): Promise<SetConfigResult> => {
+      let activeGen = opGenRef.current
+      if (!clientRef.current && channel !== 'ble') {
         const err = new Error('Not connected')
         setError(err.message)
         throw err
@@ -422,78 +433,51 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       setProvisioning(true)
       setError(null)
       try {
+        if (channel === 'ble' && (!connectedRef.current || !clientRef.current)) {
+          const re = await reconnectBleInternal()
+          if (!re.cancelled) activeGen = re.gen
+          if (!re.ok || !clientRef.current) throw new Error('No device connected')
+        }
+        const activeClient = clientRef.current
+        if (!activeClient) throw new Error('Not connected')
         setProvisioningStep('writingConfig')
-        const sections: Record<string, JsonObject> = {
-          mqtt: mqttSectionFromResolve(opts.mqtt),
+        const pruned = buildCtConfigSections(opts, capabilities)
+        let result: SetConfigResult
+        let clientForClose: CtSessionClient = activeClient
+        try {
+          result = await withTimeout(activeClient.setConfig(pruned, CONFIG_SET_TIMEOUT_MS), CONFIG_SET_TIMEOUT_MS + 5_000, 'config.set')
+        } catch (err) {
+          if (channel !== 'ble' || !isCtDisconnectError(err, formatProvUserMessage)) throw err
+          const re = await reconnectBleInternal()
+          if (!re.cancelled) activeGen = re.gen
+          if (!re.ok || !clientRef.current) throw err
+          clientForClose = clientRef.current
+          result = await withTimeout(clientRef.current.setConfig(pruned, CONFIG_SET_TIMEOUT_MS), CONFIG_SET_TIMEOUT_MS + 5_000, 'config.set')
         }
-        const network = opts.networkSection ?? 'wifi'
-        const wifiCapable = capabilities?.sections.some(
-          (s) => s.name === network && s.configurable,
-        )
-        if (wifiCapable && opts.wifiSsid) {
-          sections[network] = {
-            ssid: opts.wifiSsid,
-            password: opts.wifiPassword ?? '',
-          }
-        }
-        const cellularCapable = capabilities?.sections.some(
-          (s) => s.name === 'cellular' && s.configurable,
-        )
-        if (cellularCapable && opts.cellular && Object.keys(opts.cellular).length > 0) {
-          sections.cellular = opts.cellular as JsonObject
-        }
-        const webhookCapable = capabilities?.sections.some(
-          (s) => s.name === 'webhook' && s.configurable,
-        )
-        if (webhookCapable && opts.webhook && Object.keys(opts.webhook).length > 0) {
-          sections.webhook = opts.webhook as JsonObject
-        }
-
-        // Unified gate: never send stub optional sections (empty APN / webhook
-        // without URL / wifi without SSID) — devices reject those as
-        // INVALID_ARGUMENT "<section>.<field>: required field missing".
-        const pruned = pruneIncompleteConfigSections(sections)
-
-        // Pass the long timeout into setConfig itself — the GATT transport's
-        // per-request timer (default 15s) is what actually races the reply.
-        const result = await withTimeout(
-          client.setConfig(pruned, CONFIG_SET_TIMEOUT_MS),
-          CONFIG_SET_TIMEOUT_MS + 5_000,
-          'config.set',
-        )
-        if (gen !== opGenRef.current) {
-          return result
-        }
+        if (activeGen !== opGenRef.current) return result
         setProvisioningStep('closing')
         try {
-          await client.closeSession()
-        } catch {
-          // Device may drop link after close — acceptable
-        }
-        if (gen === opGenRef.current) {
+          await clientForClose.closeSession()
+        } catch { /* Device may drop link after close — acceptable */ }
+        if (activeGen === opGenRef.current) {
           setProvisioningStep('done')
-          setConnected(false)
-          // Free GATT so the device is not left BUSY after a successful apply.
+          setConnectedState(false)
           clearBleRetain()
           await disposeSession()
         }
         return result
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (gen === opGenRef.current) {
-          setError(msg)
-        }
-        // Rethrow so the wizard can map ProvSessionError (e.g. wifi_init) to
-        // operator copy instead of only reading a possibly-stale ct.error.
+        if (activeGen === opGenRef.current) setError(msg)
         throw err instanceof Error ? err : new Error(msg)
       } finally {
-        if (gen === opGenRef.current) {
+        if (activeGen === opGenRef.current) {
           setProvisioning(false)
           setProvisioningStep(null)
         }
       }
     },
-    [capabilities, clearBleRetain, disposeSession],
+    [capabilities, channel, clearBleRetain, disposeSession, reconnectBleInternal, setConnectedState],
   )
 
   const disconnect = useCallback(() => {
@@ -501,17 +485,18 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
     clearBleRetain()
     void stopBleScan()
     void disposeSession()
+    selectedScanRef.current = null
     setScanning(false)
     setConnecting(false)
     setProvisioning(false)
-    setConnected(false)
+    setConnectedState(false)
     setDeviceInfo(null)
     setCapabilities(null)
     setSelectedScan(null)
     setError(null)
     setProvisioningStep(null)
     setScannedDevices([])
-  }, [clearBleRetain, disposeSession])
+  }, [clearBleRetain, disposeSession, setConnectedState])
 
   disconnectImplRef.current = disconnect
 
@@ -533,6 +518,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
     checkAdapter,
     scan,
     selectBleDevice,
+    reconnectBle,
     connectAp,
     scanWifiNetworks,
     setApSsidInput,

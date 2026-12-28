@@ -456,10 +456,14 @@ pub fn run() {
 
     // BLE plugin - native Bluetooth LE for device provisioning
     // Graceful fallback: if BLE adapter is unavailable, the app works fine without it
-    let builder = match std::panic::catch_unwind(tauri_plugin_blec::init) {
-        Ok(plugin) => builder.plugin(plugin),
-        Err(e) => {
+    let builder = match std::panic::catch_unwind(tauri_plugin_blec::try_init) {
+        Ok(Ok(plugin)) => builder.plugin(plugin),
+        Ok(Err(e)) => {
             eprintln!("BLE plugin init skipped (non-fatal): {:?}", e);
+            builder
+        }
+        Err(e) => {
+            eprintln!("BLE plugin init panicked (non-fatal): {:?}", e);
             builder
         }
     };

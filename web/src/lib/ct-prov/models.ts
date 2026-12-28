@@ -113,6 +113,9 @@ export const CT_CELLULAR_SECTION_FIELDS = [
 /** CT-Prov/1 webhook section (neolink golden capabilities). */
 export const CT_WEBHOOK_SECTION_FIELDS = ['enable', 'url', 'secret', 'header'] as const
 
+import { fieldDeclared } from './validation'
+export * from './validation'
+
 export type CtMqttQos = 0 | 1 | 2
 
 export type CellularAuth = 'none' | 'pap' | 'chap' | 'pap_or_chap'
@@ -156,10 +159,6 @@ export function normalizeCellularAuth(
   return fallback
 }
 
-function fieldDeclared(declared: readonly string[] | undefined, field: string): boolean {
-  return !declared || declared.includes(field)
-}
-
 /**
  * Build CT `cellular` section gated by capabilities.fields.
  * Returns null when there is nothing to write (all empty / undeclared).
@@ -200,18 +199,26 @@ export function webhookSectionFromFields(
   fields: WebhookFields,
   declared?: readonly string[],
 ): Record<string, unknown> | null {
-  if (!fieldDeclared(declared, 'enable')) return null
+  const enableDeclared = fieldDeclared(declared, 'enable')
   const url = fields.url.trim()
-  if (!fields.enable && !url) {
-    return null
+  let out: Record<string, unknown>
+  if (enableDeclared) {
+    if (!fields.enable && !url) {
+      return null
+    }
+    out = { enable: fields.enable }
+  } else {
+    if (!url) {
+      return null
+    }
+    out = {}
   }
-  const out: Record<string, unknown> = { enable: fields.enable }
   if (url && fieldDeclared(declared, 'url')) out.url = url
   const secret = fields.secret?.trim()
   if (secret && fieldDeclared(declared, 'secret')) out.secret = secret
   const header = fields.header?.trim()
   if (header && fieldDeclared(declared, 'header')) out.header = header
-  return out
+  return Object.keys(out).length > 0 ? out : null
 }
 
 function nonEmptyString(v: unknown): string | null {
@@ -250,6 +257,11 @@ export function pruneIncompleteConfigSections(
     }
     if (name === 'webhook') {
       if (!nonEmptyString(body.url)) continue
+      out[name] = body
+      continue
+    }
+    if (name === 'comm') {
+      if (!nonEmptyString(body.type)) continue
       out[name] = body
       continue
     }
@@ -455,7 +467,10 @@ export function isFriendlyFirmwareName(
  * the full uplink path — writing only the prefix caused devices to publish
  * `device/{type}/{id}` and auto-discovery to mis-parse device_id as the type.
  */
-export function mqttSectionFromResolve(cfg: CtMqttConfig): Record<string, unknown> {
+export function mqttSectionFromResolve(
+  cfg: CtMqttConfig,
+  declared?: readonly string[],
+): Record<string, unknown> {
   const prefix = (cfg.topic_prefix || '').replace(/\/+$/, '')
   const topic =
     !prefix
@@ -463,19 +478,19 @@ export function mqttSectionFromResolve(cfg: CtMqttConfig): Record<string, unknow
       : prefix.endsWith('/uplink')
         ? prefix
         : `${prefix}/uplink`
-  // Write the full CT-Prov/1 mqtt section (all capabilities.fields keys).
-  // Empty username/password stay omitted so firmware optional-auth stays clean.
-  return {
-    enable: cfg.enable ?? true,
-    host: cfg.host,
-    port: cfg.port,
-    client_id: cfg.client_id,
-    username: cfg.username || undefined,
-    password: cfg.password || undefined,
-    tls: cfg.tls ?? cfg.port === 8883,
-    topic,
-    qos: normalizeMqttQos(cfg.qos, 1),
-  }
+  // Gate every field by capabilities.fields (when provided) so leaner firmwares
+  // never reject undeclared fields as FIELD_NOT_SUPPORTED.
+  const out: Record<string, unknown> = {}
+  if (fieldDeclared(declared, 'enable')) out.enable = cfg.enable ?? true
+  if (fieldDeclared(declared, 'host')) out.host = cfg.host
+  if (fieldDeclared(declared, 'port')) out.port = cfg.port
+  if (cfg.client_id && fieldDeclared(declared, 'client_id')) out.client_id = cfg.client_id
+  if (cfg.username && fieldDeclared(declared, 'username')) out.username = cfg.username
+  if (cfg.password && fieldDeclared(declared, 'password')) out.password = cfg.password
+  if (fieldDeclared(declared, 'tls')) out.tls = cfg.tls ?? cfg.port === 8883
+  if (topic && fieldDeclared(declared, 'topic')) out.topic = topic
+  if (fieldDeclared(declared, 'qos')) out.qos = normalizeMqttQos(cfg.qos, 1)
+  return out
 }
 
 /** @deprecated use MODEL_TO_DEVICE_TYPE_FALLBACK — kept for older imports */

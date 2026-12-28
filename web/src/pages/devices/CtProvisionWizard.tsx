@@ -14,6 +14,7 @@ import {
   Globe,
   Loader2,
   Radio,
+  RefreshCw,
   Server,
   Signal,
   Wifi,
@@ -36,14 +37,20 @@ import {
   normalizeCellularAuth,
   normalizeMqttQos,
   resolveProvisionDisplayName,
+  validateCellularInput,
+  validateCustomMqttInput,
+  validateWebhookInput,
+  validateWifiInput,
   webhookSectionFromFields,
   type CellularAuth,
   type CtMqttConfig,
   type CtMqttQos,
+  type CtValidationCode,
   type CustomMqttFields,
   type NetworkScanItem,
 } from '@/lib/ct-prov'
 import { api, fetchAPI } from '@/lib/api'
+import { useServerUrl } from '@/lib/server-url'
 import { useStore } from '@/store'
 import { cn } from '@/lib/utils'
 
@@ -169,7 +176,64 @@ function provErrorCopy(
   if (code === 'not_connected') return t('devices:ctProv.errorNotConnected')
   if (code === 'internal_error') return t('devices:ctProv.errorInternal')
   if (code === 'ble_pairing_removed') return t('devices:ctProv.errorBlePairingRemoved')
+  if (code === 'ble_char_unavailable') return t('devices:ctProv.errorBleCharUnavailable')
   return code
+}
+
+function validationErrorCopy(
+  t: (key: string, opts?: Record<string, string>) => string,
+  code: CtValidationCode,
+): string {
+  switch (code) {
+    case 'nul_char':
+      return t('devices:ctProv.validationNulChar')
+    case 'ssid_required':
+      return t('devices:ctProv.validationSsidRequired')
+    case 'ssid_too_long':
+      return t('devices:ctProv.validationSsidTooLong')
+    case 'wifi_password_length':
+      return t('devices:ctProv.validationWifiPasswordLength')
+    case 'halow_country_invalid':
+      return t('devices:ctProv.validationHalowCountryInvalid')
+    case 'cellular_apn_required':
+      return t('devices:ctProv.cellularApnRequired')
+    case 'cellular_apn_too_long':
+      return t('devices:ctProv.validationCellularApnTooLong')
+    case 'cellular_username_too_long':
+      return t('devices:ctProv.validationCellularUsernameTooLong')
+    case 'cellular_password_too_long':
+      return t('devices:ctProv.validationCellularPasswordTooLong')
+    case 'cellular_pin_invalid':
+      return t('devices:ctProv.cellularPinInvalid')
+    case 'mqtt_host_required':
+      return t('devices:ctProv.customHostRequired')
+    case 'mqtt_host_too_long':
+      return t('devices:ctProv.validationMqttHostTooLong')
+    case 'mqtt_port_invalid':
+      return t('devices:ctProv.customPortInvalid')
+    case 'mqtt_client_id_too_long':
+      return t('devices:ctProv.validationMqttClientIdTooLong')
+    case 'mqtt_username_too_long':
+      return t('devices:ctProv.validationMqttUsernameTooLong')
+    case 'mqtt_password_too_long':
+      return t('devices:ctProv.validationMqttPasswordTooLong')
+    case 'mqtt_topic_too_long':
+      return t('devices:ctProv.validationMqttTopicTooLong')
+    case 'mqtt_topic_wildcard':
+      return t('devices:ctProv.validationMqttTopicWildcard')
+    case 'webhook_url_required':
+      return t('devices:ctProv.webhookUrlRequired')
+    case 'webhook_url_invalid':
+      return t('devices:ctProv.webhookUrlInvalid')
+    case 'webhook_url_too_long':
+      return t('devices:ctProv.validationWebhookUrlTooLong')
+    case 'webhook_secret_too_long':
+      return t('devices:ctProv.validationWebhookSecretTooLong')
+    case 'webhook_header_invalid':
+      return t('devices:ctProv.webhookHeaderInvalid')
+    case 'webhook_header_too_long':
+      return t('devices:ctProv.validationWebhookHeaderTooLong')
+  }
 }
 
 /** Shared status/hero tile for CT-Prov center states (scan/connect/apply/done/fail). */
@@ -245,6 +309,7 @@ export function CtProvisionWizard({
 }: CtProvisionWizardProps) {
   const { t } = useTranslation(['common', 'devices'])
   const deviceTypes = useStore((s) => s.deviceTypes)
+  const serverUrl = useServerUrl()
   const ChannelIcon = channel === 'ble' ? Bluetooth : Wifi
 
   const [step, setStep] = useState<CtWizardStep>('info')
@@ -274,6 +339,9 @@ export function CtProvisionWizard({
   const [wifiSelect, setWifiSelect] = useState<string>(WIFI_MANUAL)
   const [wifiScanAttempted, setWifiScanAttempted] = useState(false)
   const [wifiScanError, setWifiScanError] = useState<string | null>(null)
+  const [wifiFormError, setWifiFormError] = useState<string | null>(null)
+  const [halowCountry, setHalowCountry] = useState('')
+  const [commType, setCommType] = useState('')
 
   // Cellular (capabilities-gated). Off by default for Wi‑Fi-only; Cat.1-only
   // devices force it on via cellularActive below.
@@ -336,13 +404,57 @@ export function CtProvisionWizard({
       })
   }, [t])
 
+  const commSection = useMemo(() => {
+    return (
+      ct.capabilities?.sections.find(
+        (s) =>
+          s.name === 'comm' &&
+          s.configurable &&
+          (s.fields.length === 0 || s.fields.includes('type')),
+      ) ?? null
+    )
+  }, [ct.capabilities])
+  const networkChoices = useMemo(() => {
+    return (ct.capabilities?.sections ?? [])
+      .filter((s) => s.kind === 'network')
+      .map((s) => s.name)
+  }, [ct.capabilities])
+  const hasCommSelector = commSection !== null && networkChoices.length > 1
+
+  useEffect(() => {
+    if (!hasCommSelector) {
+      if (commType) setCommType('')
+      return
+    }
+    if (commType && networkChoices.includes(commType)) return
+    const current = ct.capabilities?.currentNetwork
+    if (current && networkChoices.includes(current)) {
+      setCommType(current)
+    } else if (networkChoices.includes('wifi')) {
+      setCommType('wifi')
+    } else if (networkChoices[0]) {
+      setCommType(networkChoices[0])
+    }
+  }, [hasCommSelector, commType, networkChoices, ct.capabilities?.currentNetwork])
+
   const wifiSection = useMemo(() => {
     const sections = ct.capabilities?.sections ?? []
-    if (sections.find((s) => s.name === 'wifi' && s.configurable)) return 'wifi'
-    if (sections.find((s) => s.name === 'halow' && s.configurable)) return 'halow'
+    const hasWifiCap = sections.some((s) => s.name === 'wifi' && s.configurable)
+    const hasHalowCap = sections.some((s) => s.name === 'halow' && s.configurable)
+    if (hasCommSelector && commType === 'halow' && hasHalowCap) return 'halow'
+    if (hasCommSelector && commType === 'wifi' && hasWifiCap) return 'wifi'
+    if (hasWifiCap) return 'wifi'
+    if (hasHalowCap) return 'halow'
     return null
-  }, [ct.capabilities])
+  }, [ct.capabilities, hasCommSelector, commType])
   const needsWifi = wifiSection !== null
+  const wifiSectionFields = useMemo(() => {
+    if (!wifiSection) return []
+    return ct.capabilities?.sections.find((s) => s.name === wifiSection && s.configurable)?.fields ?? []
+  }, [ct.capabilities, wifiSection])
+  const halowCountrySupported =
+    wifiSection === 'halow' &&
+    (wifiSectionFields.length === 0 || wifiSectionFields.includes('country'))
   const wifiScannable = useMemo(() => {
     if (!wifiSection) return false
     return !!ct.capabilities?.sections.find(
@@ -355,14 +467,25 @@ export function CtProvisionWizard({
   }, [ct.capabilities])
   const cellularFields = useMemo(() => cellularSection?.fields ?? [], [cellularSection])
   const needsCellular = cellularSection !== null
-  /** Cat.1-only: cellular is the transport — always "on". Else operator toggle. */
-  const cellularActive = needsCellular && (!needsWifi || cellEnable)
+
+  const wifiRequired = needsWifi && (!hasCommSelector || commType === wifiSection)
+  /** Cat.1-only or comm=cellular: cellular is active. Else operator toggle. */
+  const cellularActive =
+    needsCellular &&
+    (hasCommSelector ? commType === 'cellular' || cellEnable : !needsWifi || cellEnable)
 
   const webhookSection = useMemo(() => {
     return ct.capabilities?.sections.find((s) => s.name === 'webhook' && s.configurable) ?? null
   }, [ct.capabilities])
   const webhookFields = useMemo(() => webhookSection?.fields ?? [], [webhookSection])
   const needsWebhook = webhookSection !== null
+  const neomindWebhookUrl = useMemo(() => {
+    const base = serverUrl.replace(/\/+$/, '')
+    const sn = ct.deviceInfo?.serialNumber?.trim()
+    if (!sn) return `${base}/api/devices/webhook`
+    const derivedId = sn.toLowerCase().replace(/-/g, '_')
+    return `${base}/api/devices/${encodeURIComponent(derivedId)}/webhook`
+  }, [serverUrl, ct.deviceInfo?.serialNumber])
 
   const refreshWifiScan = useCallback(async () => {
     if (!wifiSection || !wifiScannable) return
@@ -384,15 +507,16 @@ export function CtProvisionWizard({
         setWifiSelect(WIFI_MANUAL)
       }
     } catch (err) {
-      setWifiNetworks([])
-      setWifiSelect(WIFI_MANUAL)
+      if (wifiNetworks.length === 0) {
+        setWifiSelect(WIFI_MANUAL)
+      }
       // Device-side wifi_init (common on some BLE firmwares) — not a NeoMind wire bug.
-      // Keep the session usable: fall through to manual SSID fields.
+      // Keep the session usable: keep any prior list, else fall through to manual SSID fields.
       setWifiScanError(provErrorCopy(t, err, { forScan: true }))
     } finally {
       setWifiScanning(false)
     }
-  }, [ct, wifiSection, wifiScannable, t])
+  }, [ct, wifiSection, wifiScannable, wifiNetworks.length, t])
 
   // Opt-in scan only — auto communication.scan on edit entry can leave the
   // device Wi-Fi stack in wifi_init failure before config.set (EK410/BLE).
@@ -401,39 +525,30 @@ export function CtProvisionWizard({
     const qos = normalizeMqttQos(customQos, 1)
     const topic = customTopic.trim()
     const clientId = customClientId.trim()
+    const rawHost = customHost.trim()
+    const rawPort = customPort.trim()
 
-    // enable=false is a complete CT mqtt write (device clears broker); host optional.
-    if (!customEnable) {
-      setMqttFormError(null)
-      const portNum = Number.parseInt(customPort.trim() || '1883', 10)
-      return {
-        enable: false,
-        host: customHost.trim() || '0.0.0.0',
-        port: Number.isFinite(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : 1883,
-        username: customUsername.trim() || undefined,
-        password: customPassword || undefined,
-        tls: customTls,
-        qos,
-        topic_prefix: topic || undefined,
-        client_id: clientId || undefined,
-      }
-    }
-
-    const host = customHost.trim()
-    if (!host) {
-      setMqttFormError(t('devices:ctProv.customHostRequired'))
+    const invalid = validateCustomMqttInput({
+      enable: customEnable,
+      host: rawHost,
+      port: rawPort || (customEnable ? '' : '1883'),
+      clientId,
+      username: customUsername.trim(),
+      password: customPassword,
+      topic,
+    })
+    if (invalid) {
+      setMqttFormError(validationErrorCopy(t, invalid))
       return null
     }
-    const portNum = Number.parseInt(customPort.trim(), 10)
-    if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
-      setMqttFormError(t('devices:ctProv.customPortInvalid'))
-      return null
-    }
+
     setMqttFormError(null)
+    const portNum = Number.parseInt(rawPort || '1883', 10)
+    // enable=false is a complete CT mqtt write (device clears broker); host optional.
     return {
-      enable: true,
-      host,
-      port: portNum,
+      enable: customEnable,
+      host: rawHost || '0.0.0.0',
+      port: Number.isFinite(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : 1883,
       username: customUsername.trim() || undefined,
       password: customPassword || undefined,
       tls: customTls,
@@ -481,70 +596,65 @@ export function CtProvisionWizard({
       customMqtt = built
     }
 
+    setWifiFormError(null)
     setCellFormError(null)
     setWebhookFormError(null)
 
-    let cellularPayload: Record<string, unknown> | undefined
-    if (cellularActive) {
-      if (cellularFields.includes('apn') && !cellApn.trim()) {
-        setCellFormError(t('devices:ctProv.cellularApnRequired'))
+    const normalizedHalowCountry = halowCountrySupported
+      ? halowCountry.trim().toUpperCase()
+      : ''
+    if (
+      needsWifi &&
+      (wifiRequired ||
+        wifiSsid.length > 0 ||
+        wifiPassword.length > 0 ||
+        normalizedHalowCountry.length > 0)
+    ) {
+      const wifiErr = validateWifiInput({
+        ssid: wifiSsid,
+        password: wifiPassword,
+        country: normalizedHalowCountry || undefined,
+        required: wifiRequired,
+      })
+      if (wifiErr) {
+        setWifiFormError(validationErrorCopy(t, wifiErr))
         return
       }
-      if (cellularFields.includes('pin') && cellPin.trim()) {
-        if (!/^\d{4,8}$/.test(cellPin.trim())) {
-          setCellFormError(t('devices:ctProv.cellularPinInvalid'))
-          return
-        }
+    }
+
+    let cellularPayload: Record<string, unknown> | undefined
+    if (cellularActive) {
+      const cellFieldsInput = {
+        apn: cellApn,
+        username: cellUsername,
+        password: cellPassword,
+        pin: cellPin,
+        auth: cellAuth,
+        roaming: cellRoaming,
       }
-      const built = cellularSectionFromFields(
-        {
-          apn: cellApn,
-          username: cellUsername,
-          password: cellPassword,
-          pin: cellPin,
-          auth: cellAuth,
-          roaming: cellRoaming,
-        },
-        cellularFields,
-      )
+      const cellErr = validateCellularInput(cellFieldsInput, cellularFields)
+      if (cellErr) {
+        setCellFormError(validationErrorCopy(t, cellErr))
+        return
+      }
+      const built = cellularSectionFromFields(cellFieldsInput, cellularFields)
       if (built) cellularPayload = built
     }
 
     let webhookPayload: Record<string, unknown> | undefined
     if (needsWebhook) {
-      if (webhookEnable) {
-        const url = webhookUrl.trim()
-        if (!url) {
-          setWebhookFormError(t('devices:ctProv.webhookUrlRequired'))
-          return
-        }
-        try {
-          const parsed = new URL(url)
-          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            setWebhookFormError(t('devices:ctProv.webhookUrlInvalid'))
-            return
-          }
-        } catch {
-          setWebhookFormError(t('devices:ctProv.webhookUrlInvalid'))
-          return
-        }
-        if (webhookFields.includes('header') && webhookHeader.trim()) {
-          const h = webhookHeader.trim()
-          if (!h.includes(':') || !h.split(':')[0]?.trim()) {
-            setWebhookFormError(t('devices:ctProv.webhookHeaderInvalid'))
-            return
-          }
-        }
+      const webhookFieldsInput = {
+        enable: webhookEnable,
+        url: webhookUrl,
+        secret: webhookSecret,
+        header: webhookHeader,
       }
-      const built = webhookSectionFromFields(
-        {
-          enable: webhookEnable,
-          url: webhookUrl,
-          secret: webhookSecret,
-          header: webhookHeader,
-        },
-        webhookFields,
-      )
+      const webhookErr = validateWebhookInput(webhookFieldsInput, webhookFields)
+      if (webhookErr) {
+        setWebhookFormError(validationErrorCopy(t, webhookErr))
+        return
+      }
+      const built = webhookSectionFromFields(webhookFieldsInput, webhookFields)
       if (built) webhookPayload = built
     }
 
@@ -572,11 +682,14 @@ export function CtProvisionWizard({
         },
       )
 
+      const sendWifi = needsWifi && (wifiRequired || wifiSsid.length > 0)
       await ct.applyConfig({
-        wifiSsid: needsWifi ? wifiSsid : undefined,
-        wifiPassword: needsWifi ? wifiPassword : undefined,
+        wifiSsid: sendWifi ? wifiSsid : undefined,
+        wifiPassword: sendWifi ? wifiPassword : undefined,
+        halowCountry: sendWifi && normalizedHalowCountry ? normalizedHalowCountry : undefined,
         mqtt: resp.mqtt_config,
         networkSection: wifiSection ?? undefined,
+        commType: hasCommSelector ? commType : undefined,
         cellular: cellularPayload,
         webhook: webhookPayload,
       })
@@ -611,7 +724,12 @@ export function CtProvisionWizard({
     brokerSource,
     buildCustomMqtt,
     needsWifi,
+    wifiRequired,
     wifiSection,
+    halowCountrySupported,
+    halowCountry,
+    hasCommSelector,
+    commType,
     cellularActive,
     cellularFields,
     cellApn,
@@ -695,19 +813,42 @@ export function CtProvisionWizard({
           <p className="text-sm leading-relaxed text-muted-foreground">{failMsg}</p>
           {failureHint && <p className="text-xs text-muted-foreground">{failureHint}</p>}
         </div>
-        <Button onClick={onReset} className="min-w-[160px]">{t('common:retry')}</Button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              setRegisterError(null)
+              ct.clearError()
+              setStep('edit')
+            }}
+          >
+            {t('devices:ctProv.backToEdit')}
+          </Button>
+          <Button onClick={onReset} className="min-w-[140px]">{t('common:retry')}</Button>
+        </div>
       </CtProvisionCenter>
     )
   }
+
+  const isLinkConnected = channel !== 'ble' || ct.connected
+  const activeBrokerLabel =
+    brokerSource === 'custom'
+      ? t('devices:ctProv.brokerSourceCustom')
+      : brokers.find((b) => b.id === brokerId)?.label ?? t('devices:ble.embeddedBroker')
 
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-1 flex-col self-center py-5">
       <StepDots current={step} />
 
-      {/* Connected strip — compact card with crisp status pill */}
+      {/* Connected strip — reflects live BLE link state and allows 1-click reconnect */}
       <div className="mb-4 flex items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-success-light">
-          <ChannelIcon className="h-4 w-4 text-success" />
+        <div
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+            isLinkConnected ? 'bg-success-light' : 'bg-warning-light',
+          )}
+        >
+          <ChannelIcon className={cn('h-4 w-4', isLinkConnected ? 'text-success' : 'text-warning')} />
         </div>
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium text-foreground">
@@ -717,10 +858,34 @@ export function CtProvisionWizard({
             <p className="text-xs text-muted-foreground">{ct.deviceInfo.model}</p>
           )}
         </div>
-        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success-light px-2.5 py-0.5 text-xs font-medium text-success">
-          <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
-          {t('devices:ble.connected')}
-        </span>
+        {isLinkConnected ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success-light px-2.5 py-0.5 text-xs font-medium text-success">
+            <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
+            {t('devices:ble.connected')}
+          </span>
+        ) : (
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-warning-light px-2.5 py-0.5 text-xs font-medium text-warning">
+              <span className="h-1.5 w-1.5 rounded-full bg-warning" aria-hidden />
+              {t('devices:ctProv.bleDisconnected')}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              disabled={ct.connecting || ct.provisioning}
+              onClick={() => void ct.reconnectBle()}
+            >
+              {ct.connecting ? (
+                <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-1 h-3 w-3" />
+              )}
+              {t('devices:ctProv.bleReconnect')}
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-3">
@@ -852,6 +1017,58 @@ export function CtProvisionWizard({
               <FieldDescription>{t('devices:ctProv.deviceNameHint')}</FieldDescription>
             </Field>
 
+            {hasCommSelector && (
+              <div className="space-y-2.5 rounded-xl border border-border bg-card p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium">{t('devices:ctProv.commSelectLabel')}</span>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label={t('devices:ctProv.commSelectLabel')}
+                  className="grid gap-1.5"
+                  style={{
+                    gridTemplateColumns: `repeat(${Math.min(networkChoices.length, 4)}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {networkChoices.map((net) => {
+                    const active = commType === net
+                    return (
+                      <button
+                        key={net}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => {
+                          if (
+                            net !== commType &&
+                            ((net === 'wifi' && wifiSection === 'halow') ||
+                              (net === 'halow' && wifiSection === 'wifi'))
+                          ) {
+                            setWifiNetworks([])
+                            setWifiScanAttempted(false)
+                            setWifiScanError(null)
+                            setWifiSelect(WIFI_MANUAL)
+                          }
+                          setCommType(net)
+                          setWifiFormError(null)
+                          setCellFormError(null)
+                        }}
+                        className={cn(
+                          'rounded-lg border px-3 py-1.5 text-center text-xs font-medium transition-colors',
+                          active
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-background text-foreground hover:bg-muted-30',
+                        )}
+                      >
+                        {humanizeNetworkName(net, t)}
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="text-xs text-muted-foreground">{t('devices:ctProv.commSelectHint')}</p>
+              </div>
+            )}
+
             {needsWifi && (
               <div className="space-y-3 rounded-xl border border-border bg-card p-4">
                 <div className="flex items-center justify-between gap-2">
@@ -918,19 +1135,35 @@ export function CtProvisionWizard({
                             onClick={() => {
                               setWifiSelect(n.ssid)
                               setWifiSsid(n.ssid)
+                              if (wifiSection === 'halow' && n.country && halowCountrySupported) {
+                                setHalowCountry(n.country.toUpperCase())
+                              }
+                              setWifiFormError(null)
                             }}
                           >
                             <span className="min-w-0 truncate font-medium">{label}</span>
-                            {n.rssi != null && (
-                              <span
-                                className={cn(
-                                  'shrink-0 text-xs tabular-nums',
-                                  selected ? 'text-primary-foreground' : 'text-muted-foreground',
-                                )}
-                              >
-                                {n.rssi} dBm
-                              </span>
-                            )}
+                            <span className="flex shrink-0 items-center gap-2">
+                              {wifiSection === 'halow' && n.country && (
+                                <span
+                                  className={cn(
+                                    'font-mono text-xs uppercase',
+                                    selected ? 'text-primary-foreground opacity-90' : 'text-muted-foreground',
+                                  )}
+                                >
+                                  {n.country}
+                                </span>
+                              )}
+                              {n.rssi != null && (
+                                <span
+                                  className={cn(
+                                    'text-xs tabular-nums',
+                                    selected ? 'text-primary-foreground' : 'text-muted-foreground',
+                                  )}
+                                >
+                                  {n.rssi} dBm
+                                </span>
+                              )}
+                            </span>
                           </button>
                         )
                       })}
@@ -981,9 +1214,11 @@ export function CtProvisionWizard({
                   <Field>
                     <FieldLabel htmlFor="ct-wifi-ssid">
                       {t('devices:ble.ssid')}
-                      <span className="ml-0.5 text-error" aria-hidden>
-                        *
-                      </span>
+                      {wifiRequired ? (
+                        <span className="ml-0.5 text-error" aria-hidden>
+                          *
+                        </span>
+                      ) : null}
                     </FieldLabel>
                     <Input
                       id="ct-wifi-ssid"
@@ -991,12 +1226,13 @@ export function CtProvisionWizard({
                       onChange={(e) => {
                         setWifiSsid(e.target.value)
                         setWifiSelect(WIFI_MANUAL)
+                        setWifiFormError(null)
                       }}
                       placeholder={t('devices:ble.ssidPlaceholder')}
                       autoComplete="off"
                       autoFocus={!!wifiScanError}
-                      required
-                      aria-required
+                      required={wifiRequired}
+                      aria-required={wifiRequired}
                     />
                   </Field>
                 )}
@@ -1006,11 +1242,35 @@ export function CtProvisionWizard({
                   <PasswordInput
                     id="ct-wifi-password"
                     value={wifiPassword}
-                    onChange={(e) => setWifiPassword(e.target.value)}
+                    onChange={(e) => {
+                      setWifiPassword(e.target.value)
+                      setWifiFormError(null)
+                    }}
                     placeholder={t('devices:ble.passwordPlaceholder')}
                     autoComplete="new-password"
                   />
                 </Field>
+                {halowCountrySupported && (
+                  <Field>
+                    <FieldLabel htmlFor="ct-halow-country">
+                      {t('devices:ctProv.halowCountry')}
+                    </FieldLabel>
+                    <Input
+                      id="ct-halow-country"
+                      value={halowCountry}
+                      onChange={(e) => {
+                        setHalowCountry(e.target.value.toUpperCase())
+                        setWifiFormError(null)
+                      }}
+                      placeholder={t('devices:ctProv.halowCountryPlaceholder')}
+                      className="font-mono uppercase"
+                      maxLength={2}
+                      autoComplete="off"
+                    />
+                    <FieldDescription>{t('devices:ctProv.halowCountryHint')}</FieldDescription>
+                  </Field>
+                )}
+                {wifiFormError && <p className="text-sm text-error">{wifiFormError}</p>}
               </div>
             )}
 
@@ -1164,106 +1424,24 @@ export function CtProvisionWizard({
               </div>
             )}
 
-            {needsWebhook && (
-              <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Globe className="h-4 w-4 text-primary" />
-                    <span className="text-sm font-medium">{t('devices:ctProv.webhookConfig')}</span>
-                  </div>
-                  {webhookFields.includes('enable') && (
-                    <Switch
-                      id="ct-webhook-enable"
-                      checked={webhookEnable}
-                      onCheckedChange={(v) => {
-                        setWebhookEnable(v)
-                        setWebhookFormError(null)
-                      }}
-                    />
-                  )}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {t('devices:ctProv.webhookHintOptional')}
-                </p>
-                {webhookFields.includes('url') && (
-                  <Field>
-                    <FieldLabel htmlFor="ct-webhook-url">
-                      {t('devices:ctProv.webhookUrl')}
-                      {webhookEnable ? (
-                        <span className="ml-0.5 text-error" aria-hidden>
-                          *
-                        </span>
-                      ) : null}
-                    </FieldLabel>
-                    <Input
-                      id="ct-webhook-url"
-                      value={webhookUrl}
-                      onChange={(e) => {
-                        setWebhookUrl(e.target.value)
-                        setWebhookFormError(null)
-                      }}
-                      placeholder="https://example.com/hook"
-                      disabled={webhookFields.includes('enable') && !webhookEnable}
-                      required={webhookEnable}
-                      aria-required={webhookEnable}
-                      className="font-mono text-sm"
-                      autoComplete="off"
-                    />
-                  </Field>
-                )}
-                {webhookFields.includes('secret') && (
-                  <Field>
-                    <FieldLabel htmlFor="ct-webhook-secret">
-                      {t('devices:ctProv.webhookSecret')}
-                    </FieldLabel>
-                    <PasswordInput
-                      id="ct-webhook-secret"
-                      value={webhookSecret}
-                      onChange={(e) => setWebhookSecret(e.target.value)}
-                      disabled={webhookFields.includes('enable') && !webhookEnable}
-                      autoComplete="new-password"
-                    />
-                  </Field>
-                )}
-                {webhookFields.includes('header') && (
-                  <Field>
-                    <FieldLabel htmlFor="ct-webhook-header">
-                      {t('devices:ctProv.webhookHeader')}
-                    </FieldLabel>
-                    <Input
-                      id="ct-webhook-header"
-                      value={webhookHeader}
-                      onChange={(e) => {
-                        setWebhookHeader(e.target.value)
-                        setWebhookFormError(null)
-                      }}
-                      placeholder="X-API-Key: abc123"
-                      disabled={webhookFields.includes('enable') && !webhookEnable}
-                      className="font-mono text-sm"
-                      autoComplete="off"
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      {t('devices:ctProv.webhookHeaderHint')}
-                    </p>
-                  </Field>
-                )}
-                {webhookFormError && <p className="text-sm text-error">{webhookFormError}</p>}
-              </div>
-            )}
-
             <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
               <div className="rounded-xl border border-border bg-card">
-                <CollapsibleTrigger className="flex w-full items-center justify-between p-4 text-left">
-                  <div className="flex items-center gap-2">
-                    <Server className="h-4 w-4 text-primary" />
-                    <span className="text-sm font-medium">{t('devices:ctProv.advancedMqtt')}</span>
+                <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 p-4 text-left">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Server className="h-4 w-4 shrink-0 text-primary" />
+                    <span className="truncate text-sm font-medium">{t('devices:ctProv.advancedMqtt')}</span>
                   </div>
-                  <ChevronDown
-                    className={cn(
-                      'h-4 w-4 text-muted-foreground transition-transform',
-                      advancedOpen && 'rotate-180',
-                    )}
-                  />
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="max-w-[160px] truncate rounded-md bg-muted-30 px-2 py-0.5 text-xs text-muted-foreground">
+                      {activeBrokerLabel}
+                    </span>
+                    <ChevronDown
+                      className={cn(
+                        'h-4 w-4 text-muted-foreground transition-transform',
+                        advancedOpen && 'rotate-180',
+                      )}
+                    />
+                  </div>
                 </CollapsibleTrigger>
                 <CollapsibleContent>
                   <div className="space-y-3 border-t border-border px-4 pb-4 pt-3">
@@ -1472,6 +1650,116 @@ export function CtProvisionWizard({
                 </CollapsibleContent>
               </div>
             </Collapsible>
+
+            {needsWebhook && (
+              <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Globe className="h-4 w-4 shrink-0 text-primary" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium">{t('devices:ctProv.webhookConfig')}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {t('devices:ctProv.webhookHintOptional')}
+                      </p>
+                    </div>
+                  </div>
+                  {webhookFields.includes('enable') && (
+                    <Switch
+                      id="ct-webhook-enable"
+                      checked={webhookEnable}
+                      onCheckedChange={(v) => {
+                        setWebhookEnable(v)
+                        setWebhookFormError(null)
+                        if (v && !webhookUrl.trim()) {
+                          setWebhookUrl(neomindWebhookUrl)
+                        }
+                      }}
+                    />
+                  )}
+                </div>
+                {(!webhookFields.includes('enable') || webhookEnable) && (
+                  <div className="space-y-3 border-t border-border pt-3">
+                    {webhookFields.includes('url') && (
+                      <Field>
+                        <div className="flex items-center justify-between gap-2">
+                          <FieldLabel htmlFor="ct-webhook-url" className="mb-0">
+                            {t('devices:ctProv.webhookUrl')}
+                            {webhookEnable ? (
+                              <span className="ml-0.5 text-error" aria-hidden>
+                                *
+                              </span>
+                            ) : null}
+                          </FieldLabel>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-xs text-primary"
+                            onClick={() => {
+                              setWebhookUrl(neomindWebhookUrl)
+                              setWebhookFormError(null)
+                            }}
+                          >
+                            {t('devices:ctProv.webhookUseNeomind')}
+                          </Button>
+                        </div>
+                        <Input
+                          id="ct-webhook-url"
+                          value={webhookUrl}
+                          onChange={(e) => {
+                            setWebhookUrl(e.target.value)
+                            setWebhookFormError(null)
+                          }}
+                          placeholder={neomindWebhookUrl}
+                          required={webhookEnable}
+                          aria-required={webhookEnable}
+                          className="font-mono text-sm"
+                          autoComplete="off"
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          {t('devices:ctProv.webhookNeomindHint')}
+                        </p>
+                      </Field>
+                    )}
+                    {webhookFields.includes('secret') && (
+                      <Field>
+                        <FieldLabel htmlFor="ct-webhook-secret">
+                          {t('devices:ctProv.webhookSecret')}
+                        </FieldLabel>
+                        <PasswordInput
+                          id="ct-webhook-secret"
+                          value={webhookSecret}
+                          onChange={(e) => setWebhookSecret(e.target.value)}
+                          autoComplete="new-password"
+                        />
+                      </Field>
+                    )}
+                    {webhookFields.includes('header') && (
+                      <Field>
+                        <FieldLabel htmlFor="ct-webhook-header">
+                          {t('devices:ctProv.webhookHeader')}
+                        </FieldLabel>
+                        <Input
+                          id="ct-webhook-header"
+                          value={webhookHeader}
+                          onChange={(e) => {
+                            setWebhookHeader(e.target.value)
+                            setWebhookFormError(null)
+                          }}
+                          placeholder="X-API-Key: abc123"
+                          className="font-mono text-sm"
+                          autoComplete="off"
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          {t('devices:ctProv.webhookHeaderHint')}
+                        </p>
+                      </Field>
+                    )}
+                  </div>
+                )}
+                {webhookFormError && <p className="text-sm text-error">{webhookFormError}</p>}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1520,7 +1808,7 @@ export function CtProvisionWizard({
                 className="min-w-0 flex-1"
                 onClick={handleApply}
                 disabled={
-                  (needsWifi && !wifiSsid.trim()) ||
+                  (wifiRequired && !wifiSsid) ||
                   (cellularActive &&
                     cellularFields.includes('apn') &&
                     !cellApn.trim()) ||
@@ -1536,9 +1824,10 @@ export function CtProvisionWizard({
               </Button>
             </div>
             {/* Scan wifi_init is already explained in the Wi‑Fi card — don't duplicate in footer. */}
-            {(mqttFormError || cellFormError || webhookFormError || ct.error) && (
+            {(wifiFormError || mqttFormError || cellFormError || webhookFormError || ct.error) && (
               <p className="text-center text-sm text-error">
-                {mqttFormError ||
+                {wifiFormError ||
+                  mqttFormError ||
                   cellFormError ||
                   webhookFormError ||
                   (ct.error ? provErrorCopy(t, ct.error) : null)}

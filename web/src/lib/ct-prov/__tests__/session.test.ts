@@ -6,6 +6,7 @@ import {
   ProvSessionError,
   formatProvUserMessage,
   formatSsidForDisplay,
+  parseDeviceInfo,
   parseNetworkScan,
 } from '../session'
 import { FakeTransport } from '../transport'
@@ -16,6 +17,7 @@ import {
   CT_PROV_C2D_UUID,
   CT_PROV_D2C_UUID,
   CT_PROV_META_UUID,
+  SCAN_NETWORKS_TIMEOUT_MS,
   normalizeBleUuid,
 } from '../constants'
 import {
@@ -240,5 +242,152 @@ describe('ct-prov FakeTransport session path', () => {
     expect(
       formatProvUserMessage(new Error('HCI error: PIN or Key Missing')),
     ).toBe('ble_pairing_removed')
+  })
+
+  it('maps missing CT-Prov characteristic errors to ble_char_unavailable', () => {
+    expect(
+      formatProvUserMessage(
+        new Error('Characteristic 7b1e0003-9d5b-4b5b-8f6d-2a4c0b7e0100 not available'),
+      ),
+    ).toBe('ble_char_unavailable')
+  })
+
+  it('maps btleplug disconnect errors to not_connected', () => {
+    expect(
+      formatProvUserMessage(new Error('Btleplug error: Runtime Error: Device disconnected')),
+    ).toBe('not_connected')
+    expect(formatProvUserMessage(new Error('No device connected'))).toBe('not_connected')
+  })
+
+  it('parseDeviceInfo accepts both device.info.get.result and device.info.result', () => {
+    const validData = {
+      device_name: 'NE301-84C102',
+      serial_number: 'NE301202610270001',
+      model: 'NE301',
+      firmware: '1.8.0',
+      power: ['external'],
+      protocol_version: 1,
+    }
+    expect(
+      parseDeviceInfo({
+        kind: 'response',
+        id: 1,
+        opName: 'device.info.get.result',
+        ok: true,
+        data: validData,
+      }).model,
+    ).toBe('NE301')
+    expect(
+      parseDeviceInfo({
+        kind: 'response',
+        id: 1,
+        opName: 'device.info.result',
+        ok: true,
+        data: validData,
+      }).model,
+    ).toBe('NE301')
+    expect(() =>
+      parseDeviceInfo({
+        kind: 'response',
+        id: 1,
+        opName: 'communication.capabilities.result',
+        ok: true,
+        data: validData,
+      }),
+    ).toThrow(ProvSessionError)
+  })
+
+  it('scanNetworks defaults request timeout to SCAN_NETWORKS_TIMEOUT_MS (30s)', async () => {
+    let seenTimeout: number | undefined
+    const client = new CtSessionClient({
+      sendRequest: async (_req, opts) => {
+        seenTimeout = opts?.timeoutMs
+        return {
+          kind: 'response',
+          id: 1,
+          opName: 'communication.scan.result',
+          ok: true,
+          data: { section: 'wifi', items: [], more: false },
+        }
+      },
+      close: async () => {},
+    })
+    await client.open()
+    await client.scanNetworks('wifi')
+    expect(SCAN_NETWORKS_TIMEOUT_MS).toBe(30_000)
+    expect(seenTimeout).toBe(30_000)
+  })
+
+  it('scanNetworks preserves page 1 items when page 2 fails mid-pagination', async () => {
+    let calls = 0
+    const client = new CtSessionClient({
+      sendRequest: async (req) => {
+        calls += 1
+        if (calls === 1) {
+          return {
+            kind: 'response',
+            id: req.id,
+            opName: 'communication.scan.result',
+            ok: true,
+            data: {
+              section: 'wifi',
+              items: [
+                { network_id: 'WeakNet', display_name: 'WeakNet', signal: -70 },
+                { network_id: 'StrongNet', display_name: 'StrongNet', signal: -35 },
+              ],
+              more: true,
+              cursor: '24',
+            },
+          }
+        }
+        throw new Error('Device disconnected')
+      },
+      close: async () => {},
+    })
+    await client.open()
+    const items = await client.scanNetworks('wifi')
+    expect(calls).toBe(2)
+    expect(items.map((n) => n.ssid)).toEqual(['StrongNet', 'WeakNet'])
+  })
+
+  it('scanNetworks still rejects when page 1 fails', async () => {
+    const client = new CtSessionClient({
+      sendRequest: async () => {
+        throw new Error('Device disconnected')
+      },
+      close: async () => {},
+    })
+    await client.open()
+    await expect(client.scanNetworks('wifi')).rejects.toThrow('Device disconnected')
+  })
+
+  it('parseNetworkScan preserves HaLow country extension field', () => {
+    const page = parseNetworkScan({
+      kind: 'response',
+      id: 2,
+      ok: true,
+      opName: resultOpName(ProvOp.communicationScan),
+      data: {
+        section: 'halow',
+        items: [
+          {
+            network_id: 'CT-HaLow',
+            display_name: 'CT-HaLow',
+            signal: -62,
+            channel: 16,
+            country: ' CN ',
+          },
+        ],
+        more: false,
+        cursor: '',
+      },
+    })
+    expect(page.section).toBe('halow')
+    expect(page.items[0]).toMatchObject({
+      ssid: 'CT-HaLow',
+      rssi: -62,
+      channel: 16,
+      country: 'CN',
+    })
   })
 })

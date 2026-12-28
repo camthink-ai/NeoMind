@@ -146,4 +146,41 @@ describe('BleGattCtTransport + session over fake GATT', () => {
     expect(resolved).toBe(true)
     expect(closeDone).toBe(true)
   })
+
+  it('rejects in-flight and subsequent requests immediately on notifyDisconnected()', async () => {
+    let disconnected = false
+    const channel: CtGattChannel = {
+      mtu: 23,
+      async writeC2d() {
+        // Simulate a dropped link where no D2C response ever arrives.
+      },
+      async subscribeD2c() {},
+      async readMeta() {
+        return null
+      },
+      disconnect() {
+        disconnected = true
+      },
+    }
+    const transport = new BleGattCtTransport(channel)
+    await transport.start()
+
+    const inFlight = transport.sendRequest(
+      makeRequest(1, ProvOp.communicationScan, { section: 'wifi' }),
+      { timeoutMs: 30_000 },
+    )
+    // Wait until writeC2d resolves and the request is awaiting a response.
+    await Promise.resolve()
+    transport.notifyDisconnected()
+
+    await expect(inFlight).rejects.toThrow('Device disconnected')
+    await expect(
+      transport.sendRequest(makeRequest(2, ProvOp.communicationScan, { section: 'wifi' }), {
+        timeoutMs: 30_000,
+      }),
+    ).rejects.toThrow('Device disconnected')
+
+    await transport.close()
+    expect(disconnected).toBe(true)
+  })
 })

@@ -4,20 +4,30 @@
  */
 
 import {
-  CT_PROV_C2D_UUID,
-  CT_PROV_D2C_UUID,
-  CT_PROV_META_UUID,
-  CT_PROV_SERVICE_UUID,
   CT_PROV_SERVICE_UUID_LE,
+  CT_PROV_SERVICE_UUID_SPELLINGS,
   normalizeBleUuid,
 } from './constants'
 import {
   applyScanResponse,
   parseAdvertisingData,
-  parseMeta,
   type CtDiscoveredDevice,
   type CtMetaInfo,
 } from './discovery'
+import {
+  TauriCtGattChannel,
+  awaitPendingTauriDisconnect,
+} from './ble-tauri-channel'
+import {
+  CT_PROV_WEB_BLE_NAME_PREFIXES,
+  WebBluetoothCtGattChannel,
+  ctProvWebBluetoothRequestOptions,
+  getStashedWebDevice,
+  scanWebBluetooth,
+  setStashedWebDevice,
+} from './ble-web-channel'
+
+export { CT_PROV_WEB_BLE_NAME_PREFIXES, ctProvWebBluetoothRequestOptions }
 
 export interface CtScanDevice {
   id: string
@@ -41,40 +51,15 @@ function isTauriEnv(): boolean {
   return !!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
 }
 
-const CT_SERVICE = normalizeBleUuid(CT_PROV_SERVICE_UUID)
-const CT_C2D = normalizeBleUuid(CT_PROV_C2D_UUID)
-const CT_D2C = normalizeBleUuid(CT_PROV_D2C_UUID)
-const CT_META = normalizeBleUuid(CT_PROV_META_UUID)
-
-/**
- * CamThink CT-Prov ADV puts the service UUID in **Service Data (AD type 0x21)**,
- * not in Complete List of 128-bit Service UUIDs (0x07). Chrome's
- * `filters.services` often ignores Service Data → empty picker even though
- * Tauri blec matches `serviceData` and finds the device.
- *
- * Legacy web path used `namePrefix: 'NE'`. Keep a services filter (for stacks
- * that do match Service Data / UUID lists) and OR name prefixes for families.
- */
-export const CT_PROV_WEB_BLE_NAME_PREFIXES = ['NE', 'EK'] as const
-
-/** Shared `requestDevice` options for scan + connect re-request. */
-export function ctProvWebBluetoothRequestOptions(): BluetoothRequestDeviceOptions {
-  return {
-    filters: [
-      { services: [CT_SERVICE] },
-      ...CT_PROV_WEB_BLE_NAME_PREFIXES.map((namePrefix) => ({ namePrefix })),
-    ],
-    optionalServices: [CT_SERVICE],
-  }
-}
-
 function deviceHasCtService(d: {
   services?: string[]
   serviceData?: Record<string, number[]>
 }): boolean {
-  if (d.services?.some((s) => normalizeBleUuid(s) === CT_SERVICE)) return true
+  if (d.services?.some((s) => CT_PROV_SERVICE_UUID_SPELLINGS.has(normalizeBleUuid(s)))) return true
   if (d.serviceData) {
-    return Object.keys(d.serviceData).some((k) => normalizeBleUuid(k) === CT_SERVICE)
+    return Object.keys(d.serviceData).some((k) =>
+      CT_PROV_SERVICE_UUID_SPELLINGS.has(normalizeBleUuid(k)),
+    )
   }
   return false
 }
@@ -84,7 +69,7 @@ function tryParseAdvFromServiceData(
 ): CtDiscoveredDevice | undefined {
   if (!serviceData) return undefined
   for (const [key, payload] of Object.entries(serviceData)) {
-    if (normalizeBleUuid(key) !== CT_SERVICE) continue
+    if (!CT_PROV_SERVICE_UUID_SPELLINGS.has(normalizeBleUuid(key))) continue
     // WinRT/Apple: payload is the 6B discovery fields; Android may prepend UUID.
     // Rebuild full 27B AD for parseAdvertisingData.
     let fields = payload
@@ -116,17 +101,6 @@ let activeTauriScan: {
   stop: (cancelled: boolean) => Promise<void>
 } | null = null
 let nextTauriScanId = 0
-let pendingTauriDisconnect: Promise<void> | null = null
-
-async function awaitPendingTauriDisconnect(): Promise<void> {
-  const pending = pendingTauriDisconnect
-  if (!pending) return
-  try {
-    await pending
-  } catch {
-    /* ignore */
-  }
-}
 
 /**
  * Stop any active Tauri BLE scan early and wait for native `stopScan()`.
@@ -136,6 +110,92 @@ export async function stopBleScan(): Promise<void> {
   const current = activeTauriScan
   if (!current) return
   await current.stop(true)
+}
+
+/**
+ * Briefly scan until `deviceId` is re-discovered (up to `timeoutMs`).
+ * Used before reconnecting after a disconnect on macOS CoreBluetooth so
+ * `tauri-plugin-blec` holds a live peripheral entry instead of a stale handle.
+ * Registered in `activeTauriScan` so `stopBleScan()` cancels it immediately.
+ */
+export async function rediscoverBleDevice(
+  deviceId: string,
+  timeoutMs = 6_000,
+): Promise<boolean> {
+  if (!isTauriEnv()) return true
+  await stopBleScan()
+  await awaitPendingTauriDisconnect()
+
+  const { startScan, stopScan } = await import('@mnlphlp/plugin-blec')
+  const scanId = ++nextTauriScanId
+  let foundTarget = false
+  let stopped = false
+  let cancelled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let resolveWait: (() => void) | null = null
+  let startPromise: Promise<void> | null = null
+  let stopPromise: Promise<void> | null = null
+
+  const stopOnce = (wasCancelled: boolean): Promise<void> => {
+    if (wasCancelled) cancelled = true
+    if (stopPromise) return stopPromise
+    stopped = true
+    if (timer != null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (activeTauriScan?.id === scanId) {
+      activeTauriScan = null
+    }
+    const wake = resolveWait
+    resolveWait = null
+    wake?.()
+
+    stopPromise = (async () => {
+      if (startPromise) {
+        try {
+          await startPromise
+        } catch {
+          return
+        }
+      }
+      await stopScan().catch(() => {})
+    })()
+    return stopPromise
+  }
+
+  activeTauriScan = { id: scanId, stop: stopOnce }
+
+  try {
+    startPromise = startScan((found) => {
+      if (stopped) return
+      if (found.some((d) => d.address === deviceId)) {
+        foundTarget = true
+        const wake = resolveWait
+        resolveWait = null
+        wake?.()
+      }
+    }, timeoutMs)
+    await startPromise
+    if (!foundTarget && !stopped) {
+      await new Promise<void>((resolve) => {
+        resolveWait = resolve
+        timer = setTimeout(() => {
+          timer = null
+          resolveWait = null
+          resolve()
+        }, timeoutMs)
+      })
+    }
+  } catch {
+    if (activeTauriScan?.id === scanId) {
+      activeTauriScan = null
+    }
+    return false
+  } finally {
+    await stopOnce(false)
+  }
+  return foundTarget && !cancelled
 }
 
 function encodeCompleteLocalNameAd(rawName: string | undefined): number[] | null {
@@ -317,230 +377,9 @@ async function scanTauri(
   return finalList
 }
 
-async function scanWebBluetooth(): Promise<CtScanDevice[]> {
-  if (!navigator.bluetooth) {
-    throw new Error('Web Bluetooth is not supported')
-  }
-  const selected = await navigator.bluetooth.requestDevice(ctProvWebBluetoothRequestOptions())
-  return [{ id: selected.id, name: selected.name, hasCtService: true }]
-}
-
 // ---------------------------------------------------------------------------
 // Channel implementations
 // ---------------------------------------------------------------------------
-
-class TauriCtGattChannel implements CtGattChannel {
-  mtu = 23
-  private d2cHandler: ((frame: Uint8Array) => void) | null = null
-  private subscribed = false
-  private disconnectPromise: Promise<void> | null = null
-
-  async connect(deviceId: string, onDisconnect?: () => void): Promise<void> {
-    // Stop any in-flight scan and wait for prior disconnect teardown before connecting.
-    await stopBleScan()
-    await awaitPendingTauriDisconnect()
-    const { connect } = await import('@mnlphlp/plugin-blec')
-    await connect(deviceId, onDisconnect ?? null)
-    // blec does not expose negotiated MTU; 23 is always safe for slicing.
-    this.mtu = 23
-  }
-
-  async writeC2d(frame: Uint8Array): Promise<void> {
-    const { send } = await import('@mnlphlp/plugin-blec')
-    await send(CT_C2D, Array.from(frame), 'withResponse', CT_SERVICE)
-  }
-
-  async subscribeD2c(handler: (frame: Uint8Array) => void): Promise<void> {
-    this.d2cHandler = handler
-    const { subscribe } = await import('@mnlphlp/plugin-blec')
-    await subscribe(CT_D2C, (data) => {
-      this.d2cHandler?.(new Uint8Array(data))
-    })
-    this.subscribed = true
-  }
-
-  async readMeta(): Promise<CtMetaInfo | null> {
-    const { read } = await import('@mnlphlp/plugin-blec')
-    try {
-      const bytes = await read(CT_META, CT_SERVICE)
-      return parseMeta(bytes)
-    } catch {
-      return null
-    }
-  }
-
-  disconnect(): Promise<void> {
-    if (this.disconnectPromise) return this.disconnectPromise
-    this.d2cHandler = null
-    const wasSubscribed = this.subscribed
-    this.subscribed = false
-
-    const prev = pendingTauriDisconnect
-    const task = (async () => {
-      if (prev) {
-        try {
-          await prev
-        } catch {
-          /* ignore */
-        }
-      }
-      try {
-        const { unsubscribe, disconnect } = await import('@mnlphlp/plugin-blec')
-        if (wasSubscribed) {
-          try {
-            await unsubscribe(CT_D2C)
-          } catch {
-            /* ignore */
-          }
-        }
-        try {
-          await disconnect()
-        } catch {
-          /* ignore */
-        }
-      } catch {
-        /* ignore */
-      }
-    })()
-
-    const tracked = task.finally(() => {
-      if (pendingTauriDisconnect === tracked) {
-        pendingTauriDisconnect = null
-      }
-    })
-    this.disconnectPromise = tracked
-    pendingTauriDisconnect = tracked
-    return tracked
-  }
-}
-
-class WebBluetoothCtGattChannel implements CtGattChannel {
-  mtu = 23
-  private bleDevice: BluetoothDevice | null = null
-  private c2d: BluetoothRemoteGATTCharacteristic | null = null
-  private d2c: BluetoothRemoteGATTCharacteristic | null = null
-  private meta: BluetoothRemoteGATTCharacteristic | null = null
-  private d2cHandler: ((frame: Uint8Array) => void) | null = null
-  private disconnectListener: (() => void) | null = null
-  private characteristicListener: EventListener | null = null
-
-  /** Web picker already selected the device during scan — reuse it. */
-  attachSelectedDevice(device: BluetoothDevice): void {
-    this.bleDevice = device
-  }
-
-  async connect(_deviceId: string, onDisconnect?: () => void): Promise<void> {
-    if (!this.bleDevice) {
-      // Re-request if scan did not stash the device (rare)
-      if (!navigator.bluetooth) throw new Error('Web Bluetooth is not supported')
-      this.bleDevice = await navigator.bluetooth.requestDevice(
-        ctProvWebBluetoothRequestOptions(),
-      )
-    }
-    const gatt = this.bleDevice.gatt
-    if (!gatt) throw new Error('No GATT server')
-    if (gatt.connected) {
-      try {
-        gatt.disconnect()
-      } catch {
-        /* ignore */
-      }
-      await new Promise((r) => setTimeout(r, 500))
-    }
-    if (onDisconnect) {
-      this.disconnectListener = onDisconnect
-      this.bleDevice.addEventListener('gattserverdisconnected', onDisconnect)
-    }
-    try {
-      const server = await gatt.connect()
-      const service = await server.getPrimaryService(CT_SERVICE)
-      this.c2d = await service.getCharacteristic(CT_C2D)
-      this.d2c = await service.getCharacteristic(CT_D2C)
-      try {
-        this.meta = await service.getCharacteristic(CT_META)
-      } catch {
-        this.meta = null
-      }
-    } catch (err) {
-      this.disconnect()
-      throw err
-    }
-  }
-
-  async writeC2d(frame: Uint8Array): Promise<void> {
-    if (!this.c2d) throw new Error('Not connected')
-    await this.c2d.writeValueWithResponse(frame)
-  }
-
-  async subscribeD2c(handler: (frame: Uint8Array) => void): Promise<void> {
-    const d2c = this.d2c
-    if (!d2c) throw new Error('Not connected')
-    this.d2cHandler = handler
-    if (this.characteristicListener) {
-      d2c.removeEventListener('characteristicvaluechanged', this.characteristicListener)
-      this.characteristicListener = null
-    }
-    await d2c.startNotifications()
-    if (this.d2c !== d2c) {
-      try {
-        void d2c.stopNotifications().catch(() => {})
-      } catch { /* ignore */ }
-      throw new Error('Disconnected while subscribing to notifications')
-    }
-    const listener: EventListener = (ev: Event) => {
-      const target = ev.target as BluetoothRemoteGATTCharacteristic
-      const view = target.value
-      if (!view) return
-      this.d2cHandler?.(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
-    }
-    this.characteristicListener = listener
-    d2c.addEventListener('characteristicvaluechanged', listener)
-  }
-
-  async readMeta(): Promise<CtMetaInfo | null> {
-    if (!this.meta) return null
-    try {
-      const view = await this.meta.readValue()
-      return parseMeta(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
-    } catch {
-      return null
-    }
-  }
-
-  disconnect(): void {
-    if (this.bleDevice && this.disconnectListener) {
-      this.bleDevice.removeEventListener('gattserverdisconnected', this.disconnectListener)
-    }
-    if (this.d2c && this.characteristicListener) {
-      this.d2c.removeEventListener('characteristicvaluechanged', this.characteristicListener)
-      try {
-        void this.d2c.stopNotifications().catch(() => {
-          /* ignore */
-        })
-      } catch {
-        /* ignore */
-      }
-    }
-    try {
-      this.bleDevice?.gatt?.disconnect()
-    } catch {
-      /* ignore */
-    }
-    if (lastWebDevice && this.bleDevice && lastWebDevice.id === this.bleDevice.id) {
-      lastWebDevice = null
-    }
-    this.bleDevice = null
-    this.c2d = null
-    this.d2c = null
-    this.meta = null
-    this.d2cHandler = null
-    this.disconnectListener = null
-    this.characteristicListener = null
-  }
-}
-
-/** Hold the last WebBluetooth device from scan so connect can reuse it. */
-let lastWebDevice: BluetoothDevice | null = null
 
 export async function scanCtDevicesWithWebStash(opts?: {
   durationMs?: number
@@ -549,7 +388,7 @@ export async function scanCtDevicesWithWebStash(opts?: {
   if (!isTauriEnv() && navigator.bluetooth) {
     // Browser Web Bluetooth: system picker returns a single chosen device.
     const selected = await navigator.bluetooth.requestDevice(ctProvWebBluetoothRequestOptions())
-    lastWebDevice = selected
+    setStashedWebDevice(selected)
     const one: CtScanDevice[] = [{ id: selected.id, name: selected.name, hasCtService: true }]
     opts?.onDevices?.(one)
     return one
@@ -559,13 +398,14 @@ export async function scanCtDevicesWithWebStash(opts?: {
 
 export async function openCtGattChannel(deviceId: string, onDisconnect?: () => void): Promise<CtGattChannel> {
   if (isTauriEnv()) {
-    const ch = new TauriCtGattChannel()
+    const ch = new TauriCtGattChannel(stopBleScan)
     await ch.connect(deviceId, onDisconnect)
     return ch
   }
   const ch = new WebBluetoothCtGattChannel()
-  if (lastWebDevice && lastWebDevice.id === deviceId) {
-    ch.attachSelectedDevice(lastWebDevice)
+  const stashed = getStashedWebDevice()
+  if (stashed && stashed.id === deviceId) {
+    ch.attachSelectedDevice(stashed)
   }
   await ch.connect(deviceId, onDisconnect)
   return ch

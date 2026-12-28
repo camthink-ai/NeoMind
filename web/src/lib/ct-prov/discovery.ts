@@ -12,6 +12,7 @@ export const MODEL_CODE_NAMES: Readonly<Record<number, string>> = {
   // SoftAP already recognizes NE503; BLE code reserved for firmware alignment.
   0x03: 'NE503',
   0x04: 'EK410',
+  0x05: 'NE302',
 }
 
 const NAME_PATTERN = /^[A-Z0-9-]{9,17}$/

@@ -3,7 +3,7 @@
  * Path for M0: device.info.get → communication.capabilities.get → config.set → session.close.
  */
 
-import { DEFAULT_REQUEST_TIMEOUT_MS } from './constants'
+import { DEFAULT_REQUEST_TIMEOUT_MS, SCAN_NETWORKS_TIMEOUT_MS } from './constants'
 import type { JsonObject, ProvRequest, ProvResponse } from './envelope'
 import { ProvErrorCode, ProvOp, resultOpName } from './ops'
 import type { ProvTransport } from './transport'
@@ -27,6 +27,9 @@ export function formatProvUserMessage(err: unknown): string {
   const lower = raw.toLowerCase()
   if (lower.includes('peer removed pairing') || lower.includes('pin or key missing')) {
     return 'ble_pairing_removed'
+  }
+  if (lower.includes('characteristic') && lower.includes('not available')) {
+    return 'ble_char_unavailable'
   }
   if (lower.includes('wifi_init')) {
     return 'wifi_init_failed'
@@ -73,7 +76,12 @@ export function formatProvUserMessage(err: unknown): string {
       return 'storage_failed'
     }
   }
-  if (lower.includes('not connected') || lower.includes('not_open')) {
+  if (
+    lower.includes('not connected') ||
+    lower.includes('no device connected') ||
+    lower.includes('device disconnected') ||
+    lower.includes('not_open')
+  ) {
     return 'not_connected'
   }
   // Fall back to a cleaned reason/message without the ProvSessionError wrapper.
@@ -124,6 +132,8 @@ export interface NetworkScanItem {
   bssid?: string
   security?: string
   channel?: number
+  /** HaLow region code extension field (e.g. `CN`, `US`). */
+  country?: string
 }
 
 /** Display helper: keep submit value (`item.ssid`) untrimmed; UI may format. */
@@ -150,7 +160,12 @@ export function parseDeviceInfo(response: ProvResponse): DeviceInfoResult {
       `${response.error?.codeName}: ${response.error?.message}`,
     )
   }
-  if (response.opName !== resultOpName(ProvOp.deviceInfoGet)) {
+  // Firmware uses …get.result; protocol doc examples drop the verb → …info.result.
+  const accepted = new Set([
+    'device.info.result',
+    resultOpName(ProvOp.deviceInfoGet),
+  ])
+  if (!accepted.has(response.opName)) {
     throw new ProvSessionError('device_info_op', response.opName)
   }
   const data = response.data
@@ -307,6 +322,9 @@ export function parseNetworkScan(response: ProvResponse): NetworkScanPage {
     if (typeof obj.channel === 'number') item.channel = obj.channel
     if (typeof obj.bssid === 'string') item.bssid = obj.bssid
     if (typeof obj.security === 'string') item.security = obj.security
+    if (typeof obj.country === 'string' && obj.country.trim().length > 0) {
+      item.country = obj.country.trim()
+    }
     items.push(item)
   }
   const more = data.more === true
@@ -405,7 +423,7 @@ export class CtSessionClient {
     section: string,
     opts?: { timeoutMs?: number; maxPages?: number },
   ): Promise<NetworkScanItem[]> {
-    const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    const timeoutMs = opts?.timeoutMs ?? SCAN_NETWORKS_TIMEOUT_MS
     const maxPages = opts?.maxPages ?? 8
     const seen = new Set<string>()
     const out: NetworkScanItem[] = []
@@ -413,11 +431,17 @@ export class CtSessionClient {
     for (let page = 0; page < maxPages; page++) {
       const data: JsonObject = { section }
       if (cursor) data.cursor = cursor
-      const response = await this.requireTransport().sendRequest(
-        this.nextRequest(ProvOp.communicationScan, data),
-        { timeoutMs },
-      )
-      const parsed = parseNetworkScan(response)
+      let parsed: NetworkScanPage
+      try {
+        const response = await this.requireTransport().sendRequest(
+          this.nextRequest(ProvOp.communicationScan, data),
+          { timeoutMs },
+        )
+        parsed = parseNetworkScan(response)
+      } catch (err) {
+        if (page > 0 && out.length > 0) break
+        throw err
+      }
       for (const item of parsed.items) {
         const key = item.bssid ? `${item.ssid}\0${item.bssid}` : item.ssid
         if (seen.has(key)) continue

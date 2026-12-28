@@ -251,13 +251,13 @@ export function AddDeviceGlobalDialog({
               className={cn(
                 'flex w-full flex-1 flex-col',
                 isMobile ? 'px-3 py-4' : 'mx-auto max-w-3xl px-5 py-6 md:px-8',
-                (activeTab === 'ble' || activeTab === 'ap') && 'min-h-0 max-w-none py-0 md:py-0',
+                (activeTab === 'ble' || activeTab === 'ap') && 'min-h-0 max-w-none overflow-hidden py-0 md:py-0',
               )}
             >
 
               {/* Tab content */}
               {activeTab === 'ble' && open && (
-                <div className="flex min-h-0 w-full flex-1 flex-col items-center">
+                <div className="flex min-h-0 w-full flex-1 flex-col items-center overflow-hidden">
                   <BleProvisionTab
                     dismissSignal={dismissSignal}
                     onComplete={() => {
@@ -270,7 +270,7 @@ export function AddDeviceGlobalDialog({
               )}
 
               {CT_PROV_SOFTAP_UI_ENABLED && activeTab === 'ap' && open && (
-                <div className="flex min-h-0 w-full flex-1 flex-col items-center">
+                <div className="flex min-h-0 w-full flex-1 flex-col items-center overflow-hidden">
                   <ApProvisionTab
                     dismissSignal={dismissSignal}
                     onComplete={() => {

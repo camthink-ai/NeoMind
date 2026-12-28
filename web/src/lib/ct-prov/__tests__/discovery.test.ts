@@ -7,7 +7,12 @@ import {
   parseApSsid,
   parseMeta,
 } from '../discovery'
-import { CT_PROV_SERVICE_UUID_LE } from '../constants'
+import {
+  CT_PROV_SERVICE_UUID,
+  CT_PROV_SERVICE_UUID_LE,
+  CT_PROV_UUID_SETS,
+  ctUuidSpellings,
+} from '../constants'
 import { ADVERTISING_VECTORS, META_VECTORS, NAME_VECTORS } from '../vectors'
 
 describe('ct-prov advertising / META golden vectors', () => {
@@ -134,5 +139,54 @@ describe('ct-prov advertising / META golden vectors', () => {
       busy: false,
       provisionable: true,
     })
+  })
+
+  it('parses NE302 modelCode 0x05 advertising frame', () => {
+    const adv = new Uint8Array([
+      0x02, 0x01, 0x06,
+      0x17, 0x21,
+      ...CT_PROV_SERVICE_UUID_LE,
+      0x01, 0x05, 0x26, 0x81, 0xD1, 0x02,
+    ])
+    const parsed = parseAdvertisingData(adv)
+    expect(parsed).toMatchObject({
+      formatVersion: 1,
+      formatVersionSupported: true,
+      payloadFieldsReliable: true,
+      modelCode: 0x05,
+      modelCodeName: 'NE302',
+      macSuffix: '2681D1',
+      displayName: 'NE302-2681D1',
+      busy: false,
+      provisionable: true,
+    })
+  })
+
+  it('produces canonical, GUID-swapped, and byte-reversed CT-Prov UUID spellings', () => {
+    expect(ctUuidSpellings(CT_PROV_SERVICE_UUID)).toEqual([
+      '7b1e0001-9d5b-4b5b-8f6d-2a4c0b7e0100',
+      '0b7e0100-2a4c-8f6d-5b4b-5b9d01001e7b',
+      '00017e0b-4c2a-6d8f-5b4b-5b9d01001e7b',
+    ])
+    expect(CT_PROV_UUID_SETS).toEqual([
+      {
+        service: '7b1e0001-9d5b-4b5b-8f6d-2a4c0b7e0100',
+        c2d: '7b1e0002-9d5b-4b5b-8f6d-2a4c0b7e0100',
+        d2c: '7b1e0003-9d5b-4b5b-8f6d-2a4c0b7e0100',
+        meta: '7b1e0004-9d5b-4b5b-8f6d-2a4c0b7e0100',
+      },
+      {
+        service: '0b7e0100-2a4c-8f6d-5b4b-5b9d01001e7b',
+        c2d: '0b7e0100-2a4c-8f6d-5b4b-5b9d02001e7b',
+        d2c: '0b7e0100-2a4c-8f6d-5b4b-5b9d03001e7b',
+        meta: '0b7e0100-2a4c-8f6d-5b4b-5b9d04001e7b',
+      },
+      {
+        service: '00017e0b-4c2a-6d8f-5b4b-5b9d01001e7b',
+        c2d: '00017e0b-4c2a-6d8f-5b4b-5b9d02001e7b',
+        d2c: '00017e0b-4c2a-6d8f-5b4b-5b9d03001e7b',
+        meta: '00017e0b-4c2a-6d8f-5b4b-5b9d04001e7b',
+      },
+    ])
   })
 })
