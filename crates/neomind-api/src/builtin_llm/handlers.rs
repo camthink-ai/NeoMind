@@ -3919,6 +3919,25 @@ fn is_rknn3_native_device(device_id: Option<&str>) -> bool {
     device_id.is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
 }
 
+/// Decide whether to pass `--keep-vision on` for an RKNN3 decision companion.
+/// - Non-native coprocessors (e.g. PCIe RK1828) keep vision resident in card DDR.
+/// - Native RK3572 shares host RAM; with `>= 1800 MB` available, keeping vision
+///   resident enables `shared_io=yes` (lower peak RSS: 1,315 MB vs 1,352 MB, and
+///   3.3x faster cold image encoding: 376 ms vs 1,233 ms).
+fn should_keep_rknn3_decision_vision(
+    has_vision: bool,
+    device_id: Option<&str>,
+    available_mb: u64,
+) -> bool {
+    if !has_vision {
+        return false;
+    }
+    if !is_rknn3_native_device(device_id) {
+        return true;
+    }
+    available_mb >= 1800
+}
+
 async fn spawn_decision_companion_server(
     data_dir: &Path,
     cfg: &BuiltinConfig,
@@ -4015,10 +4034,14 @@ async fn spawn_decision_companion_server(
                     model_alias: installed.display_name.clone(),
                     thinking: false,
                     mode: Some("decision".to_string()),
-                    // Keep vision resident on RK1828 coprocessors (931 MB free DDR ->
-                    // 660 MB free, 3.3x faster multimodal: ~882ms vs ~2855ms); keep on-demand
-                    // off on 4GB RK3572 native hosts.
-                    keep_vision: has_vision && !is_rknn3_native_device(rk.device_id.as_deref()),
+                    // Keep vision resident on RK1828 coprocessors and on native RK3572
+                    // hosts with >= 1800 MB available RAM (`shared_io=yes` lowers peak RSS
+                    // and cuts cold vision encode by 3.3x); fall back to on-demand when tight.
+                    keep_vision: should_keep_rknn3_decision_vision(
+                        has_vision,
+                        rk.device_id.as_deref(),
+                        available_mb,
+                    ),
                     decision_temp: installed.temperature,
                 }),
             )
@@ -6298,6 +6321,15 @@ mod tests {
 #[cfg(test)]
 mod rknn3_tests {
     use super::*;
+
+    #[test]
+    fn should_keep_rknn3_decision_vision_respects_device_and_ram() {
+        assert!(!should_keep_rknn3_decision_vision(false, Some("0001:11:00.0"), 4096));
+        assert!(should_keep_rknn3_decision_vision(true, Some("0001:11:00.0"), 512));
+        assert!(should_keep_rknn3_decision_vision(true, Some("native"), 1800));
+        assert!(should_keep_rknn3_decision_vision(true, Some(" Native "), 2400));
+        assert!(!should_keep_rknn3_decision_vision(true, Some("native"), 1799));
+    }
 
     #[test]
     fn discover_rknn3_files_handles_spark_x26_naming_and_rejects_incomplete() {
