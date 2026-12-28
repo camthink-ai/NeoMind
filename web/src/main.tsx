@@ -106,6 +106,7 @@ const neomindBridge = {
       description: config.description || '',
       type: 'transform',
       enabled: true,
+      origin: config.extension_id ? `extension:${config.extension_id}` : undefined,
       definition,
     })
 

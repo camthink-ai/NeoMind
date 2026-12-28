@@ -134,6 +134,41 @@ export interface BaseAutomation {
   updated_at: number
   execution_count: number
   last_executed: number | null
+  origin?: string
+}
+
+/**
+ * Compact metric output entry captured in a transform execution record
+ */
+export interface TransformExecutionMetric {
+  metric: string
+  value: unknown
+}
+
+/**
+ * Structured output metadata stored in `ExecutionRecord.output` for transforms
+ */
+export interface TransformExecutionOutput {
+  device_id?: string
+  duration_ms?: number
+  metric_count?: number
+  warning_count?: number
+  metrics?: TransformExecutionMetric[]
+  warnings?: string[]
+}
+
+/**
+ * Transform execution record returned by GET /api/automations/:id/executions
+ */
+export interface TransformExecutionRecord {
+  id: string
+  automation_id: string
+  automation_type: AutomationType
+  started_at: number
+  ended_at: number | null
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  error: string | null
+  output?: TransformExecutionOutput | null
 }
 
 /**

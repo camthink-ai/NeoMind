@@ -51,7 +51,15 @@ import { DeviceOfflineTemplateDialog } from "@/components/automation/dialog/Devi
 // Import list components
 import { RulesList, ITEMS_PER_PAGE as RULES_ITEMS_PER_PAGE } from "./automation-components/RulesList"
 import { RuleDetailDialog } from "./automation-components/RuleDetailDialog"
-import { TransformsList, ITEMS_PER_PAGE as TRANSFORMS_ITEMS_PER_PAGE } from "./automation-components/TransformsList"
+import { TransformHistoryDialog } from "./automation-components/TransformHistoryDialog"
+import {
+  TransformsList,
+  ITEMS_PER_PAGE as TRANSFORMS_ITEMS_PER_PAGE,
+} from "./automation-components/TransformsList"
+import {
+  resolveTransformOrigin,
+  type TransformOriginKind,
+} from "./automation-components/transformUtils"
 
 type AutomationTab = 'rules' | 'transforms'
 
@@ -223,6 +231,7 @@ export function AutomationPage() {
   const [transformSearch, setTransformSearch] = useState('')
   const [ruleStatusFilter, setRuleStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
   const [transformStatusFilter, setTransformStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
+  const [transformOriginFilter, setTransformOriginFilter] = useState<'all' | TransformOriginKind>('all')
 
   const filteredRules = useMemo(() => {
     const q = ruleSearch.trim().toLowerCase()
@@ -241,16 +250,17 @@ export function AutomationPage() {
     return transforms.filter((tr) => {
       if (transformStatusFilter === 'enabled' && !tr.enabled) return false
       if (transformStatusFilter === 'disabled' && tr.enabled) return false
+      if (transformOriginFilter !== 'all' && resolveTransformOrigin(tr).kind !== transformOriginFilter) return false
       if (!q) return true
-      return [tr.name, tr.description, tr.intent, tr.output_prefix, tr.js_code].some((field) =>
+      return [tr.name, tr.description, tr.intent, tr.output_prefix, tr.js_code, tr.origin].some((field) =>
         field?.toLowerCase().includes(q),
       )
     })
-  }, [transforms, transformSearch, transformStatusFilter])
+  }, [transforms, transformSearch, transformStatusFilter, transformOriginFilter])
 
   // Entering/leaving a query or filter must land the user on page 1 of the result set.
   useEffect(() => { setRulesPage(1) }, [ruleSearch, ruleStatusFilter])
-  useEffect(() => { setTransformsPage(1) }, [transformSearch, transformStatusFilter])
+  useEffect(() => { setTransformsPage(1) }, [transformSearch, transformStatusFilter, transformOriginFilter])
 
   // Compute paginated data
   // On mobile: show cumulative data (all pages up to current)
@@ -293,6 +303,10 @@ export function AutomationPage() {
   // Rule detail dialog state
   const [detailRule, setDetailRule] = useState<Rule | null>(null)
   const [detailRuleOpen, setDetailRuleOpen] = useState(false)
+
+  // Transform history dialog state
+  const [historyTransform, setHistoryTransform] = useState<TransformAutomation | null>(null)
+  const [showTransformHistory, setShowTransformHistory] = useState(false)
 
   // Rule handlers
   const handleViewRule = (rule: Rule) => {
@@ -494,6 +508,7 @@ export function AutomationPage() {
           description: data.description,
           type: 'transform',
           enabled: data.enabled ?? true,
+          origin: 'user',
           definition,
         })
       }
@@ -719,6 +734,21 @@ export function AutomationPage() {
                       <SelectItem value="disabled">{tAuto('disabled')}</SelectItem>
                     </SelectContent>
                   </Select>
+                  <Select
+                    value={transformOriginFilter}
+                    onValueChange={(v) => setTransformOriginFilter(v as 'all' | TransformOriginKind)}
+                  >
+                    <SelectTrigger className="h-9 w-[112px] shrink-0 text-xs sm:w-[124px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{tAuto('transformOrigin.all', { defaultValue: 'All Sources' })}</SelectItem>
+                      <SelectItem value="user">{tAuto('transformOrigin.user', { defaultValue: 'User' })}</SelectItem>
+                      <SelectItem value="agent">{tAuto('transformOrigin.agent', { defaultValue: 'AI Assistant' })}</SelectItem>
+                      <SelectItem value="extension">{tAuto('transformOrigin.extension', { defaultValue: 'Extension' })}</SelectItem>
+                      <SelectItem value="cli">{tAuto('transformOrigin.cli', { defaultValue: 'CLI' })}</SelectItem>
+                    </SelectContent>
+                  </Select>
                   <SearchInput
                     value={transformSearch}
                     onChange={setTransformSearch}
@@ -783,6 +813,10 @@ export function AutomationPage() {
             onDelete={handleDeleteTransform}
             onToggleStatus={handleToggleTransform}
             onExport={handleExportSingleTransform}
+            onViewHistory={(tr) => {
+              setHistoryTransform(tr)
+              setShowTransformHistory(true)
+            }}
           />
         </PageTabsContent>
       </PageLayout>
@@ -822,6 +856,13 @@ export function AutomationPage() {
         devices={devices}
         deviceTypes={deviceTypes}
         onSave={handleSaveTransform}
+      />
+
+      {/* Transform Execution History Dialog */}
+      <TransformHistoryDialog
+        transform={historyTransform}
+        open={showTransformHistory}
+        onOpenChange={setShowTransformHistory}
       />
 
       {/* Hidden file input for import */}

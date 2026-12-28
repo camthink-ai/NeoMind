@@ -19,20 +19,29 @@ import {
   Edit,
   Trash2,
   Workflow,
-  Globe,
-  Cpu,
-  HardDrive,
   Download,
   MoreVertical,
   ArrowRight,
   Puzzle,
+  History,
+  Sparkles,
+  Terminal,
+  User,
+  AlertTriangle,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { cn } from "@/lib/utils"
 import { textMini } from "@/design-system/tokens/typography"
 import { formatTimestamp } from "@/lib/utils/format"
-import type { TransformAutomation, TransformScope } from "@/types"
+import type { TransformAutomation } from "@/types"
 import { useIsMobile } from "@/hooks/useMobile"
+import {
+  formatTransformSubtitle,
+  getCodeSummary,
+  getTransformScopeInfo,
+  getTransformScopeLabel,
+  resolveTransformOrigin,
+} from "./transformUtils"
 
 interface TransformsListProps {
   transforms: TransformAutomation[]
@@ -44,98 +53,10 @@ interface TransformsListProps {
   onDelete: (transform: TransformAutomation) => void
   onToggleStatus: (transform: TransformAutomation) => void
   onExport?: (transform: TransformAutomation) => void
-}
-
-const SCOPE_CONFIG: Record<string, { label: string; icon: typeof Globe }> = {
-  global: { label: "automation:transformBuilder.scopes.global", icon: Globe },
-  device_type: { label: "automation:transformBuilder.scopes.deviceType", icon: Cpu },
-  device: { label: "automation:transformBuilder.scopes.device", icon: HardDrive },
-}
-
-function listSubtitle(value?: string | null): string | null {
-  const text = value?.trim()
-  if (!text || text === "-") return null
-  return text
+  onViewHistory?: (transform: TransformAutomation) => void
 }
 
 export const ITEMS_PER_PAGE = 10
-
-function getCodeSummary(jsCode?: string): string | null {
-  if (!jsCode?.trim()) return null
-
-  const TRUNCATE_LEN = 45
-  const returnIdx = jsCode.indexOf("return ")
-  if (returnIdx !== -1) {
-    const afterReturn = jsCode.slice(returnIdx + 7).trimStart()
-    const firstChar = afterReturn[0]
-
-    if (firstChar === "{" || firstChar === "[") {
-      const open = firstChar
-      const close = firstChar === "{" ? "}" : "]"
-      let depth = 0
-      let inString: string | null = null
-      let escaped = false
-      let endIdx = -1
-
-      for (let i = 0; i < afterReturn.length; i++) {
-        const ch = afterReturn[i]
-        if (escaped) {
-          escaped = false
-          continue
-        }
-        if (ch === "\\") {
-          escaped = true
-          continue
-        }
-        if (inString) {
-          if (ch === inString) inString = null
-          continue
-        }
-        if (ch === '"' || ch === "'" || ch === "`") {
-          inString = ch
-          continue
-        }
-        if (ch === open) depth++
-        else if (ch === close) {
-          depth--
-          if (depth === 0) {
-            endIdx = i
-            break
-          }
-        }
-      }
-
-      if (endIdx !== -1) {
-        const expr = afterReturn.slice(0, endIdx + 1).replace(/\s+/g, " ").trim()
-        return expr.length > TRUNCATE_LEN
-          ? `${expr.substring(0, TRUNCATE_LEN - 3)}...`
-          : expr
-      }
-    } else {
-      const match = afterReturn.match(/^[^;{}\n]+/)
-      if (match) {
-        const expr = match[0].trim()
-        if (expr) {
-          return expr.length > TRUNCATE_LEN
-            ? `${expr.substring(0, TRUNCATE_LEN - 3)}...`
-            : expr
-        }
-      }
-    }
-  }
-
-  const lines = jsCode
-    .split("\n")
-    .filter((l) => l.trim() && !l.trim().startsWith("//"))
-  if (lines.length > 0) {
-    const firstLine = lines[0].trim()
-    return firstLine.length > TRUNCATE_LEN
-      ? `${firstLine.substring(0, TRUNCATE_LEN - 3)}...`
-      : firstLine
-  }
-
-  return `${jsCode.substring(0, TRUNCATE_LEN)}${jsCode.length > TRUNCATE_LEN ? "..." : ""}`
-}
 
 export function TransformsList({
   transforms,
@@ -147,6 +68,7 @@ export function TransformsList({
   onDelete,
   onToggleStatus,
   onExport,
+  onViewHistory,
 }: TransformsListProps) {
   const { t } = useTranslation(["common", "automation"])
   const isMobile = useIsMobile()
@@ -162,40 +84,6 @@ export function TransformsList({
     (isMobile
       ? transforms.slice(0, page * ITEMS_PER_PAGE)
       : transforms.slice(startIndex, endIndex))
-
-  type ScopeInput =
-    | TransformScope
-    | { device_type?: string; type?: string; device?: string }
-    | string
-    | null
-    | undefined
-
-  function getScopeInfo(scope: ScopeInput): { label: string; icon: typeof Globe } {
-    if (!scope || scope === "global") return SCOPE_CONFIG.global
-    if (typeof scope === "object") {
-      if ("device_type" in scope && scope.device_type) return SCOPE_CONFIG.device_type
-      if ("device" in scope && scope.device) return SCOPE_CONFIG.device
-    }
-    return SCOPE_CONFIG.global
-  }
-
-  function getScopeLabel(scope: ScopeInput): string {
-    if (!scope || scope === "global") {
-      return t("automation:transformBuilder.scopes.global")
-    }
-    if (typeof scope === "object") {
-      if ("device_type" in scope && scope.device_type) {
-        return `${t("automation:transformBuilder.scopes.deviceType")}: ${scope.device_type}`
-      }
-      if ("type" in scope && scope.type) {
-        return `${t("automation:transformBuilder.scopes.deviceType")}: ${scope.type}`
-      }
-      if ("device" in scope && scope.device) {
-        return `${t("automation:transformBuilder.scopes.device")}: ${scope.device}`
-      }
-    }
-    return t("automation:transformBuilder.scopes.global")
-  }
 
   const emptyState = (
     <EmptyStateCard>
@@ -228,6 +116,18 @@ export function TransformsList({
       {paginatedTransforms.length === 0 && !loading ? emptyState : null}
       {paginatedTransforms.map((transform) => {
         const outputTag = transform.output_prefix?.trim()
+        const execCount = transform.execution_count || 0
+        const isMissingCode =
+          !transform.js_code?.trim() &&
+          !transform.extension_operation &&
+          (!Array.isArray(transform.operations) || transform.operations.length === 0)
+        const originInfo = resolveTransformOrigin(transform)
+        const originLabel =
+          originInfo.kind === "agent"
+            ? t("automation:transformOrigin.agent", "AI Assistant")
+            : originInfo.kind === "user"
+              ? t("automation:transformOrigin.user", "User")
+              : originInfo.label
         return (
           <Card
             key={transform.id}
@@ -246,12 +146,42 @@ export function TransformsList({
                   )}
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-heading font-medium">{transform.name}</div>
-                  <p className="mt-1 truncate text-xs text-muted-foreground">
-                    {getScopeLabel(transform.scope)}
-                    {outputTag ? ` → ${outputTag}.*` : ""}
-                  </p>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="truncate text-heading font-medium">{transform.name}</span>
+                    <Badge variant="outline" className={cn(textMini, "shrink-0 font-normal text-muted-foreground")}>
+                      {originLabel}
+                    </Badge>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <p className="truncate text-xs text-muted-foreground">
+                      {getTransformScopeLabel(transform.scope, t)}
+                      {outputTag ? ` → ${outputTag}.*` : ""}
+                      {execCount > 0 ? ` · ${execCount}×` : ""}
+                    </p>
+                    {isMissingCode && (
+                      <Badge
+                        variant="outline"
+                        className={cn(textMini, "gap-1 border-error bg-error-light font-normal text-error")}
+                      >
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        <span>{t("automation:transformList.emptyCode", "Empty code")}</span>
+                      </Badge>
+                    )}
+                  </div>
                 </div>
+                {onViewHistory && (
+                  <IconButton
+                    size="sm"
+                    title={t("automation:executionHistory")}
+                    aria-label={t("automation:executionHistory")}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onViewHistory(transform)
+                    }}
+                  >
+                    <History className="h-3.5 w-3.5" />
+                  </IconButton>
+                )}
                 <Switch
                   checked={transform.enabled}
                   onCheckedChange={() => onToggleStatus(transform)}
@@ -282,15 +212,33 @@ export function TransformsList({
   ) : (
     <div className="divide-y divide-glass-border overflow-hidden rounded-xl border border-border bg-card">
       {paginatedTransforms.map((transform) => {
-        const subtitle =
-          listSubtitle(transform.description) || listSubtitle(transform.intent)
-        const scopeInfo = getScopeInfo(transform.scope)
+        const subtitle = formatTransformSubtitle(transform)
+        const scopeInfo = getTransformScopeInfo(transform.scope)
         const ScopeIcon = scopeInfo.icon
-        const codeSummary = getCodeSummary(transform.js_code)
         const extOp = transform.extension_operation
         const outputPrefix = transform.output_prefix?.trim()
         const hasExecuted = Boolean(transform.last_executed && transform.last_executed !== 0)
         const execCount = transform.execution_count || 0
+        const originInfo = resolveTransformOrigin(transform)
+        const codeSummary = getCodeSummary(transform.js_code, originInfo.kind)
+        const isMissingCode =
+          !transform.js_code?.trim() &&
+          !extOp &&
+          (!Array.isArray(transform.operations) || transform.operations.length === 0)
+        const originLabel =
+          originInfo.kind === "agent"
+            ? t("automation:transformOrigin.agent", "AI Assistant")
+            : originInfo.kind === "user"
+              ? t("automation:transformOrigin.user", "User")
+              : originInfo.label
+        const OriginIcon =
+          originInfo.kind === "extension"
+            ? Puzzle
+            : originInfo.kind === "agent"
+              ? Sparkles
+              : originInfo.kind === "cli"
+                ? Terminal
+                : User
 
         return (
           <div
@@ -334,6 +282,17 @@ export function TransformsList({
                 <span className="truncate text-sm font-medium text-foreground">
                   {transform.name}
                 </span>
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    textMini,
+                    "shrink-0 gap-1 border-glass-border bg-muted-20 font-normal text-muted-foreground",
+                  )}
+                  title={`${t("automation:transformOrigin.label", "Origin")}: ${originLabel}`}
+                >
+                  <OriginIcon className="h-3 w-3 shrink-0" />
+                  <span>{originLabel}</span>
+                </Badge>
                 {subtitle && (
                   <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
                 )}
@@ -345,7 +304,7 @@ export function TransformsList({
                   className="max-w-full gap-1 border-glass-border bg-muted-20 text-xs font-normal text-muted-foreground"
                 >
                   <ScopeIcon className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{getScopeLabel(transform.scope)}</span>
+                  <span className="truncate">{getTransformScopeLabel(transform.scope, t)}</span>
                 </Badge>
 
                 {(outputPrefix || codeSummary || extOp) && (
@@ -373,6 +332,16 @@ export function TransformsList({
                   </Badge>
                 )}
 
+                {isMissingCode && (
+                  <Badge
+                    variant="outline"
+                    className="gap-1 border-error bg-error-light text-xs font-normal text-error"
+                  >
+                    <AlertTriangle className="h-3 w-3 shrink-0" />
+                    <span>{t("automation:transformList.emptyCode", "Empty code")}</span>
+                  </Badge>
+                )}
+
                 {codeSummary && (
                   <code
                     className="max-w-[300px] truncate rounded-md border border-glass-border bg-muted-30 px-2 py-0.5 font-mono text-xs text-muted-foreground"
@@ -385,18 +354,44 @@ export function TransformsList({
             </div>
 
             {/* Aligned right meta column */}
-            <div className="hidden w-44 shrink-0 flex-col items-end gap-0.5 text-xs tabular-nums text-muted-foreground lg:flex">
-              <span className="truncate">
-                {hasExecuted
-                  ? formatTimestamp(transform.last_executed ?? undefined)
-                  : formatTimestamp(transform.created_at)}
-              </span>
-              <span className={cn(textMini, "truncate text-muted-foreground/80")}>
-                {hasExecuted
-                  ? `${t("automation:lastExecution")} · ${execCount}×`
-                  : t("common:createdAt")}
-              </span>
-            </div>
+            {onViewHistory ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onViewHistory(transform)
+                }}
+                title={t("automation:executionHistory")}
+                className="hidden w-44 shrink-0 flex-col items-end gap-0.5 rounded-md border border-transparent px-2 py-1 text-right text-xs tabular-nums text-muted-foreground transition-colors hover:border-border hover:bg-muted-50 hover:text-foreground lg:flex"
+              >
+                <span className="truncate">
+                  {hasExecuted
+                    ? formatTimestamp(transform.last_executed ?? undefined)
+                    : formatTimestamp(transform.created_at)}
+                </span>
+                <span className={cn(textMini, "inline-flex items-center gap-1 truncate text-muted-foreground/80")}>
+                  <History className="h-3 w-3 shrink-0 opacity-70" />
+                  <span>
+                    {hasExecuted
+                      ? `${t("automation:lastExecution")} · ${execCount}×`
+                      : t("automation:executionHistory")}
+                  </span>
+                </span>
+              </button>
+            ) : (
+              <div className="hidden w-44 shrink-0 flex-col items-end gap-0.5 text-xs tabular-nums text-muted-foreground lg:flex">
+                <span className="truncate">
+                  {hasExecuted
+                    ? formatTimestamp(transform.last_executed ?? undefined)
+                    : formatTimestamp(transform.created_at)}
+                </span>
+                <span className={cn(textMini, "truncate text-muted-foreground/80")}>
+                  {hasExecuted
+                    ? `${t("automation:lastExecution")} · ${execCount}×`
+                    : t("common:createdAt")}
+                </span>
+              </div>
+            )}
 
             {/* Quick actions + Switch + overflow menu */}
             <div
@@ -404,6 +399,16 @@ export function TransformsList({
               onClick={(e) => e.stopPropagation()}
             >
               <div className="hidden items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100 md:flex">
+                {onViewHistory && (
+                  <IconButton
+                    size="sm"
+                    title={t("automation:executionHistory")}
+                    aria-label={t("automation:executionHistory")}
+                    onClick={() => onViewHistory(transform)}
+                  >
+                    <History className="h-3.5 w-3.5" />
+                  </IconButton>
+                )}
                 <IconButton
                   size="sm"
                   title={t("common:edit")}
@@ -438,6 +443,12 @@ export function TransformsList({
                   </IconButton>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-[160px]">
+                  {onViewHistory && (
+                    <DropdownMenuItem onClick={() => onViewHistory(transform)} className="gap-2">
+                      <History className="h-4 w-4 shrink-0" />
+                      <span>{t("automation:executionHistory")}</span>
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem onClick={() => onEdit(transform)} className="gap-2">
                     <Edit className="h-4 w-4 shrink-0" />
                     <span>{t("common:edit")}</span>

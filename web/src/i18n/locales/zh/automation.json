@@ -76,6 +76,24 @@
   "executionHistory": "执行历史",
   "noHistory": "暂无执行历史",
   "lastExecution": "上次执行",
+  "transformOrigin": {
+    "all": "全部来源",
+    "label": "来源",
+    "user": "用户",
+    "agent": "AI 助手",
+    "cli": "CLI",
+    "extension": "扩展"
+  },
+  "transformList": {
+    "emptyCode": "代码为空"
+  },
+  "transformHistory": {
+    "device": "设备",
+    "metricsCount": "{{count}} 个指标",
+    "warningsCount": "{{count}} 条告警",
+    "noOutput": "无指标产出",
+    "refresh": "刷新"
+  },
   "nextExecution": "下次执行",
   "schedule": "计划",
   "description": "描述",
