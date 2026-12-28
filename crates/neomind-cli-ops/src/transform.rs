@@ -266,6 +266,7 @@ fn invalid_scope_response(err: String) -> CliResponse {
 }
 
 /// Create a new transform
+#[allow(clippy::too_many_arguments)]
 pub async fn create_transform(
     client: &ApiClient,
     name: &str,
@@ -274,6 +275,7 @@ pub async fn create_transform(
     output_prefix: Option<&str>,
     description: Option<&str>,
     enabled: Option<bool>,
+    origin: Option<&str>,
 ) -> Result<CliResponse> {
     let scope_json = match parse_transform_scope(scope) {
         Ok(v) => v,
@@ -284,13 +286,16 @@ pub async fn create_transform(
         "js_code": js_code,
         "output_prefix": output_prefix.unwrap_or("transform"),
     });
-    let body = json!({
+    let mut body = json!({
         "name": name,
         "description": description.unwrap_or(""),
         "enabled": enabled.unwrap_or(true),
         "type": "transform",
         "definition": definition,
     });
+    if let Some(o) = origin.map(str::trim).filter(|s| !s.is_empty()) {
+        body["origin"] = json!(o);
+    }
     let data = client.post("/automations", &body).await?;
     let transform_id = data
         .get("automation")
@@ -327,6 +332,7 @@ pub async fn update_transform(
     scope: Option<&str>,
     output_prefix: Option<&str>,
     enabled: Option<bool>,
+    origin: Option<&str>,
 ) -> Result<CliResponse> {
     let mut definition = json!({});
     if let Some(code) = js_code {
@@ -350,6 +356,9 @@ pub async fn update_transform(
     }
     if let Some(e) = enabled {
         body["enabled"] = json!(e);
+    }
+    if let Some(o) = origin.map(str::trim).filter(|s| !s.is_empty()) {
+        body["origin"] = json!(o);
     }
     if definition
         .as_object()

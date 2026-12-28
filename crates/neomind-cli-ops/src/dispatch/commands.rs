@@ -1759,17 +1759,28 @@ pub enum TransformCommand {
     /// (multi-key objects keep named fields; full object is always on `input_raw`).
     /// Example: --code 'return input * 1.8 + 32' (Celsius to Fahrenheit).
     Create {
-        /// Transform name.
+        /// Full transform definition as a JSON object:
+        /// `{"name":"...","scope":"device:<id>","output_prefix":"...","description":"...","code":"..."}`.
+        /// Preferred from Chat/shell `params` for multi-line JS or `extensions.invoke(...)` rules.
+        #[arg(long, alias = "params")]
+        body: Option<String>,
+        /// Transform name (required unless provided in --body).
         #[arg(short, long)]
-        name: String,
+        name: Option<String>,
         /// Scope: "global" (all devices) or "device_type:TypeName" or "device:DeviceId".
-        /// Most transforms use "global".
-        #[arg(short, long, default_value = "global")]
-        scope: String,
+        /// Defaults to "global" when omitted from both flags and --body.
+        #[arg(short, long)]
+        scope: Option<String>,
         /// JavaScript transform code. Use `input` to access the value.
         /// Example: 'return input * 1.8 + 32'
         #[arg(short, long, alias = "js-code")]
-        code: String,
+        code: Option<String>,
+        /// Read JavaScript transform code from a local file (UTF-8).
+        #[arg(long)]
+        code_file: Option<std::path::PathBuf>,
+        /// Base64-encoded UTF-8 JavaScript transform code (shell-safe).
+        #[arg(long)]
+        code_base64: Option<String>,
         /// Output prefix for virtual metrics.
         #[arg(short, long)]
         output_prefix: Option<String>,
@@ -1779,6 +1790,9 @@ pub enum TransformCommand {
         /// Whether to enable immediately.
         #[arg(long)]
         enabled: Option<bool>,
+        /// Creation origin (e.g. "user", "agent", "cli", "extension:vision-hub").
+        #[arg(long)]
+        origin: Option<String>,
     },
     /// Update transform.
     ///
@@ -1792,6 +1806,9 @@ pub enum TransformCommand {
         /// Transform ID (flag form — conflicts with positional ID).
         #[arg(long = "id", value_name = "ID", conflicts_with = "id")]
         id_flag: Option<String>,
+        /// Partial/full transform fields as a JSON object (`{name, scope, code, output_prefix, description, enabled}`).
+        #[arg(long, alias = "params")]
+        body: Option<String>,
         /// New name.
         #[arg(short, long)]
         name: Option<String>,
@@ -1801,6 +1818,12 @@ pub enum TransformCommand {
         /// New JavaScript code.
         #[arg(short, long, alias = "js-code")]
         code: Option<String>,
+        /// Read new JavaScript code from a local file (UTF-8).
+        #[arg(long)]
+        code_file: Option<std::path::PathBuf>,
+        /// Base64-encoded UTF-8 JavaScript code (shell-safe).
+        #[arg(long)]
+        code_base64: Option<String>,
         /// New scope.
         #[arg(short, long)]
         scope: Option<String>,
@@ -1810,6 +1833,9 @@ pub enum TransformCommand {
         /// Enable/disable.
         #[arg(long)]
         enabled: Option<bool>,
+        /// Updated creation origin (e.g. "extension:vision-hub").
+        #[arg(long)]
+        origin: Option<String>,
     },
     /// Enable a transform.
     ///
@@ -4514,7 +4540,7 @@ mod agent_plan_preview_tests {
     fn batch2_cli_schema_friction_fixes_parse() {
         use super::{DashboardCommand, RuleCommand, TransformCommand};
 
-        // transform create defaults --scope to "global"
+        // transform create without --scope defaults to None at parse time (handler defaults to "global")
         let tr_create = Args::try_parse_from([
             "neomind",
             "transform",
@@ -4524,12 +4550,28 @@ mod agent_plan_preview_tests {
             "--code",
             "return input * 1.8 + 32",
         ])
-        .expect("transform create without --scope must default to global");
+        .expect("transform create without --scope must parse cleanly");
         match tr_create.command {
             Command::Transform {
                 transform_cmd: TransformCommand::Create { scope, .. },
-            } => assert_eq!(scope, "global"),
+            } => assert_eq!(scope.as_deref(), None),
             other => panic!("expected Transform::Create, got {other:?}"),
+        }
+
+        // transform create --body accepts structured JSON
+        let tr_create_body = Args::try_parse_from([
+            "neomind",
+            "transform",
+            "create",
+            "--body",
+            r#"{"name":"c2f","scope":"device:9999","code":"return input * 1.8 + 32","output_prefix":"temp_f"}"#,
+        ])
+        .expect("transform create --body must parse");
+        match tr_create_body.command {
+            Command::Transform {
+                transform_cmd: TransformCommand::Create { body, .. },
+            } => assert!(body.is_some()),
+            other => panic!("expected Transform::Create with body, got {other:?}"),
         }
 
         // transform update --id flag form

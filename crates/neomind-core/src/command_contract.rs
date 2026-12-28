@@ -1021,22 +1021,30 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
         domain: "transform",
         action: "create",
         side_effect: DomainCommandSideEffect::Mutating,
-        primary_json: None,
+        primary_json: Some(PrimaryJsonSpec {
+            flag: "--body",
+            kind: ExpectedJsonKind::Object,
+        }),
         key_params: &[
             DomainParamSummary {
+                name: "--body",
+                required: false,
+                summary: "JSON object {name, scope, code, output_prefix, description, enabled} — preferred from Chat/shell `params` for multi-line JS",
+            },
+            DomainParamSummary {
                 name: "--name",
-                required: true,
-                summary: "Transform name",
+                required: false,
+                summary: "Transform name (required unless provided in --body)",
             },
             DomainParamSummary {
                 name: "--scope",
-                required: true,
-                summary: "`global` | `device:<id>` | `device_type:<type>` — never bare `device`",
+                required: false,
+                summary: "`global` | `device:<id>` | `device_type:<type>` — never bare `device` (defaults to global)",
             },
             DomainParamSummary {
                 name: "--code",
-                required: true,
-                summary: "JavaScript body; single-key inputs auto-unwrap to scalar `input` (full object on `input_raw`)",
+                required: false,
+                summary: "JavaScript body (or use --code-base64 / --code-file / --body.code); single-key inputs auto-unwrap to scalar `input` (full object on `input_raw`)",
             },
             DomainParamSummary {
                 name: "--output-prefix",
@@ -1045,10 +1053,58 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
             },
         ],
         shell_example: DomainShellExample {
-            command: "neomind transform create --name batt100 --scope global --code \"return input * 100\" --output-prefix thousands",
-            params_json: None,
+            command: "neomind transform create",
+            params_json: Some(
+                r#"{"name":"batt100","scope":"global","code":"return input * 100","output_prefix":"thousands"}"#,
+            ),
         },
-        guidance: "Required `--name`, `--scope` (`global` / `device:<id>` / `device_type:<type>` — never bare `device`), and `--code`. Single-key input objects auto-unwrap so `input` is the scalar value (use `input_raw` for the full object).",
+        guidance: "Preferred for multi-line JS or `extensions.invoke(...)` rules: pass `{name, scope, code, output_prefix, description}` via shell `params` (maps to `--body`) to avoid shell quoting errors. CLI also accepts `--code-base64` / `--code-file`. Never pass full `extensions.invoke` / `__imageData` rules to `transform test-code` (DryRun blocks extension calls).",
+    },
+    DomainCommandContract {
+        domain: "transform",
+        action: "update",
+        side_effect: DomainCommandSideEffect::Mutating,
+        primary_json: Some(PrimaryJsonSpec {
+            flag: "--body",
+            kind: ExpectedJsonKind::Object,
+        }),
+        key_params: &[
+            DomainParamSummary {
+                name: "--id",
+                required: false,
+                summary: "Transform ID (or positional <ID>, or body.id)",
+            },
+            DomainParamSummary {
+                name: "--body",
+                required: false,
+                summary: "Partial/full JSON object {id, name, scope, code, output_prefix, description, enabled, origin}",
+            },
+            DomainParamSummary {
+                name: "--name",
+                required: false,
+                summary: "New transform name",
+            },
+            DomainParamSummary {
+                name: "--code",
+                required: false,
+                summary: "New JavaScript body (or --code-base64 / --code-file / --body.code)",
+            },
+            DomainParamSummary {
+                name: "--scope",
+                required: false,
+                summary: "`global` | `device:<id>` | `device_type:<type>`",
+            },
+            DomainParamSummary {
+                name: "--enabled",
+                required: false,
+                summary: "Enable or disable (`true`/`false`)",
+            },
+        ],
+        shell_example: DomainShellExample {
+            command: "neomind transform update <id>",
+            params_json: Some(r#"{"code":"return input * 2","enabled":true}"#),
+        },
+        guidance: "Use shell `params` (maps to `--body`) for multi-line JS or `extensions.invoke(...)` updates to avoid shell quoting errors. CLI also accepts `--code-base64` / `--code-file`.",
     },
     DomainCommandContract {
         domain: "transform",

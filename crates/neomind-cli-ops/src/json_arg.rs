@@ -466,6 +466,22 @@ pub const PRIMARY_JSON_SPECS: &[(&str, &str, PrimaryJsonSpec)] = &[
     ),
     (
         "transform",
+        "create",
+        PrimaryJsonSpec {
+            flag: "--body",
+            kind: ExpectedJsonKind::Object,
+        },
+    ),
+    (
+        "transform",
+        "update",
+        PrimaryJsonSpec {
+            flag: "--body",
+            kind: ExpectedJsonKind::Object,
+        },
+    ),
+    (
+        "transform",
         "test-code",
         PrimaryJsonSpec {
             flag: "--input",
@@ -849,9 +865,15 @@ mod tests {
                 kind: ExpectedJsonKind::Object,
             })
         );
-        // `transform create` has no --input flag and must not map to one.
+        // `transform create` maps structured shell `params` to `--body`.
         let tr_create = vec!["neomind".into(), "transform".into(), "create".into()];
-        assert_eq!(primary_json_spec(&tr_create), None);
+        assert_eq!(
+            primary_json_spec(&tr_create),
+            Some(PrimaryJsonSpec {
+                flag: "--body",
+                kind: ExpectedJsonKind::Object,
+            })
+        );
     }
 
     /// Mechanical anti-drift check: every entry in `PRIMARY_JSON_SPECS` must

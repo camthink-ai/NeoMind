@@ -397,7 +397,8 @@ pub(crate) use classify::{
 pub(crate) use extension_bind::extension_invoke_params_retry_tip;
 pub(crate) use extension_bind::strip_host_meta_from_argv;
 pub use extension_bind::{
-    normalize_extension_invoke_dot_params, validate_extension_params_sources,
+    normalize_extension_invoke_dot_params, unwrap_double_wrapped_shell_params,
+    validate_extension_params_sources,
 };
 
 use extension_bind::*;
@@ -521,6 +522,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
     async fn execute(&self, mut args: Value) -> Result<ToolOutput> {
         unwrap_nested_shell_json_args(&mut args);
         normalize_extension_invoke_dot_params(&mut args);
+        unwrap_double_wrapped_shell_params(&mut args);
 
         if let Some(task_id) = args
             .get("task_id")

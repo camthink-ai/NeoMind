@@ -752,6 +752,7 @@ impl ShellTool {
             api_base: Self::resolve_api_base(),
             api_key: Self::resolve_api_key(),
             output_format: Some(out_format),
+            caller_origin: Some("agent".to_string()),
         };
 
         tracing::debug!(

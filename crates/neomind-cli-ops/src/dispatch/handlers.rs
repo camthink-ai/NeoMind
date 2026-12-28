@@ -30,6 +30,136 @@ pub(crate) fn parse_component_ids_arg(raw: &str) -> Result<serde_json::Value> {
     }
     crate::json_arg::parse_json_arg(raw)
 }
+
+fn parse_transform_body_object(
+    raw: Option<&str>,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>> {
+    let Some(body_str) = raw.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let val = crate::json_arg::parse_json_arg(body_str)?;
+    let obj = val.as_object().cloned().ok_or_else(|| {
+        anyhow::anyhow!(
+            "transform --body must be a JSON object with keys such as name, scope, code, output_prefix, description"
+        )
+    })?;
+    Ok(Some(obj))
+}
+
+fn body_str(
+    body: &Option<serde_json::Map<String, serde_json::Value>>,
+    keys: &[&str],
+) -> Option<String> {
+    let obj = body.as_ref()?;
+    for key in keys {
+        if let Some(s) = obj.get(*key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_transform_scope_from_body(
+    body: &Option<serde_json::Map<String, serde_json::Value>>,
+) -> Option<String> {
+    let obj = body.as_ref()?;
+    let val = obj.get("scope")?;
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(so) = val.as_object() {
+        if let Some(d) = so.get("device").and_then(|v| v.as_str()) {
+            let d = d.trim();
+            if !d.is_empty() {
+                return Some(format!("device:{d}"));
+            }
+        }
+        if let Some(dt) = so.get("device_type").and_then(|v| v.as_str()) {
+            let dt = dt.trim();
+            if !dt.is_empty() {
+                return Some(format!("device_type:{dt}"));
+            }
+        }
+    }
+    None
+}
+
+fn ensure_non_empty_transform_code(text: String, source_label: &str) -> Result<String> {
+    if text.trim().is_empty() {
+        anyhow::bail!(
+            "transform JS code from {source_label} is empty (do not pass empty code or /dev/null — pass the full JS via shell `params` or `--body`)"
+        );
+    }
+    Ok(text)
+}
+
+fn resolve_transform_code(
+    code: Option<&str>,
+    code_file: Option<&std::path::Path>,
+    code_base64: Option<&str>,
+    body: &Option<serde_json::Map<String, serde_json::Value>>,
+) -> Result<Option<String>> {
+    use base64::Engine;
+    if let Some(c) = code {
+        return Ok(Some(ensure_non_empty_transform_code(
+            c.to_string(),
+            "--code",
+        )?));
+    }
+    if let Some(b64) = code_base64 {
+        let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(cleaned)
+            .map_err(|e| anyhow::anyhow!("invalid --code-base64 payload: {e}"))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|e| anyhow::anyhow!("--code-base64 did not decode to valid UTF-8: {e}"))?;
+        return Ok(Some(ensure_non_empty_transform_code(
+            text,
+            "--code-base64",
+        )?));
+    }
+    if let Some(path) = code_file {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("failed to read --code-file '{}': {e}", path.display()))?;
+        return Ok(Some(ensure_non_empty_transform_code(
+            text,
+            &format!("--code-file '{}'", path.display()),
+        )?));
+    }
+    if let Some(obj) = body.as_ref() {
+        if let Some(b64) = obj
+            .get("code_base64")
+            .or_else(|| obj.get("js_code_base64"))
+            .and_then(|v| v.as_str())
+        {
+            let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(cleaned)
+                .map_err(|e| anyhow::anyhow!("invalid body.code_base64 payload: {e}"))?;
+            let text = String::from_utf8(bytes)
+                .map_err(|e| anyhow::anyhow!("body.code_base64 is not valid UTF-8: {e}"))?;
+            return Ok(Some(ensure_non_empty_transform_code(
+                text,
+                "body.code_base64",
+            )?));
+        }
+        for key in ["code", "js_code"] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                return Ok(Some(ensure_non_empty_transform_code(
+                    s.to_string(),
+                    &format!("body.{key}"),
+                )?));
+            }
+        }
+    }
+    Ok(None)
+}
 // Bring all clap command types into scope.
 #[allow(unused_imports)]
 use super::commands::*;
@@ -1046,51 +1176,116 @@ pub async fn run_transform_cmd_with_context(
             get_transform_executions(&client, &id, limit).await?
         }
         TransformCommand::Create {
+            body,
             name,
             scope,
             code,
+            code_file,
+            code_base64,
             output_prefix,
             description,
             enabled,
+            origin,
         } => {
+            let body_obj = parse_transform_body_object(body.as_deref())?;
+            let resolved_name = name
+                .or_else(|| body_str(&body_obj, &["name"]))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "transform name is required: pass --name <NAME> or include \"name\" in --body / shell `params`"
+                    )
+                })?;
+            let resolved_scope = scope
+                .or_else(|| extract_transform_scope_from_body(&body_obj))
+                .unwrap_or_else(|| "global".to_string());
+            let resolved_code = resolve_transform_code(
+                code.as_deref(),
+                code_file.as_deref(),
+                code_base64.as_deref(),
+                &body_obj,
+            )?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "transform JS code is required: pass --code <JS>, --code-base64 <B64>, --code-file <PATH>, or include \"code\"/\"js_code\" in --body / shell `params`"
+                )
+            })?;
+            let resolved_prefix =
+                output_prefix.or_else(|| body_str(&body_obj, &["output_prefix", "outputPrefix"]));
+            let resolved_desc = description.or_else(|| body_str(&body_obj, &["description"]));
+            let resolved_enabled = enabled.or_else(|| {
+                body_obj
+                    .as_ref()
+                    .and_then(|o| o.get("enabled"))
+                    .and_then(|v| v.as_bool())
+            });
+            let resolved_origin = origin
+                .or_else(|| body_str(&body_obj, &["origin"]))
+                .or_else(|| ctx.caller_origin.clone())
+                .or_else(|| Some("cli".to_string()));
             create_transform(
                 &client,
-                &name,
-                &scope,
-                &code,
-                output_prefix.as_deref(),
-                description.as_deref(),
-                enabled,
+                &resolved_name,
+                &resolved_scope,
+                &resolved_code,
+                resolved_prefix.as_deref(),
+                resolved_desc.as_deref(),
+                resolved_enabled,
+                resolved_origin.as_deref(),
             )
             .await?
         }
         TransformCommand::Update {
             id,
             id_flag,
+            body,
             name,
             description,
             code,
+            code_file,
+            code_base64,
             scope,
             output_prefix,
             enabled,
+            origin,
         } => {
-            let resolved_id = id.or(id_flag);
-            let (target_id, new_name) = match (resolved_id.as_deref(), name.as_deref()) {
+            let body_obj = parse_transform_body_object(body.as_deref())?;
+            let body_name = body_str(&body_obj, &["name"]);
+            let resolved_id = id.or(id_flag).or_else(|| body_str(&body_obj, &["id"]));
+            let explicit_name = name.or(body_name);
+            let (target_id, new_name) = match (resolved_id.as_deref(), explicit_name.as_deref()) {
                 (Some(i), n) => (i, n),
                 (None, Some(n)) => (n, None),
                 (None, None) => anyhow::bail!(
                     "transform ID is required: pass it positionally (`neomind transform update <ID> ...`), as `--id <ID>`, or identify an existing transform with `--name <NAME>`."
                 ),
             };
+            let resolved_code = resolve_transform_code(
+                code.as_deref(),
+                code_file.as_deref(),
+                code_base64.as_deref(),
+                &body_obj,
+            )?;
+            let resolved_scope = scope.or_else(|| extract_transform_scope_from_body(&body_obj));
+            let resolved_prefix =
+                output_prefix.or_else(|| body_str(&body_obj, &["output_prefix", "outputPrefix"]));
+            let resolved_desc = description.or_else(|| body_str(&body_obj, &["description"]));
+            let resolved_enabled = enabled.or_else(|| {
+                body_obj
+                    .as_ref()
+                    .and_then(|o| o.get("enabled"))
+                    .and_then(|v| v.as_bool())
+            });
+            let resolved_origin = origin.or_else(|| body_str(&body_obj, &["origin"]));
             update_transform(
                 &client,
                 target_id,
                 new_name,
-                description.as_deref(),
-                code.as_deref(),
-                scope.as_deref(),
-                output_prefix.as_deref(),
-                enabled,
+                resolved_desc.as_deref(),
+                resolved_code.as_deref(),
+                resolved_scope.as_deref(),
+                resolved_prefix.as_deref(),
+                resolved_enabled,
+                resolved_origin.as_deref(),
             )
             .await?
         }
@@ -2270,5 +2465,51 @@ mod handler_helper_tests {
             parse_component_ids_arg("w1, w2").unwrap(),
             json!(["w1", "w2"])
         );
+    }
+
+    #[test]
+    fn resolve_transform_code_rejects_empty_and_dev_null() {
+        assert!(super::resolve_transform_code(Some(""), None, None, &None).is_err());
+        assert!(super::resolve_transform_code(Some("   \n\t "), None, None, &None).is_err());
+        #[cfg(unix)]
+        assert!(
+            super::resolve_transform_code(
+                None,
+                Some(std::path::Path::new("/dev/null")),
+                None,
+                &None,
+            )
+            .is_err()
+        );
+        let empty_body = serde_json::from_value(json!({"code": ""})).unwrap();
+        assert!(super::resolve_transform_code(None, None, None, &Some(empty_body)).is_err());
+        let ok_body = serde_json::from_value(json!({"code": "return {};"})).unwrap();
+        assert_eq!(
+            super::resolve_transform_code(None, None, None, &Some(ok_body)).unwrap(),
+            Some("return {};".to_string())
+        );
+    }
+
+    #[test]
+    fn transform_create_accepts_params_alias_for_body() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct TestCli {
+            #[command(subcommand)]
+            cmd: super::TransformCommand,
+        }
+        let parsed = TestCli::try_parse_from([
+            "transform",
+            "create",
+            "--params",
+            r#"{"name":"x","scope":"device:1","code":"return {};"}"#,
+        ])
+        .expect("--params alias must parse");
+        match parsed.cmd {
+            super::TransformCommand::Create { body, .. } => {
+                assert!(body.unwrap().contains("return {};"));
+            }
+            _ => panic!("expected Create"),
+        }
     }
 }

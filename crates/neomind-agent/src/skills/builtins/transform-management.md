@@ -37,13 +37,13 @@ Load detailed code, output, scope, or binding examples only when needed.
 | `neomind transform executions <id>` | Read-only history of past runs (status/error/output; does NOT execute the transform) — check when output is empty or failing |
 | `neomind transform list` | List all transforms |
 | `neomind transform get <id>` | Transform details |
-| `neomind transform create` | Create a new transform |
-| `neomind transform update <id>` | Update a transform |
+| `neomind transform create` | Create a new transform (prefer shell `params` `{name, scope, output_prefix, description, code}` for multi-line JS or `extensions.invoke(...)` rules; CLI also accepts `--code-base64` / `--code-file`) |
+| `neomind transform update <id>` | Update a transform (supports `--body` / shell `params`, `--code-base64`, `--code-file`) |
 | `neomind transform enable <id>` | Enable a transform |
 | `neomind transform disable <id>` | Disable a transform |
 | `neomind transform delete <id>` | Delete a transform |
 | `neomind transform metrics` | List virtual metrics from transforms |
-| `neomind transform test-code --code 'return ...' --input '<json>'` | Test transform JS directly (or pass `<id>` instead of `--code`) |
+| `neomind transform test-code --code 'return ...' --input '<json>'` | Test pure JS directly (or pass `<id>` instead of `--code`). **Do NOT pass full `extensions.invoke` / `__imageData` rules** — DryRun blocks extension calls. |
 | `neomind transform data-sources` | List transform data sources |
 
 ## Detailed reference

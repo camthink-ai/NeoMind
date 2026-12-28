@@ -325,6 +325,77 @@ pub(super) fn quote_argv_for_shell_command(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// Unwrap double-wrapped structured shell `params` objects emitted by smaller
+/// models, e.g. `{"params": {"params": {...}}}` for `extension invoke` or
+/// `{"params": {"body": {...}}}` for `transform create`.
+/// Only unwraps when the outer object has exactly one key matching the
+/// command's primary object flag alias and the inner value is (or parses to)
+/// a JSON object. Loops up to 3 levels.
+pub fn unwrap_double_wrapped_shell_params(args: &mut Value) -> bool {
+    let Some(cmd) = args.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(argv) = tokenize_neomind_command(trimmed) else {
+        return false;
+    };
+    let argv = strip_host_meta_from_argv(argv);
+    let Some(spec) = neomind_cli_ops::json_arg::primary_json_spec(&argv) else {
+        return false;
+    };
+    if spec.kind != neomind_cli_ops::json_arg::ExpectedJsonKind::Object {
+        return false;
+    }
+    let aliases: &[&str] = match spec.flag {
+        "--params" => &["params", "--params"],
+        "--body" => &["body", "--body", "params"],
+        "--config" => &["config", "--config", "params"],
+        "--input" => &["input", "--input", "params"],
+        "--set" => &["set", "--set", "params"],
+        _ => return false,
+    };
+
+    let mut unwrapped = false;
+    for _ in 0..3 {
+        let Some(inner) = args.get("params").and_then(|v| {
+            let map = v.as_object()?;
+            let (alias_key, val) = map.iter().find(|(k, _)| aliases.contains(&k.as_str()))?;
+            let parsed_inner = if val.is_object() {
+                val.clone()
+            } else if let Some(s) = val.as_str() {
+                neomind_cli_ops::json_arg::parse_json_arg(s.trim())
+                    .ok()
+                    .filter(|parsed| parsed.is_object())?
+            } else {
+                return None;
+            };
+            if map.len() > 1 {
+                let inner_obj = parsed_inner.as_object()?;
+                // Only unwrap when every sibling key is a duplicate echo already inside inner_obj.
+                let all_siblings_inside = map
+                    .iter()
+                    .all(|(k, v)| k == alias_key || inner_obj.get(k) == Some(v));
+                if !all_siblings_inside {
+                    return None;
+                }
+            }
+            Some(parsed_inner)
+        }) else {
+            break;
+        };
+        if let Some(obj) = args.as_object_mut() {
+            obj.insert("params".into(), inner);
+            unwrapped = true;
+        } else {
+            break;
+        }
+    }
+    unwrapped
+}
+
 /// Normalize `--params.<key>=<val>` (or `--params.<key> <val>`) flags emitted by
 /// smaller models on `extension invoke` into canonical `{command, params}`.
 /// Preserves unquoted file paths containing spaces (e.g. macOS Application Support).

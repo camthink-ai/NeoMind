@@ -97,7 +97,9 @@ fn strip_churn_flags_for_failure_circuit(cmd: &str) -> Option<(String, bool)> {
     };
     let (domain, action) = neomind_cli_ops::json_arg::domain_action_from_argv(&argv)?;
     let flags: &[&str] = match (domain, action) {
-        ("transform", "create" | "update") => &["--code", "-c"],
+        ("transform", "create" | "update") => {
+            &["--code", "-c", "--body", "--code-base64", "--code-file"]
+        }
         ("dashboard", "create" | "update" | "add-components") => &["--components"],
         ("extension", "invoke") => &["--params", "-p", "--params-file"],
         _ => return None,
@@ -128,7 +130,10 @@ fn strip_churn_flags_for_failure_circuit(cmd: &str) -> Option<(String, bool)> {
     }
     // Stable token serialization (preserve multi-word arg boundaries).
     let serialized = serde_json::to_string(&out).unwrap_or_else(|_| out.join(" "));
-    Some((serialized, flags.contains(&"--params")))
+    Some((
+        serialized,
+        flags.contains(&"--params") || flags.contains(&"--body"),
+    ))
 }
 
 fn canonical_tool_call_fingerprint_from_canonical(

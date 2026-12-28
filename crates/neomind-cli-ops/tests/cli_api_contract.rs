@@ -749,6 +749,7 @@ async fn auth_whoami_cli_ops_validates_key_and_handles_401() {
         api_base: Some(ok_base.clone()),
         api_key: Some("nm_test_secret_1234".to_string()),
         output_format: None,
+        caller_origin: None,
     };
     let resp = auth_cmd::run_whoami_with_context(&ctx)
         .await
@@ -768,6 +769,7 @@ async fn auth_whoami_cli_ops_validates_key_and_handles_401() {
         api_base: Some(unauth_base),
         api_key: Some("nm_revoked_0000".to_string()),
         output_format: None,
+        caller_origin: None,
     };
     let bad_resp = auth_cmd::run_whoami_with_context(&bad_ctx)
         .await
@@ -796,6 +798,7 @@ async fn data_sources_list_contract() {
         api_base: Some(base),
         api_key: None,
         output_format: None,
+        caller_origin: None,
     };
     let (resp, _) = run_data_cmd_with_context(
         DataCommand::List {
@@ -843,6 +846,7 @@ async fn api_key_crud_contract() {
         api_base: Some(client.base_url().to_string()),
         api_key: None,
         output_format: None,
+        caller_origin: None,
     };
 
     let (created, _) = run_api_key_cmd_with_context(
@@ -935,6 +939,7 @@ async fn data_query_and_system_sources_contract() {
         api_base: Some(client.base_url().to_string()),
         api_key: None,
         output_format: None,
+        caller_origin: None,
     };
 
     let (series_resp, _) = run_data_cmd_with_context(

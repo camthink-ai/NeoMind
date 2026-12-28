@@ -1473,7 +1473,7 @@ mod nm247_structured_params_tests {
         bind_extension_invoke_prepared_token, classify_shell_capability_with_args,
         extension_invoke_host_context_from_args, inject_structured_json_argv,
         normalize_extension_invoke_dot_params, strip_host_meta_from_argv, tokenize_neomind_command,
-        validate_extension_params_sources,
+        unwrap_double_wrapped_shell_params, validate_extension_params_sources,
     };
     use neomind_core::extension::{
         CommandEffect, ExtensionCommand, ExtensionCommandSnapshot, MetricDataType,
@@ -1623,6 +1623,102 @@ mod nm247_structured_params_tests {
             "command": "neomind device list --params.foo=bar"
         });
         assert!(!normalize_extension_invoke_dot_params(&mut non_invoke));
+    }
+
+    #[test]
+    fn unwrap_double_wrapped_shell_params_handles_params_and_body() {
+        let mut ext_args = json!({
+            "command": "neomind extension invoke vision-hub build_device_rule",
+            "params": {
+                "params": {
+                    "scope_value": "9999",
+                    "preset": "pipeline"
+                }
+            }
+        });
+        assert!(unwrap_double_wrapped_shell_params(&mut ext_args));
+        assert_eq!(
+            ext_args["params"],
+            json!({"scope_value": "9999", "preset": "pipeline"})
+        );
+
+        let mut tf_args = json!({
+            "command": "neomind transform create",
+            "params": {
+                "body": {
+                    "name": "cat",
+                    "scope": "device:9999",
+                    "code": "return {};"
+                }
+            }
+        });
+        assert!(unwrap_double_wrapped_shell_params(&mut tf_args));
+        assert_eq!(
+            tf_args["params"],
+            json!({"name": "cat", "scope": "device:9999", "code": "return {};"})
+        );
+
+        // Duplicate echo sibling keys already inside inner object should also unwrap
+        // (and unwrap_nested_shell_json_args must run even when command doesn't start with '{').
+        let mut echoed = json!({
+            "command": "neomind transform create",
+            "params": {
+                "params": {
+                    "name": "x",
+                    "scope": "device:9999",
+                    "code": "return {};"
+                },
+                "code": "return {};"
+            }
+        });
+        super::unwrap_nested_shell_json_args(&mut echoed);
+        assert_eq!(
+            echoed["params"],
+            json!({"name": "x", "scope": "device:9999", "code": "return {};"})
+        );
+
+        // Multi-key objects with non-duplicate sibling keys and scalar values must NOT be unwrapped.
+        let mut multi_key = json!({
+            "command": "neomind extension invoke vision-hub build_device_rule",
+            "params": {
+                "params": {"a": 1},
+                "other": 2
+            }
+        });
+        assert!(!unwrap_double_wrapped_shell_params(&mut multi_key));
+
+        // Duplicate echo with identical sibling value still unwraps cleanly.
+        let mut dup_echo = json!({
+            "command": "neomind extension invoke vision-hub build_device_rule",
+            "params": {
+                "params": {"a": 1, "b": 2},
+                "a": 1
+            }
+        });
+        assert!(unwrap_double_wrapped_shell_params(&mut dup_echo));
+        assert_eq!(dup_echo["params"], json!({"a": 1, "b": 2}));
+
+        // Conflicting sibling value must NOT be silently discarded.
+        let mut conflicting_sibling = json!({
+            "command": "neomind extension invoke vision-hub build_device_rule",
+            "params": {
+                "params": {"a": 1, "b": 2},
+                "a": 999
+            }
+        });
+        assert!(!unwrap_double_wrapped_shell_params(
+            &mut conflicting_sibling
+        ));
+        assert_eq!(
+            conflicting_sibling["params"],
+            json!({"params": {"a": 1, "b": 2}, "a": 999})
+        );
+
+        let mut scalar = json!({
+            "command": "neomind extension invoke vision-hub build_device_rule",
+            "params": "raw"
+        });
+        assert!(!unwrap_double_wrapped_shell_params(&mut scalar));
     }
 
     #[test]
