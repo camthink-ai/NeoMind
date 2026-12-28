@@ -182,7 +182,7 @@
   "maxTelemetryQuota": "遥测存储容量上限",
   "maxTelemetryQuotaDesc": "超过上限时优先整片删除最老的已关闭周分片（保留当前周活跃分片与历史单库）",
   "minFreeDiskWatermark": "磁盘最低剩余水位",
-  "minFreeDiskWatermarkDesc": "数据或图片所在分区剩余空间低于该比例时，自动淘汰最旧未引用图片与历史周分片",
+  "minFreeDiskWatermarkDesc": "数据或图片所在分区剩余空间低于该比例（大磁盘上限 10 GiB）时，自动淘汰最旧未引用图片与历史周分片，且始终保留每个设备指标的最新一帧快照",
   "quotaUnlimited": "不限制",
   "watermarkDisabled": "已关闭",
   "imagesStorage": "图片存储占用",

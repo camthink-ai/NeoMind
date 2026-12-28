@@ -48,13 +48,24 @@ const NON_EXTENSION_ID_SEGMENTS = new Set([
   'register',
 ])
 
+const EXTENSION_RPC_PATH_RE =
+  /\/extensions\/([^/?#]+)\/(command|invoke|push-metrics|stream)(?:\/([^/?#]+))?(?:[/?#]|$)/
+
+interface PendingDomainMeta {
+  paths: Set<string>
+  extensionIds: Set<string>
+  commands: Set<string>
+}
+
 export function useDataChangeEvents() {
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const pendingMeta = useRef(new Map<string, PendingDomainMeta>())
   const pendingExtensionIds = useRef(new Set<string>())
   const extensionBroadcastAll = useRef(false)
 
   useEffect(() => {
     const timerMap = timers.current
+    const metaMap = pendingMeta.current
     const extIdSet = pendingExtensionIds.current
     // Unfiltered connection (no category) so DataChanged reaches us.
     const conn = getEventsConnection('data-changes')
@@ -67,10 +78,58 @@ export function useDataChangeEvents() {
         path?: string
         data?: { domain?: string; path?: string }
       }
-      const domain = raw.domain ?? raw.data?.domain
-      if (!domain) return
-      if (domain === 'extensions') {
-        const eventPath = raw.path ?? raw.data?.path
+      const rawDomain = raw.domain ?? raw.data?.domain
+      if (!rawDomain) return
+      const eventPath = raw.path ?? raw.data?.path
+
+      // Defensive guard: never let extension RPC/stream paths trigger package-level
+      // `extensions-changed` UMD reloads even if emitted by an older backend.
+      const rpcMatch =
+        typeof eventPath === 'string' &&
+        (rawDomain === 'extensions' || rawDomain === 'extension-data')
+          ? eventPath.match(EXTENSION_RPC_PATH_RE)
+          : null
+      const effectiveDomain =
+        rawDomain === 'extensions' && rpcMatch ? 'extension-data' : rawDomain
+
+      // Skip echoes of our own dashboard saves — refetching mid-edit would
+      // clobber in-progress layout changes (same suppression as SSE echo).
+      if (effectiveDomain === 'dashboards' && hasAnyRecentSelfSync()) return
+
+      let meta = metaMap.get(effectiveDomain)
+      if (!meta) {
+        meta = {
+          paths: new Set<string>(),
+          extensionIds: new Set<string>(),
+          commands: new Set<string>(),
+        }
+        metaMap.set(effectiveDomain, meta)
+      }
+      if (typeof eventPath === 'string' && eventPath.length > 0) {
+        meta.paths.add(eventPath)
+      }
+      if (effectiveDomain === 'extension-data' && rpcMatch) {
+        let extId = rpcMatch[1]
+        try {
+          extId = decodeURIComponent(rpcMatch[1])
+        } catch {
+          // Keep raw segment if malformed percent-encoding.
+        }
+        if (extId && !NON_EXTENSION_ID_SEGMENTS.has(extId)) {
+          meta.extensionIds.add(extId)
+        }
+        if (rpcMatch[2] === 'command' && rpcMatch[3]) {
+          let cmd = rpcMatch[3]
+          try {
+            cmd = decodeURIComponent(rpcMatch[3])
+          } catch {
+            // Keep raw segment if malformed percent-encoding.
+          }
+          if (cmd) meta.commands.add(cmd)
+        }
+      }
+
+      if (effectiveDomain === 'extensions') {
         const extMatch =
           typeof eventPath === 'string'
             ? eventPath.match(/\/extensions\/([^/?#]+)/)
@@ -92,20 +151,22 @@ export function useDataChangeEvents() {
         }
       }
 
-      // Skip echoes of our own dashboard saves — refetching mid-edit would
-      // clobber in-progress layout changes (same suppression as SSE echo).
-      if (domain === 'dashboards' && hasAnyRecentSelfSync()) return
-
-      const existing = timerMap.get(domain)
+      const existing = timerMap.get(effectiveDomain)
       if (existing) clearTimeout(existing)
       timerMap.set(
-        domain,
+        effectiveDomain,
         setTimeout(() => {
-          timerMap.delete(domain)
+          timerMap.delete(effectiveDomain)
+          const flushed = metaMap.get(effectiveDomain)
+          metaMap.delete(effectiveDomain)
+          const paths = flushed ? Array.from(flushed.paths) : []
+          const extensionIds = flushed ? Array.from(flushed.extensionIds) : []
+          const commands = flushed ? Array.from(flushed.commands) : []
+
           const s = useStore.getState()
 
-          for (const key of CACHE_KEYS[domain] ?? []) fetchCache.invalidate(key)
-          switch (domain) {
+          for (const key of CACHE_KEYS[effectiveDomain] ?? []) fetchCache.invalidate(key)
+          switch (effectiveDomain) {
             case 'devices':
               void s.fetchDevices()
               void s.fetchDeviceTypes()
@@ -128,6 +189,9 @@ export function useDataChangeEvents() {
               }
               break
             }
+            case 'extension-data':
+              // Data-only refresh for mounted extension UIs — never remount UMDs.
+              break
             case 'instances':
               void s.fetchInstances()
               break
@@ -143,7 +207,22 @@ export function useDataChangeEvents() {
           }
 
           // Always bump so page-local loaders (useDataVersion) refetch too
-          s.bumpDataVersion(domain)
+          s.bumpDataVersion(effectiveDomain)
+
+          // Broadcast non-destructive event for mounted extension UIs
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('neomind:data-changed', {
+                detail: {
+                  domain: effectiveDomain,
+                  paths,
+                  ...(effectiveDomain === 'extension-data'
+                    ? { extensionIds, commands }
+                    : {}),
+                },
+              }),
+            )
+          }
         }, DEBOUNCE_MS)
       )
     })
@@ -165,6 +244,7 @@ export function useDataChangeEvents() {
       offBuiltin()
       timerMap.forEach((t) => clearTimeout(t))
       timerMap.clear()
+      metaMap.clear()
       extIdSet.clear()
       extensionBroadcastAll.current = false
     }

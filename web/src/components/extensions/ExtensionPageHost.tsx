@@ -76,7 +76,15 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
     window.removeEventListener('extensions-changed', this.handleExtensionsChanged)
   }
 
-  private handleExtensionsChanged = () => {
+  private handleExtensionsChanged = (event: Event) => {
+    const extId = (event as CustomEvent<{ extensionId?: string }>).detail?.extensionId
+    if (typeof extId === 'string' && extId.trim()) {
+      const trimmed = extId.trim()
+      const matches =
+        this.props.bundleUrl.includes(`/api/extensions/${trimmed}/`) ||
+        this.props.bundleUrl.includes(`/api/extensions/${encodeURIComponent(trimmed)}/`)
+      if (!matches) return
+    }
     this.setState({ Component: null, error: null }, () => {
       if (!this.cancelled) this.load()
     })

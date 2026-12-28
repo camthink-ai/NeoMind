@@ -190,6 +190,112 @@ fn collect_referenced_image_files_blocking(
     referenced
 }
 
+/// Collect the single newest regular non-`.tmp.*` file inside each
+/// `<images_dir>/<device>/<metric>/` directory so retention and quota eviction
+/// never leave a device metric's latest telemetry value pointing at a 404.
+pub fn collect_latest_device_metric_images(images_dir: &Path) -> std::collections::HashSet<String> {
+    let mut latest = std::collections::HashSet::new();
+    let Ok(device_entries) = fs::read_dir(images_dir) else {
+        return latest;
+    };
+
+    for dev_entry in device_entries.flatten() {
+        if !dev_entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
+        let dev_name = dev_entry.file_name().to_string_lossy().to_string();
+        let Ok(metric_entries) = fs::read_dir(dev_entry.path()) else {
+            continue;
+        };
+        for metric_entry in metric_entries.flatten() {
+            if !metric_entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                continue;
+            }
+            let metric_name = metric_entry.file_name().to_string_lossy().to_string();
+            let Ok(file_entries) = fs::read_dir(metric_entry.path()) else {
+                continue;
+            };
+            let mut newest: Option<(i64, String)> = None;
+            for file_entry in file_entries.flatten() {
+                if !file_entry.file_type().is_ok_and(|ft| ft.is_file()) {
+                    continue;
+                }
+                let filename = file_entry.file_name().to_string_lossy().to_string();
+                if filename.starts_with(".tmp.") {
+                    continue;
+                }
+                let path = file_entry.path();
+                let ts = extract_timestamp_from_filename(&path)
+                    .or_else(|| file_mtime_secs(&path))
+                    .unwrap_or(0);
+                let replace = match &newest {
+                    None => true,
+                    Some((best_ts, best_name)) => (ts, &filename) > (*best_ts, best_name),
+                };
+                if replace {
+                    newest = Some((ts, filename));
+                }
+            }
+            if let Some((_, filename)) = newest {
+                latest.insert(format!("{dev_name}/{metric_name}/{filename}"));
+            }
+        }
+    }
+
+    latest
+}
+
+/// Collect relative paths of regular non-`.tmp.*` image files whose filename
+/// timestamp (or mtime fallback) falls within the trailing `grace_secs` window.
+pub fn collect_recent_images(
+    images_dir: &Path,
+    grace_secs: u64,
+) -> std::collections::HashSet<String> {
+    let mut recent = std::collections::HashSet::new();
+    if grace_secs == 0 || !images_dir.exists() {
+        return recent;
+    }
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let cutoff = now_secs.saturating_sub(grace_secs as i64);
+
+    let mut stack = vec![images_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if filename.starts_with(".tmp.") {
+                continue;
+            }
+            let ts = extract_timestamp_from_filename(&path).or_else(|| file_mtime_secs(&path));
+            if ts.is_some_and(|t| t >= cutoff)
+                && let Ok(rel) = path.strip_prefix(images_dir)
+                && let Some(rel_str) = rel.to_str()
+            {
+                recent.insert(rel_str.replace('\\', "/"));
+            }
+        }
+    }
+
+    recent
+}
+
 /// Recursively extract `/api/images/<name>` references from arbitrary JSON values
 /// (e.g. `msg.round_contents`).
 fn extract_image_refs_from_json(
@@ -1215,5 +1321,54 @@ mod tests {
         assert!(newest.exists());
         assert!(!oldest.exists());
         assert!(!middle.exists());
+    }
+
+    #[test]
+    fn test_collect_latest_device_metric_images_preserves_newest_per_device_metric() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let images_dir = temp_dir.path().join("images");
+        let m1 = images_dir.join("cam-1").join("values.image");
+        let m2 = images_dir.join("cam-2").join("snap");
+        fs::create_dir_all(&m1).unwrap();
+        fs::create_dir_all(&m2).unwrap();
+
+        let now = chrono::Utc::now().timestamp();
+        create_test_image_file(&m1, &format!("{}_old.jpg", now - 200));
+        let m1_newest_name = format!("{}_new.jpg", now - 10);
+        create_test_image_file(&m1, &m1_newest_name);
+        create_test_image_file(&m1, ".tmp.9999999999");
+
+        let m2_newest_name = format!("{}_only.png", now - 500);
+        create_test_image_file(&m2, &m2_newest_name);
+
+        // Flat top-level file must be ignored by device/metric latest selector.
+        create_test_image_file(&images_dir, "chat-flat.png");
+
+        let latest = collect_latest_device_metric_images(&images_dir);
+        assert_eq!(latest.len(), 2);
+        assert!(latest.contains(&format!("cam-1/values.image/{m1_newest_name}")));
+        assert!(latest.contains(&format!("cam-2/snap/{m2_newest_name}")));
+        assert!(!latest.contains("chat-flat.png"));
+    }
+
+    #[test]
+    fn test_collect_recent_images_respects_grace_window() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let images_dir = temp_dir.path().join("images");
+        let cam_dir = images_dir.join("cam-r").join("image");
+        fs::create_dir_all(&cam_dir).unwrap();
+
+        let now = chrono::Utc::now().timestamp();
+        let fresh_name = format!("{}_fresh.jpg", now - 300);
+        let old_name = format!("{}_old.jpg", now - 3600);
+        create_test_image_file(&cam_dir, &fresh_name);
+        create_test_image_file(&cam_dir, &old_name);
+        create_test_image_file(&cam_dir, ".tmp.inflight");
+
+        let recent = collect_recent_images(&images_dir, 1800);
+        assert!(recent.contains(&format!("cam-r/image/{fresh_name}")));
+        assert!(!recent.contains(&format!("cam-r/image/{old_name}")));
+        assert!(!recent.contains("cam-r/image/.tmp.inflight"));
+        assert!(collect_recent_images(&images_dir, 0).is_empty());
     }
 }
