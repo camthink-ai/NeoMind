@@ -2909,6 +2909,77 @@ fn agent_event_to_json(event: &AgentEvent) -> Value {
 #[derive(Default)]
 pub struct LlmCompleteCapabilityProvider;
 
+fn parse_complete_json_options(
+    params: &Value,
+) -> Result<(Option<bool>, Option<Value>), CapabilityError> {
+    let mut json_mode = params.get("json_mode").and_then(|v| v.as_bool());
+    let mut json_schema: Option<Value> = None;
+
+    if let Some(raw_schema) = params.get("json_schema").filter(|v| !v.is_null()) {
+        let parsed = match raw_schema {
+            Value::Object(_) => raw_schema.clone(),
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_str::<Value>(trimmed).map_err(|e| {
+                        CapabilityError::InvalidParameters(format!(
+                            "Invalid 'json_schema' JSON string: {e}"
+                        ))
+                    })?
+                }
+            }
+            _ => {
+                return Err(CapabilityError::InvalidParameters(
+                    "'json_schema' must be a JSON object".to_string(),
+                ));
+            }
+        };
+        if !parsed.is_null() {
+            if !parsed.is_object() {
+                return Err(CapabilityError::InvalidParameters(
+                    "'json_schema' must be a JSON object".to_string(),
+                ));
+            }
+            json_schema = Some(parsed);
+        }
+    }
+
+    if let Some(rf) = params.get("response_format").and_then(|v| v.as_object()) {
+        match rf.get("type").and_then(|v| v.as_str()) {
+            Some("json_object") => {
+                json_mode = Some(true);
+            }
+            Some("json_schema") => {
+                json_mode = Some(true);
+                if json_schema.is_none()
+                    && let Some(schema) = rf
+                        .get("json_schema")
+                        .and_then(|v| v.as_object())
+                        .and_then(|o| o.get("schema"))
+                        .filter(|v| !v.is_null())
+                {
+                    if !schema.is_object() {
+                        return Err(CapabilityError::InvalidParameters(
+                            "'response_format.json_schema.schema' must be a JSON object"
+                                .to_string(),
+                        ));
+                    }
+                    json_schema = Some(schema.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if json_schema.is_some() {
+        json_mode = Some(true);
+    }
+
+    Ok((json_mode, json_schema))
+}
+
 impl LlmCompleteCapabilityProvider {
     pub fn new() -> Self {
         Self
@@ -2946,6 +3017,7 @@ impl LlmCompleteCapabilityProvider {
             .and_then(|v| v.as_u64())
             .map(|n| n.clamp(1, 4096) as usize)
             .unwrap_or(512);
+        let (json_mode, json_schema) = parse_complete_json_options(params)?;
         let images = image_parts(params.get("images")).await?;
         let has_images = !images.is_empty();
 
@@ -2966,6 +3038,8 @@ impl LlmCompleteCapabilityProvider {
                 // thought (same rule as memory extract / compression).
                 thinking_enabled: Some(false),
                 cache_prompt: Some(false),
+                json_mode,
+                json_schema,
                 ..Default::default()
             },
             model: None,
@@ -5284,5 +5358,47 @@ mod tests {
             .unwrap();
         assert_eq!(imgs.len(), 1);
         assert_eq!(imgs[0].mime_type, "image/jpeg");
+    }
+
+    #[test]
+    fn parse_complete_json_options_handles_modes_and_validation() {
+        let (m, s) = parse_complete_json_options(&json!({})).unwrap();
+        assert_eq!((m, s), (None, None));
+
+        let (m, s) = parse_complete_json_options(&json!({ "json_mode": true })).unwrap();
+        assert_eq!(m, Some(true));
+        assert!(s.is_none());
+
+        let schema = json!({ "type": "object", "properties": { "a": { "type": "string" } } });
+        let (m, s) = parse_complete_json_options(&json!({ "json_schema": schema })).unwrap();
+        assert_eq!(m, Some(true));
+        assert_eq!(s, Some(schema.clone()));
+
+        let (m, s) = parse_complete_json_options(&json!({
+            "json_schema": serde_json::to_string(&schema).unwrap()
+        }))
+        .unwrap();
+        assert_eq!(m, Some(true));
+        assert_eq!(s, Some(schema.clone()));
+
+        let (m, s) = parse_complete_json_options(&json!({
+            "response_format": { "type": "json_object" }
+        }))
+        .unwrap();
+        assert_eq!(m, Some(true));
+        assert!(s.is_none());
+
+        let (m, s) = parse_complete_json_options(&json!({
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": { "name": "resp", "schema": schema }
+            }
+        }))
+        .unwrap();
+        assert_eq!(m, Some(true));
+        assert_eq!(s, Some(schema));
+
+        assert!(parse_complete_json_options(&json!({ "json_schema": [1, 2] })).is_err());
+        assert!(parse_complete_json_options(&json!({ "json_schema": "{bad json" })).is_err());
     }
 }

@@ -561,12 +561,17 @@ impl LlmRuntime for OllamaRuntime {
         );
 
         // Honor grammar-constrained JSON output when requested on non-tool turns.
-        let format: Option<String> =
-            if input.params.json_mode == Some(true) && native_tools.is_none() {
-                Some("json".to_string())
+        let format: Option<serde_json::Value> = if native_tools.is_none() {
+            if let Some(ref schema) = input.params.json_schema {
+                Some(schema.clone())
+            } else if input.params.json_mode == Some(true) {
+                Some(serde_json::Value::String("json".to_string()))
             } else {
                 None
-            };
+            }
+        } else {
+            None
+        };
 
         // Convert messages with tool injection for non-native models
         let messages = self.messages_to_ollama_with_tools(
@@ -829,12 +834,17 @@ impl LlmRuntime for OllamaRuntime {
         );
 
         // Honor grammar-constrained JSON output when requested on non-tool turns.
-        let format: Option<String> =
-            if input.params.json_mode == Some(true) && native_tools.is_none() {
-                Some("json".to_string())
+        let format: Option<serde_json::Value> = if native_tools.is_none() {
+            if let Some(ref schema) = input.params.json_schema {
+                Some(schema.clone())
+            } else if input.params.json_mode == Some(true) {
+                Some(serde_json::Value::String("json".to_string()))
             } else {
                 None
-            };
+            }
+        } else {
+            None
+        };
 
         // Log request details before creating the request
         tracing::debug!(
@@ -1436,9 +1446,9 @@ struct OllamaChatRequest {
     /// Tools for function calling (OpenAI-compatible format)
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<OllamaTool>>,
-    /// Output format - use "json" to disable thinking for tool calls
+    /// Output format - "json" or a JSON Schema object for structured output
     #[serde(skip_serializing_if = "Option::is_none")]
-    format: Option<String>,
+    format: Option<serde_json::Value>,
 }
 
 /// Thinking level for Ollama models that support reasoning.

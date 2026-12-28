@@ -2887,6 +2887,7 @@ impl LlmInterface {
             thinking_effort,
             max_context: Some(max_context),
             json_mode: None,
+            json_schema: None,
             cache_prompt: Some(false), // Multi-slot servers route to aux slot; keeps Slot 0 KV intact
             reasoning_budget: None,
             grammar: None,
@@ -2976,6 +2977,7 @@ impl LlmInterface {
             thinking_effort: None,
             max_context: Some(max_context),
             json_mode: None,
+            json_schema: None,
             cache_prompt: Some(false),
             reasoning_budget: Some(0),
             grammar: grammar.map(str::to_string),
@@ -3105,6 +3107,7 @@ impl LlmInterface {
             max_context: Some(max_ctx),
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
+            json_schema: None,
             cache_prompt: None,
             reasoning_budget: None,
             grammar: None,
@@ -3333,6 +3336,7 @@ impl LlmInterface {
             max_context: Some(max_ctx),
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
+            json_schema: None,
             cache_prompt: None,
             reasoning_budget: None,
             grammar: None,
@@ -4038,6 +4042,7 @@ impl LlmInterface {
             thinking_effort,
             max_context: Some(max_ctx),
             json_mode: None,
+            json_schema: None,
             cache_prompt: None,
             reasoning_budget: round_reasoning_budget,
             grammar: None,
@@ -4183,6 +4188,7 @@ impl LlmInterface {
                                     thinking_effort: retry_thinking.1,
                                     max_context: Some(max_ctx),
                                     json_mode: None,
+                                    json_schema: None,
                                     cache_prompt: None,
                                     reasoning_budget: retry_reasoning_budget,
                                     grammar: None,
@@ -4639,6 +4645,7 @@ impl LlmInterface {
             max_context: Some(max_ctx),
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
+            json_schema: None,
             cache_prompt: None,
             reasoning_budget: round_reasoning_budget,
             grammar: None,
@@ -4838,6 +4845,7 @@ impl LlmInterface {
                                     thinking_effort: retry_thinking.1,
                                     max_context: Some(max_ctx),
                                     json_mode: None,
+                                    json_schema: None,
                                     cache_prompt: None,
                                     reasoning_budget: retry_reasoning_budget,
                                     grammar: None,

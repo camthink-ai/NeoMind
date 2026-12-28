@@ -1254,8 +1254,29 @@ impl LlmBackendInstanceManager {
         preferred_id: Option<&str>,
     ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
         let inst = if let Some(pid) = preferred_id.filter(|s| !s.trim().is_empty()) {
-            self.get_instance(pid)
-                .filter(|i| i.capabilities.supports_decision())?
+            if let Some(found) = self
+                .get_instance(pid)
+                .filter(|i| i.capabilities.supports_decision())
+            {
+                found
+            } else if pid.starts_with("builtin-decision-") {
+                let mut all = self.list_instances();
+                all.sort_by(|a, b| a.id.cmp(&b.id));
+                let fallback = all
+                    .iter()
+                    .find(|i| {
+                        i.id.starts_with("builtin-decision-") && i.capabilities.supports_decision()
+                    })
+                    .cloned()?;
+                tracing::warn!(
+                    requested_id = %pid,
+                    fallback_id = %fallback.id,
+                    "Requested built-in decision backend unavailable; falling back to active built-in decision companion"
+                );
+                fallback
+            } else {
+                return None;
+            }
         } else {
             let mut all = self.list_instances();
             all.sort_by(|a, b| a.id.cmp(&b.id));
@@ -3179,5 +3200,35 @@ mod tests {
             .resolve_decision_runtime(None)
             .expect("should resolve deterministic external decision instance");
         assert_eq!(resolved.model_name(), "model-a");
+
+        // Stale builtin-decision-* ID falls back to the active builtin decision companion.
+        let mut builtin_dec_caps = LlmBackendInstance::new(
+            "builtin-decision-d1-2b".into(),
+            "d1-2b".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        builtin_dec_caps.is_builtin = true;
+        builtin_dec_caps.endpoint = Some("http://127.0.0.1:29994".into());
+        builtin_dec_caps.model = "d1-2b".into();
+        builtin_dec_caps.capabilities.decision =
+            Some(neomind_storage::llm_backends::DecisionCapabilities {
+                decision_only: true,
+                supports_vision: true,
+                max_ctx: Some(8192),
+                primitives: vec!["noul".into(), "choice".into(), "score".into()],
+            });
+        manager.upsert_instance(builtin_dec_caps).await.unwrap();
+
+        let fallback = manager
+            .resolve_decision_runtime(Some("builtin-decision-vllm-d3-lite"))
+            .expect("stale builtin-decision-* ID should fall back to active builtin companion");
+        assert_eq!(fallback.model_name(), "d1-2b");
+
+        // Unknown non-builtin IDs still fail closed.
+        assert!(
+            manager
+                .resolve_decision_runtime(Some("external-missing-id"))
+                .is_none()
+        );
     }
 }

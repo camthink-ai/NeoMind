@@ -98,10 +98,16 @@ pub struct GenerationParams {
 
     /// Request grammar-constrained JSON output from backends that support it
     /// (llama.cpp `response_format: {"type":"json_object"}`, Ollama
-    /// `format: "json"`). Set by structured-extraction callers — small models
-    /// (1B–3B) intermittently emit pseudo-formats like `[key]: value` without
-    /// this constraint.
+    /// `format: "json"`, OpenAI-compatible `response_format: {"type":"json_object"}`).
+    /// Set by structured-extraction callers — small models (1B–3B) intermittently
+    /// emit pseudo-formats like `[key]: value` without this constraint.
     pub json_mode: Option<bool>,
+
+    /// Optional JSON Schema object for strict structured output on backends
+    /// that support it (OpenAI/llama.cpp `response_format: {"type":"json_schema",...}`,
+    /// Ollama `format: <schema>`). Backends without schema support fall back to
+    /// `json_object` when appropriate.
+    pub json_schema: Option<serde_json::Value>,
 
     /// Explicit per-request override for backend prompt KV-cache reuse (e.g.,
     /// llama.cpp `cache_prompt`). Set `Some(false)` on short auxiliary calls
@@ -134,6 +140,7 @@ impl Default for GenerationParams {
             thinking_effort: None,  // Let backend decide based on model capabilities
             max_context: None,      // Let backend decide based on model capabilities
             json_mode: None,        // Only set by structured-extraction callers
+            json_schema: None,      // Only set by schema-constrained callers
             cache_prompt: None,     // Let backend default decide
             reasoning_budget: None, // Let backend/caller default decide
             grammar: None,          // Only set by grammar-constrained callers

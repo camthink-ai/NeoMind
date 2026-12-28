@@ -119,6 +119,71 @@ fn is_openai_completion_tokens_model(model: &str) -> bool {
         || m.starts_with("gpt-6.")
 }
 
+/// Check whether a JSON Schema satisfies OpenAI's `strict: true` structured
+/// output rules (every object node declares `additionalProperties: false` and
+/// lists every property key in `required`).
+fn schema_supports_openai_strict(schema: &serde_json::Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return true;
+    };
+
+    let is_object = obj.get("type").and_then(|v| v.as_str()) == Some("object")
+        || obj
+            .get("type")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| arr.iter().any(|t| t.as_str() == Some("object")))
+        || obj.contains_key("properties");
+
+    if is_object {
+        if obj.get("additionalProperties") != Some(&serde_json::Value::Bool(false)) {
+            return false;
+        }
+        if let Some(props) = obj.get("properties").and_then(|v| v.as_object()) {
+            let required = obj.get("required").and_then(|v| v.as_array());
+            for key in props.keys() {
+                let is_req = required
+                    .is_some_and(|arr| arr.iter().any(|r| r.as_str() == Some(key.as_str())));
+                if !is_req {
+                    return false;
+                }
+            }
+            if !props.values().all(schema_supports_openai_strict) {
+                return false;
+            }
+        }
+    }
+
+    if let Some(items) = obj.get("items") {
+        if items.is_array() {
+            if let Some(arr) = items.as_array()
+                && !arr.iter().all(schema_supports_openai_strict)
+            {
+                return false;
+            }
+        } else if !schema_supports_openai_strict(items) {
+            return false;
+        }
+    }
+
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if let Some(arr) = obj.get(key).and_then(|v| v.as_array())
+            && !arr.iter().all(schema_supports_openai_strict)
+        {
+            return false;
+        }
+    }
+
+    for key in ["$defs", "definitions"] {
+        if let Some(defs) = obj.get(key).and_then(|v| v.as_object())
+            && !defs.values().all(schema_supports_openai_strict)
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
 impl CloudRuntime {
     /// Create a new cloud runtime.
     pub fn new(config: CloudConfig) -> Result<Self, LlmError> {
@@ -787,6 +852,30 @@ impl CloudRuntime {
             None
         };
 
+        let response_format = if has_tools {
+            None
+        } else if let Some(ref schema) = input.params.json_schema {
+            if matches!(
+                self.param_provider(),
+                CloudProvider::DeepSeek | CloudProvider::MiniMax | CloudProvider::GLM
+            ) {
+                Some(serde_json::json!({ "type": "json_object" }))
+            } else {
+                Some(serde_json::json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "response",
+                        "strict": schema_supports_openai_strict(schema),
+                        "schema": schema
+                    }
+                }))
+            }
+        } else if input.params.json_mode == Some(true) {
+            Some(serde_json::json!({ "type": "json_object" }))
+        } else {
+            None
+        };
+
         let request = ChatCompletionRequest {
             model,
             messages: self.messages_to_api(&messages),
@@ -809,6 +898,7 @@ impl CloudRuntime {
             },
             enable_thinking,
             reasoning_effort,
+            response_format,
             thinking,
         };
 
