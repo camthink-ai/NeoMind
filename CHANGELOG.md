@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.5.5] - 2026-12-28 — Structured JSON output (`json_schema`), Transform origin/history/live preview & CLI `--body`, CT-Prov `blec` 0.20 & NE302 BLE, RKNN3 v0.5.8 & disk watermark cap
+
+Patch release following `v1.5.4`. Adds structured `json_schema` / `json_mode` output across core LLM backends and `neomind-extension-sdk` **0.9.3**; introduces transform origin tracking, rich execution history with `TransformHistoryDialog`, `live_extensions` live preview mode, and shell-safe `--body` / `--code-base64` / `--code-file` CLI flags; upgrades CT-Prov BLE provisioning to `tauri-plugin-blec` **0.20** with multi-spelling UUID discovery, auto-reconnect, `comm` active-network selection, HaLow country codes, firmware UTF-8 validation, and NE302 BLE support; bumps RKNN3 runtime pin to **v0.5.8** with RK3572 shared resident vision and catalog-backed companion host-RAM floors; and hardens disk-watermark eviction and extension data-plane event routing. Workspace/Web/Tauri/OpenAPI at **1.5.5** (SDK **0.9.3**, `.nep` **v3**).
+
+### Added
+- **Structured JSON output (`json_schema` / `json_mode`) across LLM backends & SDK `0.9.3` (`neomind-core`, `neomind-agent`, `neomind-api`, `neomind-extension-sdk`)**:
+  - Added optional `json_schema` on `GenerationParams` and `json_mode` / `json_schema` on `CompleteRequest` (`neomind-extension-sdk` **0.9.3**), parsed via `parse_complete_json_options` in `LlmCompleteCapabilityProvider` (also accepting OpenAI-style `response_format`).
+  - Wired `json_schema` / `json_mode` into `llama.cpp` (omitting `json_schema` on RKNN3 while preserving `json_object`), Ollama (`format`), and OpenAI-compatible backends (with recursive `schema_supports_openai_strict` detection and `json_object` fallback on `DeepSeek`, `MiniMax`, and `GLM`).
+- **Transform origin tracking, rich history UI, `live_extensions` preview & CLI `--body` (`neomind-core`, `neomind-agent`, `neomind-api`, `neomind-cli-ops`, `neomind-cli`, `web/`)**:
+  - Added optional `origin` (`user` / `agent` / `cli` / `extension:<id>`) across `AutomationMetadata`, DTOs, API filters, `DispatchContext.caller_origin`, and `TransformsList` badges/filters (splitting pure helpers into `transformUtils.ts`).
+  - Recorded `device_id`, `duration_ms`, and compact `metrics` / `warnings` previews in transform `ExecutionRecord.output` (always preserving `.record_id` / `.last_record_id` traceability metrics even when multi-step pipelines emit more than 16 metrics) and added `TransformHistoryDialog` with stale-response cancellation.
+  - Added `live_extensions: true` preview mode on `POST /api/automations/transforms/:id/test` (`process_transform_preview_live`) to run real synchronous `extensions.invoke(...)` calls without persisting history or emitting events, documented with side-effect warnings in OpenAPI.
+  - Added `--body` (alias `--params`), `--code-base64`, `--code-file`, and `--origin` on `transform create` / `update`, updated `CORE_DOMAIN_CONTRACTS` and shell flag lists, and added `unwrap_double_wrapped_shell_params` for small-model `{"params":{"params":{...}}}` calls.
+- **CT-Prov BLE provisioning upgrade & NE302 BLE support (`neomind-storage`, `web/`, `web/src-tauri`)**:
+  - Upgraded `@mnlphlp/plugin-blec` / `tauri-plugin-blec` to `0.20` using `try_init`, added multi-spelling CT-Prov UUID discovery (`ctUuidSpellings`), C2D link-encryption write retry, `rediscoverBleDevice` scan-cancellation integration, automatic BLE reconnect on dropped links with `opGenRef` cancellation safety, and `BleGattCtTransport.notifyDisconnected()`.
+  - Added `comm` active-network selector, HaLow 2-letter country code support, firmware UTF-8 N-1 byte-limit validators (`validation.ts`), `ne302_camera.json` `model_code: 5` + `"ble"` discovery, one-click NeoMind webhook URL fill, and BLE scan-list filtering with RSSI signal indicators.
+- **RK3572 shared resident vision & catalog-backed RKNN3 RAM floor (`neomind-api`)**:
+  - Enabled shared resident vision (`--keep-vision on`) on native RK3572 decision companion when available RAM >= 1800 MB (`ba1b0a6e9`).
+  - Added `min_ram_mb` propagation and `rknn3_companion_need_mb` so native `/dev/rknpu3` companions honor catalog floors while external PCIe coprocessors keep `0 MB` host-RAM requirement.
+
+### Changed
+- **RKNN3 runtime pin & local `d1-2B` import (`neomind-core`, `neomind-api`)**:
+  - Bumped RKNN3 runtime pin to **v0.5.8** and supported local `d1-2B` `tokenizer.json` / `calibration.json` import (`adef03eb3`).
+- **Extension command contract & built-in skills (`neomind-core`, `neomind-agent`)**:
+  - Serialized JSON arrays/objects into strings for unconstrained `type: "string"` command parameters and updated `rule-management` / `transform-management` built-in skills for vision transform workflows.
+- **CT-Prov & automation module hygiene (`web/`)**:
+  - Split `validation.ts`, `ble-web-channel.ts`, `ctProvisionHelpers.ts`, and `transformUtils.ts` to keep all modified frontend files under the `max-lines: 500` lint gate and satisfy `react-refresh/only-export-components`.
+
+### Fixed
+- **Per-device transform in-flight coalescing & image-trigger gating (`neomind-api`)**:
+  - Added `DeviceInFlightCoordinator` (latest-frame-wins, never aborting active vision workers on arriving heartbeats) and `TransformAutomation::requires_image_trigger()` (preventing non-image telemetry heartbeats from re-running `__imageData` vision pipelines on stale images, skipping quoted string literals while preserving template-literal interpolations, and atomically draining debounce `raw_data` + `image_dirty`).
+- **Disk watermark cap & latest device snapshot protection (`neomind-api`)**:
+  - Capped percentage-based disk-watermark floor at `10 GiB` (`MAX_WATERMARK_FLOOR_BYTES`), added a `32 MiB` non-critical image floor (`CRITICAL_FREE_DISK_BYTES = 1 GiB`) and 30-minute recent-image grace window, and always preserved the newest frame per `<device>/<metric>` across retention and quota eviction.
+- **Extension data-plane event routing (`neomind-api`, `web/`)**:
+  - Excluded extension RPC/stream routes and automation/rule dry-run endpoints from package-level `extensions` / `automations` `DataChanged` events; emitted lightweight `extension-data` (`neomind:data-changed`) for mutating extension commands and scoped `ExtensionPageHost` UMD reloads by `extensionId`.
+- **Decision companion fallback, transform validation & origin parity (`neomind-agent`, `neomind-api`, `web/`)**:
+  - Fell back from stale `builtin-decision-*` IDs to the active built-in decision companion in `resolve_decision_runtime` while keeping unknown non-builtin IDs fail-closed.
+  - Rejected empty transform JS on create/update unless structured operations are present, and aligned backend `?origin=extension` / `?origin=user` filtering with legacy `[vision-hub]` transforms.
+  - Fixed CT-Prov `fieldDeclared` treating empty `[]` as disallow-all (silently dropping MQTT/cellular sections), fixed webhook validation/serialization when `enable` is omitted by firmware, fixed `TransformsList` `no-useless-escape`, replaced CSS-variable `/` opacity classes and raw `amber-*` tokens with design tokens, and fixed `useCtProvision` `opGenRef` race on cancelled reconnects.
+
+---
+
 ## [1.5.4] - 2026-12-25 — System One decision foundation, SDK 0.9.2, llama.cpp b13683 / RKNN3 v0.5.7, storage quotas & S3 offloading, extension runtime hardening & RKNN3 auto-detection
 
 Patch release following `v1.5.3`. Introduces the System One (`/v1/systemone`) decision foundation, built-in decision companion (`:29395`, GGUF + RKNN3), and external decision-only backend probing & UI; exposes `llm_decision` and `llm_backend_list` extension capabilities alongside `neomind-extension-sdk` **0.9.2**; upgrades `llama.cpp` pins to **b13683** and RKNN3 runtime to **v0.5.7**; adds RKNN/RKNN3 & custom extension hardware variant auto-detection, marketplace source presets with pre-save connectivity/SSRF verification, explicit `secret` extension config flags, JS Transform `__deviceId`, storage quotas/disk watermark protection/S3 image offloading, atomic `.nep` upgrades, extension-to-skill bridge, persistent global overlays & embedded Settings tabs, generic opt-in per-turn `TurnOverrides`, cross-client `stream_resync`, and per-turn `web_fetch` circuit breaking. Workspace/Web/Tauri/OpenAPI at **1.5.4** (SDK **0.9.2**, `.nep` **v3**).
