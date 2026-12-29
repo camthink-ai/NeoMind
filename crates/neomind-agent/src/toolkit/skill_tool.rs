@@ -56,8 +56,9 @@ impl TurnLoadedSkills {
         }
     }
 
-    /// Return `true` if the immediately preceding user turn in `memory` asked to
-    /// author a skill and did not yet call `skill(action="create")`.
+    /// Return `true` if one of the last 3 prior user turns in `memory` asked to
+    /// author a skill and neither `skill(action="create")` nor a mutating `shell`
+    /// command has been executed since.
     pub fn has_pending_skill_authoring_in_memory(
         memory: &[crate::agent::types::AgentMessage],
         current_user_message: &str,
@@ -68,21 +69,40 @@ impl TurnLoadedSkills {
             }
             _ => memory,
         };
-        let Some(u_idx) = msgs.iter().rposition(|m| m.role == "user") else {
-            return false;
-        };
-        if !crate::skills::distill::is_skill_authoring_request(msgs[u_idx].content.as_ref()) {
-            return false;
-        }
-        let already_created = msgs[u_idx + 1..].iter().any(|m| {
-            m.tool_calls.as_deref().is_some_and(|calls| {
-                calls.iter().any(|tc| {
-                    tc.name == "skill"
-                        && tc.arguments.get("action").and_then(|v| v.as_str()) == Some("create")
+        let mut seg_end = msgs.len();
+        let mut checked_turns = 0usize;
+        while checked_turns < 3 {
+            let Some(u_idx) = msgs[..seg_end].iter().rposition(|m| m.role == "user") else {
+                return false;
+            };
+            let turn_settled = msgs[u_idx + 1..seg_end].iter().any(|m| {
+                m.tool_calls.as_deref().is_some_and(|calls| {
+                    calls.iter().any(|tc| {
+                        if tc.name == "skill"
+                            && tc.arguments.get("action").and_then(|v| v.as_str()) == Some("create")
+                        {
+                            return true;
+                        }
+                        if tc.name == "shell"
+                            && let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str())
+                        {
+                            return !crate::toolkit::shell::classify_shell_capability(cmd)
+                                .read_only;
+                        }
+                        false
+                    })
                 })
-            })
-        });
-        !already_created
+            });
+            if turn_settled {
+                return false;
+            }
+            if crate::skills::distill::is_skill_authoring_request(msgs[u_idx].content.as_ref()) {
+                return true;
+            }
+            seg_end = u_idx;
+            checked_turns += 1;
+        }
+        false
     }
 
     pub fn denied_user_message(&self) -> Option<String> {
@@ -2637,6 +2657,40 @@ Run `neomind extension invoke demo-sensor read`.
         assert!(!TurnLoadedSkills::has_pending_skill_authoring_in_memory(
             &mem_done,
             "帮我配置温室湿度校准"
+        ));
+
+        // 6. 3-turn Q&A skill authoring stays allowed until settled
+        let mem_three_turn = vec![
+            crate::agent::types::AgentMessage::user("帮我创建一个排查传感器的技能"),
+            crate::agent::types::AgentMessage::assistant("请问技能 ID 叫什么？"),
+            crate::agent::types::AgentMessage::user("ID 用 sensor-diag"),
+            crate::agent::types::AgentMessage::assistant("需要哪些触发词？"),
+            crate::agent::types::AgentMessage::user("触发词用 sensor 和 排查，保存吧"),
+        ];
+        assert!(TurnLoadedSkills::has_pending_skill_authoring_in_memory(
+            &mem_three_turn,
+            "触发词用 sensor 和 排查，保存吧"
+        ));
+
+        // 7. A mutating shell call between authoring request and next turn settles the window
+        let mut assistant_mutated = crate::agent::types::AgentMessage::assistant("已创建规则");
+        assistant_mutated.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "c2".to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({ "command": "neomind rule create --body '{}'" }),
+            result: None,
+            round: None,
+        }]);
+        let mem_shell_settled = vec![
+            crate::agent::types::AgentMessage::user("帮我创建一个排查传感器的技能"),
+            crate::agent::types::AgentMessage::assistant("请问技能 ID 叫什么？"),
+            crate::agent::types::AgentMessage::user("算了，帮我建规则"),
+            assistant_mutated,
+            crate::agent::types::AgentMessage::user("继续"),
+        ];
+        assert!(!TurnLoadedSkills::has_pending_skill_authoring_in_memory(
+            &mem_shell_settled,
+            "继续"
         ));
     }
 }

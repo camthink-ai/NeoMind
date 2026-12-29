@@ -352,17 +352,34 @@ fn normalize_cli_for_match(cmd: &str) -> String {
 }
 
 fn contains_cli_placeholder(cmd: &str) -> bool {
-    if cmd.contains("...") || cmd.contains('…') {
+    if cmd.contains('…') {
         return true;
     }
     let bytes = cmd.as_bytes();
+    let mut search = 0;
+    while let Some(rel) = cmd[search..].find("...") {
+        let pos = search + rel;
+        let prev = pos.checked_sub(1).map(|p| bytes[p]);
+        if !matches!(prev, Some(b'{') | Some(b'[')) {
+            return true;
+        }
+        search = pos + 3;
+    }
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<'
             && let Some(rel_end) = cmd[i + 1..].find('>')
         {
             let inner = &cmd[i + 1..i + 1 + rel_end];
-            if !inner.is_empty() && !inner.contains(char::is_whitespace) && !inner.contains('<') {
+            let is_ident_placeholder = inner
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic())
+                && !inner.contains("||")
+                && inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'|'));
+            if is_ident_placeholder {
                 return true;
             }
             i += 1 + rel_end;
@@ -1967,6 +1984,15 @@ mod tests {
         assert!(extract_unexecuted_mutating_neomind_command(placeholder, &[]).is_none());
         let ellipsis = "Run `neomind transform create --body-file ...` as an example.";
         assert!(extract_unexecuted_mutating_neomind_command(ellipsis, &[]).is_none());
+
+        // Valid JS spread syntax and comparison operators are NOT treated as placeholders.
+        let js_spread = "```\nneomind transform create --name \"Alert\" --scope device:cam1 --code \"return {...input, ok: x<0||y>1}\"\n```";
+        assert_eq!(
+            extract_unexecuted_mutating_neomind_command(js_spread, &[]).as_deref(),
+            Some(
+                "neomind transform create --name \"Alert\" --scope device:cam1 --code \"return {...input, ok: x<0||y>1}\""
+            )
+        );
 
         // Dollar-prompt prefix is stripped cleanly.
         let with_prompt = "```sh\n$ neomind transform create --body-file \"/tmp/z.json\"\n```";
