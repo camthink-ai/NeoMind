@@ -435,47 +435,72 @@ impl DecisionRuntime for SystemOneClient {
             send_once(&build_qs(use_bool_now), use_images_now, req_timeout).await?;
 
         for _ in 0..2 {
+            let body_low = body.to_ascii_lowercase();
             let needs_bool_retry = !use_bool_now
                 && !tried_bool_flip
                 && (matches!(
                     status,
                     reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNPROCESSABLE_ENTITY
-                ) || (status.is_success() && body.contains("invalid_question")))
-                && body.contains("criteria")
-                && body.contains("false")
-                && body.contains("true");
+                ) || (status.is_success() && body_low.contains("invalid_question")))
+                && body_low.contains("criteria")
+                && body_low.contains("false")
+                && body_low.contains("true");
+            let schema_reject = body_low.contains("extra_forbidden")
+                || body_low.contains("unknown field")
+                || body_low.contains("not permitted")
+                || body_low.contains("unrecognized");
+            let field_schema_reject = |field: &str| {
+                body_low.contains(field)
+                    && (body_low.contains("unexpected")
+                        || body_low.contains("missing")
+                        || body_low.contains("required")
+                        || body_low.contains("invalid field"))
+            };
             let needs_images_retry = !tried_images_flip
                 && !files.is_empty()
                 && matches!(
                     status,
                     reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNPROCESSABLE_ENTITY
                 )
-                && ((!use_images_now
-                    && (body.contains("files") || body.contains("extra_forbidden")))
-                    || (use_images_now
-                        && (body.contains("images") || body.contains("extra_forbidden"))));
+                && (schema_reject
+                    || (!use_images_now && field_schema_reject("files"))
+                    || (use_images_now && field_schema_reject("images")));
             if !needs_bool_retry && !needs_images_retry {
                 break;
             }
-            if needs_bool_retry {
-                self.use_bool_noul_keys
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                use_bool_now = true;
+            let next_bool = if needs_bool_retry {
                 tried_bool_flip = true;
-            }
-            if needs_images_retry {
-                use_images_now = !use_images_now;
-                self.use_images_field
-                    .store(use_images_now, std::sync::atomic::Ordering::Relaxed);
+                true
+            } else {
+                use_bool_now
+            };
+            let next_images = if needs_images_retry {
                 tried_images_flip = true;
-            }
+                !use_images_now
+            } else {
+                use_images_now
+            };
             let remaining = req_timeout.saturating_sub(start.elapsed());
             if remaining <= Duration::from_millis(50) {
                 break;
             }
-            let retry_res = send_once(&build_qs(use_bool_now), use_images_now, remaining).await?;
+            let retry_res = send_once(&build_qs(next_bool), next_images, remaining).await?;
             status = retry_res.0;
             body = retry_res.1;
+            let retry_ok =
+                status.is_success() && !body.to_ascii_lowercase().contains("invalid_question");
+            if retry_ok {
+                if needs_bool_retry {
+                    self.use_bool_noul_keys
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if needs_images_retry {
+                    self.use_images_field
+                        .store(next_images, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            use_bool_now = next_bool;
+            use_images_now = next_images;
         }
         let latency_ms = start.elapsed().as_millis() as u64;
 
@@ -756,8 +781,28 @@ pub fn resolve_override_decision_runtime(
     model: &str,
     supports_vision: bool,
 ) -> Option<std::sync::Arc<dyn DecisionRuntime>> {
-    if !neomind_core::decision::is_systemone_globally_enabled()
-        || neomind_core::decision::is_decision_runtime_detached()
+    let api_key = std::env::var("NEOMIND_SYSTEMONE_ENDPOINT")
+        .ok()
+        .filter(|primary| normalize_endpoint(primary) == normalize_endpoint(endpoint))
+        .and_then(|_| {
+            std::env::var("NEOMIND_SYSTEMONE_API_KEY")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        });
+    resolve_override_decision_runtime_inner(endpoint, model, supports_vision, api_key, true)
+}
+
+fn resolve_override_decision_runtime_inner(
+    endpoint: &str,
+    model: &str,
+    supports_vision: bool,
+    api_key: Option<String>,
+    enforce_policy_gates: bool,
+) -> Option<std::sync::Arc<dyn DecisionRuntime>> {
+    if enforce_policy_gates
+        && (!neomind_core::decision::is_systemone_globally_enabled()
+            || neomind_core::decision::is_decision_runtime_detached())
     {
         return None;
     }
@@ -780,10 +825,6 @@ pub fn resolve_override_decision_runtime(
         })
         .unwrap_or(false);
     let eff_vision = supports_vision || env_vision;
-    let api_key = std::env::var("NEOMIND_SYSTEMONE_API_KEY")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
     let key_hash = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -807,10 +848,9 @@ pub fn resolve_override_decision_runtime(
     ))
 }
 
-/// Build a standalone [`SystemOneClient`] from `NEOMIND_SYSTEMONE_ENDPOINT` /
-/// `NEOMIND_SYSTEMONE_MODEL` when no decision backend is registered in the
-/// instance manager.
-pub fn resolve_env_decision_runtime() -> Option<std::sync::Arc<dyn DecisionRuntime>> {
+fn resolve_env_decision_runtime_inner(
+    enforce_policy_gates: bool,
+) -> Option<std::sync::Arc<dyn DecisionRuntime>> {
     let endpoint = std::env::var("NEOMIND_SYSTEMONE_ENDPOINT").ok()?;
     let model = std::env::var("NEOMIND_SYSTEMONE_MODEL")
         .ok()
@@ -826,7 +866,24 @@ pub fn resolve_env_decision_runtime() -> Option<std::sync::Arc<dyn DecisionRunti
             )
         })
         .unwrap_or(false);
-    resolve_override_decision_runtime(&endpoint, &model, supports_vision)
+    let api_key = std::env::var("NEOMIND_SYSTEMONE_API_KEY")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    resolve_override_decision_runtime_inner(
+        &endpoint,
+        &model,
+        supports_vision,
+        api_key,
+        enforce_policy_gates,
+    )
+}
+
+/// Build a standalone [`SystemOneClient`] from `NEOMIND_SYSTEMONE_ENDPOINT` /
+/// `NEOMIND_SYSTEMONE_MODEL` when no decision backend is registered in the
+/// instance manager.
+pub fn resolve_env_decision_runtime() -> Option<std::sync::Arc<dyn DecisionRuntime>> {
+    resolve_env_decision_runtime_inner(true)
 }
 
 /// Read-only inspection helper that returns the configured decision runtime
@@ -837,11 +894,11 @@ pub fn resolve_env_decision_runtime() -> Option<std::sync::Arc<dyn DecisionRunti
 /// [`resolve_shared_decision_runtime`] so bypass/detach gates stay enforced.
 pub fn peek_configured_decision_runtime() -> Option<std::sync::Arc<dyn DecisionRuntime>> {
     if let Some(manager) = crate::llm_backends::try_get_instance_manager()
-        && let Some(rt) = manager.resolve_decision_runtime(None)
+        && let Some(rt) = manager.peek_decision_runtime(None)
     {
         return Some(rt);
     }
-    resolve_env_decision_runtime()
+    resolve_env_decision_runtime_inner(false)
 }
 
 /// Single-source resolver shared across NeoMind subsystems (`neomind-rules`,
@@ -1692,5 +1749,108 @@ mod tests {
         assert!(bodies[0].contains("\"files\""));
         assert!(bodies[1].contains("\"images\"") && !bodies[1].contains("\"files\""));
         assert!(bodies[2].contains("\"images\"") && !bodies[2].contains("\"files\""));
+    }
+
+    #[tokio::test]
+    async fn invalid_base64_error_and_failed_retry_do_not_flip_images_flag() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hc = hit_count.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let n = hc.fetch_add(1, Ordering::SeqCst);
+                let resp = if n == 0 {
+                    // Bare "files" mention from data error must NOT trigger flip.
+                    let body = r#"{"error":"Invalid base64 in files[0]"}"#;
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else {
+                    // Schema reject where retry ALSO fails must NOT persist flip.
+                    let body = r#"{"error":"extra_forbidden: files"}"#;
+                    format!(
+                        "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let client = SystemOneClient::new(SystemOneConfig::new(
+            format!("http://{addr}"),
+            "d1-2b".to_string(),
+        ))
+        .unwrap();
+        let mut qs = IndexMap::new();
+        qs.insert(
+            "q".to_string(),
+            DecisionQuestion::Noul {
+                instructions: "Leak?".to_string(),
+                criteria: None,
+            },
+        );
+        let req = DecisionRequest {
+            model: None,
+            state: serde_json::json!({}),
+            questions: qs,
+            images: vec![DecisionImage {
+                mime_type: "image/jpeg".to_string(),
+                data: "AQID".to_string(),
+            }],
+            temperature: None,
+            score_readout: None,
+            abstain_below: None,
+            set_size: None,
+            timeout_ms: Some(5000),
+            meta: neomind_core::decision::DecisionRequestMeta::default(),
+        };
+        assert!(client.decide(req.clone()).await.is_err());
+        assert_eq!(hit_count.load(Ordering::SeqCst), 1);
+        assert!(!client.use_images_field.load(Ordering::Relaxed));
+
+        assert!(client.decide(req).await.is_err());
+        assert_eq!(hit_count.load(Ordering::SeqCst), 3);
+        assert!(!client.use_images_field.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn peek_override_ignores_policy_gates_while_resolve_enforces_them() {
+        let prev = neomind_core::decision::snapshot_global_policy();
+        neomind_core::decision::apply_global_policy_patch(
+            &neomind_core::decision::PolicyRegistryPatch {
+                global_enabled: Some(false),
+                runtime_detached: Some(true),
+                ..Default::default()
+            },
+        );
+        let enforced = resolve_override_decision_runtime_inner(
+            "http://127.0.0.1:29395",
+            "d1-2b",
+            true,
+            None,
+            true,
+        );
+        let peeked = resolve_override_decision_runtime_inner(
+            "http://127.0.0.1:29395",
+            "d1-2b",
+            true,
+            None,
+            false,
+        );
+        neomind_core::decision::restore_global_policy(&prev);
+        assert!(enforced.is_none());
+        assert!(peeked.is_some());
     }
 }

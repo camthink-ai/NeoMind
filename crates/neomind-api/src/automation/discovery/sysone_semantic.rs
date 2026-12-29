@@ -348,8 +348,23 @@ async fn classify_unknown_fields_inner(
                 .take(MAX_DISCOVERY_BATCH_FIELDS)
                 .enumerate()
                 .filter(|(idx, f)| {
-                    resp.answers.contains_key(&format!("f{idx}"))
-                        && !f.samples_preview.trim().is_empty()
+                    if f.samples_preview.trim().is_empty() {
+                        return false;
+                    }
+                    matches!(
+                        resp.answers.get(&format!("f{idx}")),
+                        Some(DecisionAnswer::Choice {
+                            choice,
+                            probabilities,
+                            confidence,
+                            ..
+                        }) if !choice.trim().is_empty()
+                            && (probabilities
+                                .values()
+                                .any(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                                || confidence
+                                    .is_some_and(|v| v.is_finite() && (0.0..=1.0).contains(&v)))
+                    )
                 })
                 .map(|(_, f)| f.path.clone())
                 .collect();
@@ -476,10 +491,10 @@ impl DiscoverySchemaMemo {
             0
         };
         DiscoveryMemoKey {
-            model: clip_chars(model, 64),
-            device_id: clip_chars(device_id, 64),
-            path: clip_chars(&field.path, 128),
-            data_type: clip_chars(&field.data_type, 32),
+            model: model.to_string(),
+            device_id: device_id.to_string(),
+            path: field.path.clone(),
+            data_type: field.data_type.clone(),
             threshold_millis,
         }
     }
@@ -657,16 +672,8 @@ pub async fn classify_unknown_fields_paced(
         return out;
     }
 
-    let prev_q = pacer
-        .queued
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let _q_guard = PacerQueueGuard(&pacer.queued);
-    if prev_q >= pacer.max_backlog {
-        neomind_core::decision::record_decision_skip("device_discovery", "discovery_backlog_full");
-        return out;
-    }
-
-    // Serialize cold calls for the same device so simultaneous burst frames truly coalesce.
+    // Coalesce concurrent cold frames per device BEFORE consuming global backlog
+    // so a single device burst cannot starve other devices.
     let dev_mutex = pacer.device_lock(device_id);
     let _dev_guard =
         match tokio::time::timeout(Duration::from_millis(pacer.queue_wait_ms), dev_mutex.lock())
@@ -682,7 +689,7 @@ pub async fn classify_unknown_fields_paced(
             }
         };
 
-    // Re-check memo after acquiring per-device lock (before taking a pacer permit).
+    // Re-check memo after acquiring per-device lock (before taking backlog or pacer permit).
     let still_uncached = if use_memo {
         let (recheck_hits, rem) = memo.partition(&model, device_id, &uncached, cfg.threshold);
         out.extend(recheck_hits);
@@ -690,6 +697,19 @@ pub async fn classify_unknown_fields_paced(
     } else {
         uncached
     };
+    if still_uncached.is_empty() {
+        neomind_core::decision::record_decision_skip("device_discovery", "schema_memo_coalesced");
+        return out;
+    }
+
+    let prev_q = pacer
+        .queued
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _q_guard = PacerQueueGuard(&pacer.queued);
+    if prev_q >= pacer.max_backlog {
+        neomind_core::decision::record_decision_skip("device_discovery", "discovery_backlog_full");
+        return out;
+    }
     if still_uncached.is_empty() {
         neomind_core::decision::record_decision_skip("device_discovery", "schema_memo_hit");
         return out;
@@ -1149,5 +1169,27 @@ mod tests {
             1,
             "unknown field must be negative-cached without re-calling System One"
         );
+    }
+
+    #[test]
+    fn discovery_memo_key_does_not_collide_on_long_prefixes() {
+        let prefix = "sensors.building_a.floor_3.cold_room_east.rack_12.".repeat(4);
+        let f1 = UnknownFieldInput {
+            field_name: "temp_a".into(),
+            path: format!("{prefix}temp_a"),
+            data_type: "float".into(),
+            samples_preview: "4.2".into(),
+            range_hint: None,
+        };
+        let f2 = UnknownFieldInput {
+            field_name: "temp_b".into(),
+            path: format!("{prefix}temp_b"),
+            data_type: "float".into(),
+            samples_preview: "4.5".into(),
+            range_hint: None,
+        };
+        let k1 = DiscoverySchemaMemo::key("d1-2b", "dev-1", &f1, 0.55);
+        let k2 = DiscoverySchemaMemo::key("d1-2b", "dev-1", &f2, 0.55);
+        assert_ne!(k1, k2);
     }
 }

@@ -3,10 +3,15 @@ import type { Alert } from '@/types'
 import type { NeoMindStore } from '@/store'
 import {
   isActiveAlertStatus,
+  isUnreadAlert,
   selectActiveAlertCount,
   selectActiveAlerts,
   selectActiveBySeverity,
   selectAlertFullSummary,
+  selectUnacknowledgedAlertCount,
+  selectUnacknowledgedAlerts,
+  selectUnacknowledgedBySeverity,
+  selectUnacknowledgedCriticalAlerts,
 } from '../alertSelectors'
 
 function makeAlert(id: string, status: Alert['status'], severity: Alert['severity']): Alert {
@@ -60,5 +65,24 @@ describe('alertSelectors active status filtering', () => {
       info: 0,
       total: 2,
     })
+  })
+
+  it('excludes false_positive, resolved, and archived from unread selectors even when acknowledged=false', () => {
+    const rawAlerts: Alert[] = [
+      { ...makeAlert('u1', 'active', 'critical'), acknowledged: false },
+      { ...makeAlert('u2', 'false_positive', 'critical'), acknowledged: false },
+      { ...makeAlert('u3', 'resolved', 'warning'), acknowledged: false },
+      { ...makeAlert('u4', 'archived', 'info'), acknowledged: false },
+    ]
+    const rawState = { alerts: rawAlerts } as NeoMindStore
+    expect(isUnreadAlert(rawAlerts[0])).toBe(true)
+    expect(isUnreadAlert(rawAlerts[1])).toBe(false)
+    expect(isUnreadAlert(rawAlerts[2])).toBe(false)
+    expect(isUnreadAlert(rawAlerts[3])).toBe(false)
+    expect(selectUnacknowledgedAlerts(rawState).map((a) => a.id)).toEqual(['u1'])
+    expect(selectUnacknowledgedCriticalAlerts(rawState).map((a) => a.id)).toEqual(['u1'])
+    expect(selectUnacknowledgedBySeverity(rawState, 'critical').map((a) => a.id)).toEqual(['u1'])
+    expect(selectUnacknowledgedAlertCount(rawState)).toBe(1)
+    expect(selectAlertFullSummary(rawState).unacknowledged.total).toBe(1)
   })
 })

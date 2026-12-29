@@ -1666,6 +1666,12 @@ pub async fn run_with_shutdown(
     // create_backup path as POST /api/settings/backup.
     spawn_backup_scheduler(state.data_dir.clone(), state.shutdown_token.clone());
 
+    // Periodic Pillar M outreach digest flush (also flushes on quiet-hours exit).
+    spawn_outreach_digest_scheduler(
+        state.core.message_manager.clone(),
+        state.shutdown_token.clone(),
+    );
+
     // Run with graceful shutdown.
     // `into_make_service_with_connect_info` populates `ConnectInfo<SocketAddr>` for
     // all handlers — required by webhook IP allow/block lists, rate-limit client_id
@@ -1698,6 +1704,75 @@ pub async fn run_with_shutdown(
 
     tracing::info!("Server shutdown complete");
     Ok(())
+}
+
+/// Periodically flushes deferred Pillar M (`im_outreach_gate`) digest notifications
+/// and flushes immediately once an active quiet-hours window exits.
+fn spawn_outreach_digest_scheduler(
+    message_manager: Arc<neomind_messages::MessageManager>,
+    shutdown_token: tokio_util::sync::CancellationToken,
+) {
+    let flush_interval_secs = std::env::var("NEOMIND_IM_DIGEST_FLUSH_INTERVAL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(900)
+        .clamp(60, 86_400);
+    let flush_interval = std::time::Duration::from_secs(flush_interval_secs);
+
+    tokio::spawn(async move {
+        let mut last_flush = tokio::time::Instant::now();
+        let mut was_in_quiet_hours = false;
+
+        loop {
+            tokio::select! {
+                _ = shutdown_token.cancelled() => {
+                    tracing::info!(category = "messages", "Outreach digest scheduler shutting down");
+                    break;
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+            }
+
+            let in_quiet = neomind_messages::im_outreach_sysone::ImOutreachConfig::from_env()
+                .quiet_hours
+                .is_some_and(|w| w.is_active_now());
+            if in_quiet {
+                was_in_quiet_hours = true;
+                continue;
+            }
+            let exited_quiet = was_in_quiet_hours;
+            was_in_quiet_hours = false;
+
+            if !exited_quiet && last_flush.elapsed() < flush_interval {
+                continue;
+            }
+            let pending = message_manager.pending_digest_count().await;
+            if pending == 0 {
+                last_flush = tokio::time::Instant::now();
+                continue;
+            }
+            match message_manager.flush_outreach_digest().await {
+                Ok(Some((_, report))) => {
+                    tracing::info!(
+                        category = "messages",
+                        pending,
+                        attempted = report.attempted,
+                        delivered_any = report.delivered_any,
+                        exited_quiet,
+                        "Flushed deferred IM outreach digest"
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        category = "messages",
+                        error = %e,
+                        "Failed to flush deferred IM outreach digest"
+                    );
+                }
+            }
+            last_flush = tokio::time::Instant::now();
+        }
+    });
 }
 
 /// Periodic data-directory backup. The schedule lives in settings.redb

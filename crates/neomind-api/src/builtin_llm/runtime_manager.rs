@@ -530,7 +530,13 @@ pub async fn active_runtime_tag(data_dir: &Path) -> Option<String> {
         bundled_path.map(|p| (p, bundled_tag.clone())),
         compiled_pin,
     );
-    download_gate_tag_for_decision(&decision, bundled_tag, compiled_pin)
+    let effective_pin_tag = if matches!(decision, Decision::TryPinThenBundled(_) | Decision::TryPin)
+    {
+        effective_pin(variant).await.tag
+    } else {
+        compiled_pin.to_string()
+    };
+    download_gate_tag_for_decision(&decision, bundled_tag, &effective_pin_tag)
 }
 
 /// Pure gate: does the active runtime satisfy a model's `min_runtime`?
@@ -1366,6 +1372,11 @@ mod tests {
         let gate_tag = download_gate_tag_for_decision(&d, Some("b10545".into()), "b13683");
         assert_eq!(gate_tag.as_deref(), Some("b13683"));
         assert!(runtime_gate(gate_tag.as_deref(), "b13377").is_ok());
+
+        // Platform override pin (e.g. linux/aarch64 -> b11609) must gate out d1-2b (min b13377).
+        let override_tag = download_gate_tag_for_decision(&d, Some("b10545".into()), "b11609");
+        assert_eq!(override_tag.as_deref(), Some("b11609"));
+        assert!(runtime_gate(override_tag.as_deref(), "b13377").is_err());
         // ...but a pin-floored cache still beats it.
         let d = pick_runtime(cache("b11609"), bundled(Some("b10545")), "b11609");
         assert!(matches!(d, Decision::Cache { .. }));

@@ -546,7 +546,7 @@ pub enum LlmCommand {
         /// Batch items JSON array (or `@path/to/batch.json`) forwarded to `POST /api/llm/decision/batch`.
         #[arg(long)]
         batch: Option<String>,
-        /// Bounded batch concurrency (`1..=8`, default `4`).
+        /// Bounded batch concurrency (`1..=4`, bounded by gateway P2 slots).
         #[arg(long)]
         concurrency: Option<usize>,
         /// Optional image attachment(s): local file path or `data:image/...` URL (repeatable).

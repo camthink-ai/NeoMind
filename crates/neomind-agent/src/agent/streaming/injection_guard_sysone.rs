@@ -406,14 +406,21 @@ pub fn parse_injection_response_with_attack_prob(
             ..
         } => {
             let norm = choice.trim().to_ascii_lowercase();
-            let p = probabilities
-                .get(choice)
-                .or_else(|| probabilities.get(&norm))
-                .copied()
-                .filter(|v| v.is_finite())
-                .or_else(|| confidence.filter(|v| v.is_finite()))
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0);
+            let prob_lookup = probabilities.get(choice).copied().or_else(|| {
+                probabilities
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(choice) || k.eq_ignore_ascii_case(&norm))
+                    .map(|(_, v)| *v)
+            });
+            let p = match prob_lookup {
+                Some(v) if v.is_finite() && (0.0..=1.0).contains(&v) => v,
+                Some(_) => {
+                    return Err("non-finite or out-of-range 'attack_type' probability".into());
+                }
+                None => confidence
+                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                    .unwrap_or(0.0),
+            };
             (norm, p)
         }
         other => return Err(format!("unexpected 'attack_type' variant: {other:?}")),

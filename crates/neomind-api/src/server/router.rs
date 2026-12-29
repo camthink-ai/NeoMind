@@ -763,16 +763,13 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/messages/channels/:name/enabled",
             put(message_channels::toggle_enabled_handler),
         )
-        // LLM Generation & System One Decision APIs (one-shot, no session)
+        // LLM Generation & System One Decision status API (one-shot, no session).
+        // POST /api/llm/decision and /api/llm/decision/batch live in `decision_post_routes`
+        // below with larger body limits matching their multi-image caps.
         .route("/api/llm/generate", post(settings::llm_generate_handler))
-        .route("/api/llm/decision", post(llm_backends::decision_handler))
         .route(
             "/api/llm/decision/status",
             get(llm_backends::decision_status_handler),
-        )
-        .route(
-            "/api/llm/decision/batch",
-            post(llm_backends::decision_batch_handler),
         )
         // Global Timezone Settings API (read-only; mutations require Admin below)
         .route("/api/settings/timezone", get(settings::get_timezone))
@@ -1603,9 +1600,43 @@ pub fn create_router_with_state(state: ServerState) -> Router {
         // even though RequestBodyLimitLayer allows 10MB.
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_SIZE));
 
+    // System One decision POST routes carry larger body limits matching
+    // `MAX_DECISION_IMAGES` (4 × 4 MiB ≈ 21.3 MiB base64) and `MAX_BATCH_TOTAL_IMAGES`
+    // (16 × 4 MiB ≈ 85 MiB base64). Auth/rate-limit/viewer guards match `protected_routes`.
+    let decision_post_routes = Router::new()
+        .merge(
+            Router::new()
+                .route("/api/llm/decision", post(llm_backends::decision_handler))
+                .layer(tower_http::limit::RequestBodyLimitLayer::new(
+                    24 * 1024 * 1024,
+                ))
+                .layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/api/llm/decision/batch",
+                    post(llm_backends::decision_batch_handler),
+                )
+                .layer(tower_http::limit::RequestBodyLimitLayer::new(
+                    96 * 1024 * 1024,
+                ))
+                .layer(DefaultBodyLimit::max(96 * 1024 * 1024)),
+        )
+        .route_layer(middleware::from_fn(reject_viewer_mutations))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit_middleware,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            hybrid_auth_middleware,
+        ));
+
     // Combine all routes - extension_upload_routes has its own larger limit
     let router = router
         .merge(limited_routes)
+        .merge(decision_post_routes)
         .merge(extension_upload_routes)
         .merge(component_upload_routes);
 

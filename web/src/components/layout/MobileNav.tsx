@@ -23,6 +23,7 @@ import { openExtensionOverlay } from "@/components/extensions/ExtensionOverlayHo
 import { extensionIcon, mergeExtensionNavItems } from "./navItems"
 import { useNavigate, useLocation } from "react-router-dom"
 import { useTranslation } from "react-i18next"
+import { isUnreadAlert } from "@/store/selectors/alertSelectors"
 import {
   Bell,
   Box,
@@ -131,8 +132,7 @@ export function MobileNav() {
   const { theme, setTheme } = useTheme()
 
   const unreadCount = useMemo(
-    () =>
-      alerts.filter((a) => !a.acknowledged && a.status !== "resolved" && a.status !== "acknowledged").length,
+    () => alerts.filter(isUnreadAlert).length,
     [alerts],
   )
 

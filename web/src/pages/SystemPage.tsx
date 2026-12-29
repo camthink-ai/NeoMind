@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { ChevronRight } from "lucide-react"
 import { useStore } from "@/store"
+import { isUnreadAlert } from "@/store/selectors/alertSelectors"
 import { version as appVersion } from "../../package.json"
 import { MobilePageHeader } from "@/components/layout/MobilePageHeader"
 import { getExtensionPageLabel, useExtensionPages } from "@/hooks/useExtensionPages"
@@ -76,7 +77,7 @@ export default function SystemPage() {
 
   const onlineCount = useMemo(() => devices.filter((device) => device.online).length, [devices])
   const unreadCount = useMemo(
-    () => alerts.filter((alert) => !alert.acknowledged && alert.status !== "resolved" && alert.status !== "acknowledged").length,
+    () => alerts.filter(isUnreadAlert).length,
     [alerts],
   )
   const contributedPages = extensionPages.filter(

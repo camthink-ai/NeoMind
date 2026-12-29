@@ -267,22 +267,49 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+const MAX_CLI_JSON_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn parse_json_arg_or_file(raw: &str) -> std::result::Result<serde_json::Value, String> {
+    let trimmed = raw.trim();
+    if let Some(path_str) = trimmed.strip_prefix('@') {
+        let path_str = path_str.trim();
+        if path_str.is_empty() {
+            return Err("Empty file path after '@'".to_string());
+        }
+        let path = std::path::Path::new(path_str);
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("Failed to inspect JSON file '{}': {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!(
+                "JSON path '{}' is not a regular file",
+                path.display()
+            ));
+        }
+        if meta.len() > MAX_CLI_JSON_FILE_BYTES {
+            return Err(format!(
+                "JSON file '{}' size ({} bytes) exceeds maximum {} MiB",
+                path.display(),
+                meta.len(),
+                MAX_CLI_JSON_FILE_BYTES / (1024 * 1024)
+            ));
+        }
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read JSON file '{}': {e}", path.display()))?;
+        return crate::json_arg::parse_json_arg(&content).map_err(|e| format!("{e:#}"));
+    }
+    crate::json_arg::parse_json_arg(trimmed).map_err(|e| format!("{e:#}"))
+}
+
 fn load_image_as_data_url(spec: &str) -> std::result::Result<String, String> {
     let trimmed = spec.trim();
     if trimmed.starts_with("data:") {
-        let lower = trimmed.to_ascii_lowercase();
-        let valid_prefix = lower.starts_with("data:image/jpeg;base64,")
-            || lower.starts_with("data:image/jpg;base64,")
-            || lower.starts_with("data:image/png;base64,")
-            || lower.starts_with("data:image/webp;base64,")
-            || lower.starts_with("data:image/gif;base64,");
-        if !valid_prefix {
-            return Err(
-                "Invalid image data URL: expected data:image/<jpeg|png|webp|gif>;base64,..."
-                    .to_string(),
-            );
-        }
-        return Ok(trimmed.to_string());
+        let img = neomind_core::decision::DecisionImage::from_data_url(trimmed).ok_or_else(|| {
+            format!(
+                "Invalid image data URL: expected valid base64 data:image/<jpeg|png|webp|gif>;base64,... (<= {} MiB decoded)",
+                MAX_CLI_DECIDE_IMAGE_BYTES / (1024 * 1024)
+            )
+        })?;
+        return Ok(img.to_data_url());
     }
     let path = std::path::Path::new(trimmed);
     let meta = std::fs::metadata(path)
@@ -366,7 +393,7 @@ pub async fn decide(client: &ApiClient, args: DecideArgs) -> Result<CliResponse>
                 "Use either --batch '[...]' alone (with optional --concurrency/--backend) or single-decision flags.",
             ));
         }
-        let items: serde_json::Value = match crate::json_arg::parse_json_arg(batch_raw) {
+        let items: serde_json::Value = match parse_json_arg_or_file(batch_raw) {
             Ok(v) => v,
             Err(e) => {
                 return Ok(CliResponse::error_with_suggestion(
@@ -394,12 +421,12 @@ pub async fn decide(client: &ApiClient, args: DecideArgs) -> Result<CliResponse>
             ));
         }
         if let Some(c) = args.concurrency
-            && !(1..=8).contains(&c)
+            && !(1..=4).contains(&c)
         {
             return Ok(CliResponse::error_with_suggestion(
-                format!("--concurrency must be between 1 and 8 (got {c})"),
+                format!("--concurrency must be between 1 and 4 (got {c})"),
                 "INVALID_ARGUMENTS",
-                "Pass --concurrency with a value in 1..=8.",
+                "Pass --concurrency with a value in 1..=4.",
             ));
         }
         let mut body = json!({ "items": items });
@@ -426,7 +453,7 @@ pub async fn decide(client: &ApiClient, args: DecideArgs) -> Result<CliResponse>
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let parsed: serde_json::Value = match crate::json_arg::parse_json_arg(q_raw) {
+        let parsed: serde_json::Value = match parse_json_arg_or_file(q_raw) {
             Ok(v) => v,
             Err(e) => {
                 return Ok(CliResponse::error_with_suggestion(
@@ -456,6 +483,13 @@ pub async fn decide(client: &ApiClient, args: DecideArgs) -> Result<CliResponse>
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        if questions.contains_key("answer") {
+            return Ok(CliResponse::error_with_suggestion(
+                "--noul conflicts with existing key 'answer' in --questions".to_string(),
+                "INVALID_ARGUMENTS",
+                "Rename 'answer' inside --questions or omit --noul.",
+            ));
+        }
         questions.insert(
             "answer".to_string(),
             json!({ "type": "noul", "instructions": instr }),
@@ -503,6 +537,13 @@ pub async fn decide(client: &ApiClient, args: DecideArgs) -> Result<CliResponse>
                 json!(format!("Select '{opt}' when it best matches.")),
             );
         }
+        if questions.contains_key("choice") {
+            return Ok(CliResponse::error_with_suggestion(
+                "--choice conflicts with existing key 'choice' in --questions".to_string(),
+                "INVALID_ARGUMENTS",
+                "Rename 'choice' inside --questions or omit --choice.",
+            ));
+        }
         questions.insert(
             "choice".to_string(),
             json!({
@@ -531,6 +572,13 @@ pub async fn decide(client: &ApiClient, args: DecideArgs) -> Result<CliResponse>
             ));
         }
         let criteria: Vec<String> = (args.min..=args.max).map(|n| n.to_string()).collect();
+        if questions.contains_key("score") {
+            return Ok(CliResponse::error_with_suggestion(
+                "--score conflicts with existing key 'score' in --questions".to_string(),
+                "INVALID_ARGUMENTS",
+                "Rename 'score' inside --questions or omit --score.",
+            ));
+        }
         questions.insert(
             "score".to_string(),
             json!({
@@ -844,5 +892,73 @@ mod tests {
         let requests = finish(stop, thread);
         assert!(resp.success);
         assert_eq!(requests, vec!["GET /api/llm/decision/status HTTP/1.1"]);
+    }
+
+    #[tokio::test]
+    async fn decide_supports_at_file_and_rejects_shorthand_key_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let q_path = dir.path().join("questions.json");
+        std::fs::write(
+            &q_path,
+            r#"{"answer":{"type":"noul","instructions":"Original?"}}"#,
+        )
+        .unwrap();
+        let q_arg = format!("@{}", q_path.display());
+
+        // Shorthand --noul colliding with "answer" from @questions.json must fail.
+        let (client, stop, thread) = mock_api(vec![]);
+        let err_resp = decide(
+            &client,
+            DecideArgs {
+                state: Some("temp=10".into()),
+                questions: Some(q_arg.clone()),
+                noul: Some("Overwrite?".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let requests = finish(stop, thread);
+        assert!(!err_resp.success);
+        assert_eq!(err_resp.code.as_deref(), Some("INVALID_ARGUMENTS"));
+        assert!(requests.is_empty());
+
+        // Valid @file works without collision.
+        let (client2, stop2, thread2) = mock_api(vec![200]);
+        let ok_resp = decide(
+            &client2,
+            DecideArgs {
+                state: Some("temp=10".into()),
+                questions: Some(q_arg),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let requests2 = finish(stop2, thread2);
+        assert!(ok_resp.success);
+        assert_eq!(requests2, vec!["POST /api/llm/decision HTTP/1.1"]);
+
+        // Invalid base64 data URL rejected client-side.
+        assert!(load_image_as_data_url("data:image/png;base64,!!!invalid!!!").is_err());
+
+        // Missing @file rejected cleanly.
+        assert!(parse_json_arg_or_file("@/nonexistent/neomind_q.json").is_err());
+
+        // Concurrency > 4 rejected client-side.
+        let (client3, stop3, thread3) = mock_api(vec![]);
+        let c_resp = decide(
+            &client3,
+            DecideArgs {
+                batch: Some(r#"[{"id":"1","state":"s","questions":{"q":{"type":"noul","instructions":"i"}}}]"#.into()),
+                concurrency: Some(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let _ = finish(stop3, thread3);
+        assert!(!c_resp.success);
+        assert_eq!(c_resp.code.as_deref(), Some("INVALID_ARGUMENTS"));
     }
 }

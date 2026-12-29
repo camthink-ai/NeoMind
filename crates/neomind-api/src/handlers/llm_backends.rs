@@ -2609,7 +2609,8 @@ pub struct DecisionBatchApiRequest {
     #[serde(default)]
     pub model: Option<String>,
     pub items: Vec<DecisionBatchItem>,
-    /// Bounded concurrency for parallel System One execution (`1..=8`, default `4`).
+    /// Bounded concurrency for parallel System One execution (`1..=4`, further
+    /// bounded by available gateway P2 slots).
     #[serde(default)]
     pub concurrency: Option<usize>,
 }
@@ -2945,7 +2946,11 @@ pub async fn decision_batch_handler(
     let runtime = resolve_decision_runtime_with_fallback(req.backend_id.as_deref())?;
     let runtime_model = runtime.model_name().to_string();
     let clean_model = neomind_core::decision::sanitize_decision_model_name(&runtime_model, None);
-    let concurrency = req.concurrency.unwrap_or(4).clamp(1, 4);
+    let gateway_p2_slots = neomind_core::decision::global_gateway_p2_slots().clamp(1, 4);
+    let concurrency = req
+        .concurrency
+        .unwrap_or(gateway_p2_slots)
+        .clamp(1, gateway_p2_slots);
     let total = req.items.len();
     let model_override = req.model;
     let started = std::time::Instant::now();
@@ -2964,6 +2969,20 @@ pub async fn decision_batch_handler(
                         answers: None,
                         latency_ms: None,
                         error: Some("questions must not be empty".to_string()),
+                    };
+                }
+                if item.images.len() > neomind_core::decision::MAX_DECISION_IMAGES {
+                    return DecisionBatchItemResult {
+                        index,
+                        id: item_id,
+                        ok: false,
+                        answers: None,
+                        latency_ms: None,
+                        error: Some(format!(
+                            "images count ({}) exceeds maximum ({})",
+                            item.images.len(),
+                            neomind_core::decision::MAX_DECISION_IMAGES
+                        )),
                     };
                 }
                 let images = match item

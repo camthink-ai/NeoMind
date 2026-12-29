@@ -10,6 +10,7 @@ import { BuiltinEngineDialogs } from './backends/BuiltinEngineDialogs'
 import { BuiltinLlmSection } from './backends/BuiltinLlmSection'
 import { BackendDetailView } from './backends/BackendDetailView'
 import { DecisionCompanionDialog } from './backends/DecisionCompanionDialog'
+import { selectDefaultExternalDecisionInstance } from './backends/decisionCompanionMeta'
 import { EmptyBackendsState, ProviderCardsGrid } from './backends/ProviderCardsGrid'
 import { toUnifiedPluginType } from './backends/providerConfig'
 import type { UnifiedLLMBackendsTabProps } from './backends/types'
@@ -28,11 +29,7 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
   }
 
   const externalDecisionInstance =
-    selectedDecisionInstance ??
-    state.instances.find(
-      (i) => !i.is_builtin && (i.role === 'decision' || Boolean(i.capabilities?.decision))
-    ) ??
-    null
+    selectedDecisionInstance ?? selectDefaultExternalDecisionInstance(state.instances)
 
   const handleDecisionOpenChange = (open: boolean) => {
     state.setDecisionDialogOpen(open)

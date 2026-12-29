@@ -236,7 +236,13 @@ pub(super) fn run_tool_batch<'a>(
                             rt.turn_confirmed_bulk_domains.contains(d)
                                 || pending_turn2_domain.as_deref() == Some(d.as_str())
                         });
-                        if !all_domains_turn2_confirmed {
+                        // Only skip Stage-2 semantic injection guard for strictly verified
+                        // UI confirmation card payloads; free-form Turn-2 text still runs it.
+                        let skip_stage2_inj = all_domains_turn2_confirmed
+                            && crate::agent::task_continuity::is_verified_bulk_delete_card_payload(
+                                latest_user,
+                            );
+                        if !skip_stage2_inj {
                             let semantic_inj =
                                 super::super::injection_guard_sysone::evaluate_destructive_prompt_injection(
                                     latest_user,

@@ -182,9 +182,9 @@ impl MessageManager {
     }
 
     /// Flush all queued Pillar M digest entries as consolidated outbound notification(s),
-    /// preserving the highest severity among deferred items, scoping delivery strictly to
-    /// the IM channels that deferred them, truncating safely under IM message limits,
-    /// and re-queueing entries if every attempted channel fails.
+    /// grouping strictly by originating IM channel (never broadcasting one channel's
+    /// deferred alerts to another), preserving the highest severity per group,
+    /// truncating safely under IM message limits, and re-queueing only failed groups.
     pub async fn flush_outreach_digest(&self) -> Result<Option<(Message, DeliveryReport)>> {
         let entries: Vec<_> = {
             let mut q = self.digest_queue.write().await;
@@ -193,81 +193,125 @@ impl MessageManager {
             }
             q.drain(..).collect()
         };
-        let count = entries.len();
-        let max_severity = entries
-            .iter()
-            .map(|e| Self::parse_severity_label(&e.severity))
-            .max()
-            .unwrap_or(MessageSeverity::Info);
-        let scoped_channels: Vec<String> = entries
-            .iter()
-            .flat_map(|e| e.target_channels.iter().cloned())
-            .collect::<BTreeSet<_>>()
+
+        let mut per_channel: std::collections::BTreeMap<
+            String,
+            Vec<crate::im_outreach_sysone::DigestEntry>,
+        > = std::collections::BTreeMap::new();
+        let mut unscoped: Vec<crate::im_outreach_sysone::DigestEntry> = Vec::new();
+        for entry in entries {
+            if entry.target_channels.is_empty() {
+                unscoped.push(entry);
+            } else {
+                let unique: BTreeSet<String> = entry.target_channels.iter().cloned().collect();
+                for ch in unique {
+                    let mut scoped = entry.clone();
+                    scoped.target_channels = vec![ch.clone()];
+                    per_channel.entry(ch).or_default().push(scoped);
+                }
+            }
+        }
+
+        let mut groups: Vec<(
+            Option<Vec<String>>,
+            Vec<crate::im_outreach_sysone::DigestEntry>,
+        )> = per_channel
             .into_iter()
+            .map(|(ch, list)| (Some(vec![ch]), list))
             .collect();
+        if !unscoped.is_empty() {
+            groups.push((None, unscoped));
+        }
 
-        let mut body = format!("Consolidated {count} deferred alert(s)/update(s):");
-        let mut omitted = 0usize;
-        for (idx, e) in entries.iter().enumerate() {
-            let line = format!(
-                "\n{}. [{}] {} ({}) — {}",
-                idx + 1,
-                e.severity.to_ascii_uppercase(),
-                e.title,
-                e.source,
-                e.summary
+        let mut last_msg: Option<Message> = None;
+        let mut combined_report = DeliveryReport {
+            attempted: false,
+            delivered_any: false,
+            failures: Vec::new(),
+            suppressed_by_policy: None,
+        };
+        let mut last_err: Option<crate::error::Error> = None;
+        let mut failed_entries: Vec<crate::im_outreach_sysone::DigestEntry> = Vec::new();
+
+        for (target_channels, group_entries) in groups {
+            let count = group_entries.len();
+            let max_severity = group_entries
+                .iter()
+                .map(|e| Self::parse_severity_label(&e.severity))
+                .max()
+                .unwrap_or(MessageSeverity::Info);
+
+            let mut body = format!("Consolidated {count} deferred alert(s)/update(s):");
+            let mut omitted = 0usize;
+            for (idx, e) in group_entries.iter().enumerate() {
+                let line = format!(
+                    "\n{}. [{}] {} ({}) — {}",
+                    idx + 1,
+                    e.severity.to_ascii_uppercase(),
+                    e.title,
+                    e.source,
+                    e.summary
+                );
+                if body.chars().count() + line.chars().count() > MAX_DIGEST_BODY_CHARS {
+                    omitted = count - idx;
+                    break;
+                }
+                body.push_str(&line);
+            }
+            if omitted > 0 {
+                body.push_str(&format!("\n… (+{omitted} more items in dashboard)"));
+            }
+
+            let mut digest = Message::rule(
+                max_severity,
+                format!("[运维摘要 / Digest] {count} 条合并消息"),
+                body,
+                "system:digest".to_string(),
             );
-            if body.chars().count() + line.chars().count() > MAX_DIGEST_BODY_CHARS {
-                omitted = count - idx;
-                break;
+            digest.target_channels = target_channels;
+            digest.tags.push("sysone:digest_flush".to_string());
+            let unique_dedup = format!(
+                "digest:{}:{}",
+                chrono::Utc::now().timestamp_millis(),
+                uuid::Uuid::new_v4()
+            );
+            digest.metadata = Some(serde_json::json!({
+                "direct_reply": true,
+                "digest_count": count,
+                "dedup_key": unique_dedup,
+            }));
+            match self.try_create_message(digest).await {
+                Ok((msg, report)) => {
+                    combined_report.attempted |= report.attempted;
+                    combined_report.delivered_any |= report.delivered_any;
+                    combined_report.failures.extend(report.failures);
+                    if report.attempted && !report.delivered_any {
+                        failed_entries.extend(group_entries);
+                    }
+                    last_msg = Some(msg);
+                }
+                Err(e) => {
+                    failed_entries.extend(group_entries);
+                    last_err = Some(e);
+                }
             }
-            body.push_str(&line);
-        }
-        if omitted > 0 {
-            body.push_str(&format!("\n… (+{omitted} more items in dashboard)"));
         }
 
-        let mut digest = Message::rule(
-            max_severity,
-            format!("[运维摘要 / Digest] {count} 条合并消息"),
-            body,
-            "system:digest".to_string(),
-        );
-        if !scoped_channels.is_empty() {
-            digest.target_channels = Some(scoped_channels);
+        if !failed_entries.is_empty() {
+            let mut q = self.digest_queue.write().await;
+            for entry in failed_entries.into_iter().rev() {
+                if q.len() < MAX_DIGEST_QUEUE {
+                    q.push_front(entry);
+                }
+            }
         }
-        digest.tags.push("sysone:digest_flush".to_string());
-        let unique_dedup = format!(
-            "digest:{}:{}",
-            chrono::Utc::now().timestamp_millis(),
-            uuid::Uuid::new_v4()
-        );
-        digest.metadata = Some(serde_json::json!({
-            "direct_reply": true,
-            "digest_count": count,
-            "dedup_key": unique_dedup,
-        }));
-        match self.try_create_message(digest).await {
-            Ok((msg, report)) => {
-                if report.attempted && !report.delivered_any {
-                    let mut q = self.digest_queue.write().await;
-                    for entry in entries.into_iter().rev() {
-                        if q.len() < MAX_DIGEST_QUEUE {
-                            q.push_front(entry);
-                        }
-                    }
-                }
-                Ok(Some((msg, report)))
-            }
-            Err(e) => {
-                let mut q = self.digest_queue.write().await;
-                for entry in entries.into_iter().rev() {
-                    if q.len() < MAX_DIGEST_QUEUE {
-                        q.push_front(entry);
-                    }
-                }
-                Err(e)
-            }
+
+        match last_msg {
+            Some(msg) => Ok(Some((msg, combined_report))),
+            None => match last_err {
+                Some(e) => Err(e),
+                None => Ok(None),
+            },
         }
     }
 
@@ -3434,5 +3478,88 @@ mod retry_and_dedup_regression_tests {
                 .to_lowercase()
                 .contains("digest")
         );
+    }
+
+    #[tokio::test]
+    async fn flush_outreach_digest_isolates_channels_and_requeues_only_failed_group() {
+        struct CaptureChannel {
+            ch_name: String,
+            fail: bool,
+            bodies: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        #[async_trait::async_trait]
+        impl MessageChannel for CaptureChannel {
+            fn name(&self) -> &str {
+                &self.ch_name
+            }
+            fn channel_type(&self) -> &str {
+                "webhook"
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            async fn send(&self, msg: &Message) -> Result<()> {
+                if self.fail {
+                    return Err(anyhow::anyhow!("send failed").into());
+                }
+                self.bodies.lock().unwrap().push(msg.message.clone());
+                Ok(())
+            }
+        }
+
+        let manager = MessageManager::new();
+        let bodies_a = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bodies_b = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let registry = manager.channels().await;
+        {
+            let w = registry.write().await;
+            w.register(Arc::new(CaptureChannel {
+                ch_name: "team_a".into(),
+                fail: false,
+                bodies: bodies_a.clone(),
+            }))
+            .await;
+            w.register(Arc::new(CaptureChannel {
+                ch_name: "team_b".into(),
+                fail: true,
+                bodies: bodies_b.clone(),
+            }))
+            .await;
+        }
+        drop(registry);
+        {
+            let mut q = manager.digest_queue.write().await;
+            q.push_back(crate::im_outreach_sysone::DigestEntry {
+                timestamp: chrono::Utc::now(),
+                severity: "warning".into(),
+                source: "src-a".into(),
+                title: "SecretA".into(),
+                summary: "team A only".into(),
+                target_channels: vec!["team_a".into()],
+            });
+            q.push_back(crate::im_outreach_sysone::DigestEntry {
+                timestamp: chrono::Utc::now(),
+                severity: "warning".into(),
+                source: "src-b".into(),
+                title: "SecretB".into(),
+                summary: "team B only".into(),
+                target_channels: vec!["team_b".into()],
+            });
+        }
+
+        let _ = manager.flush_outreach_digest().await.unwrap();
+        let a_sent = bodies_a.lock().unwrap();
+        assert_eq!(a_sent.len(), 1);
+        assert!(a_sent[0].contains("SecretA"));
+        assert!(
+            !a_sent[0].contains("SecretB"),
+            "cross-channel leak detected"
+        );
+
+        // Only team_b's failed entry must remain queued.
+        let q = manager.digest_queue.read().await;
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].title, "SecretB");
+        assert_eq!(q[0].target_channels, vec!["team_b".to_string()]);
     }
 }

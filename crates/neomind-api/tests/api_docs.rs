@@ -101,6 +101,7 @@ fn docs_table_matches_router_registrations() {
         ("admin_routes", "jwt-only"),
         ("extension_upload_routes", "jwt-or-api-key"),
         ("component_upload_routes", "jwt-or-api-key"),
+        ("decision_post_routes", "jwt-or-api-key"),
         ("debug_routes", "debug"),
         ("limited_routes", "jwt-or-api-key"),
     ];

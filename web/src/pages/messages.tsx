@@ -692,7 +692,7 @@ export default function MessagesPage() {
     try {
       await api.markMessageFalsePositive(id)
       setMessages(prev => prev.map(m =>
-        m.id === id ? { ...m, status: 'false_positive' as MessageStatus } : m
+        m.id === id ? { ...m, status: 'false_positive' as MessageStatus, acknowledged: true } : m
       ))
       toast({ title: t('messages.falsePositiveSuccess', 'Marked as a false positive') })
     } catch (error) {

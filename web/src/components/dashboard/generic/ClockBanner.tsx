@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next'
 import { Clock as ClockIcon, Cpu, Bell } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useStore } from '@/store'
+import { isUnreadAlert } from '@/store/selectors/alertSelectors'
 import { dashboardCardBase } from '@/design-system/tokens/size'
 import type { WidgetCardStyle } from '../shared'
 
@@ -55,7 +56,7 @@ export const ClockBanner = memo(function ClockBanner({
 
   const onlineDevices = devices.filter((d) => d.online).length
   const totalDevices = devices.length
-  const activeAlerts = alerts.filter((a) => !a.acknowledged).length
+  const activeAlerts = alerts.filter(isUnreadAlert).length
 
   const timeString = now.toLocaleTimeString(i18n.language || undefined, {
     hour12: hourFormat === '12h',

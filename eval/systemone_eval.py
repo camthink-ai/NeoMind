@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Dedicated System One (/v1/systemone) evaluation harness for NeoMind.
 
-Evaluates 1,050 individually hand-crafted bilingual cases across sharded JSON
-manifests in eval/systemone/:
+Evaluates 1,810 individually hand-crafted bilingual cases across 10 active
+pillars in eval/systemone/:
   1. stop_gate_*.json      (500 cases: 250 STUB, 100 Normal DONE, 150 Hard-Trap DONE)
      With --ablation, compares 3 engines on the exact same cases:
        - spark_gbnf : main-LLM GBNF baseline
@@ -15,7 +15,7 @@ manifests in eval/systemone/:
                             40 boundary/not_for, 60 general_none negative controls)
      With --skill-ab, runs live `neomind serve` POST /api/skills/match in
      Arm A (NEOMIND_SYSTEMONE_SKILL_RERANK=off) vs Arm B (auto + d1-2b).
-  3. triage_*.json         (250 cases: 100 complexity + 150 batched 3-in-1 alert triage)
+  3. triage_02_alerts.json (150 batched 3-in-1 alert triage cases)
 
 Usage:
     python3 eval/systemone_eval.py --dry-run

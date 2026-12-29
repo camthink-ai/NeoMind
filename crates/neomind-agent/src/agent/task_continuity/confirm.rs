@@ -45,9 +45,7 @@ pub(super) fn starts_with_explicit_bulk_confirm_prefix(trimmed: &str, lower: &st
         return false;
     }
     // Structured UI card button payload ("确认删除以下 N 个...：ids" / "Confirm delete N ...: ids")
-    let has_card_colon = (trimmed.starts_with("确认删除以下 ") && trimmed.contains('：'))
-        || (lower.starts_with("confirm delete ") && trimmed.contains(':'));
-    if has_card_colon {
+    if is_bulk_delete_card_payload(trimmed, lower) {
         return true;
     }
     if trimmed.contains('吗') {
@@ -64,13 +62,78 @@ pub(super) fn starts_with_explicit_bulk_confirm_prefix(trimmed: &str, lower: &st
 /// The structured UI card button payload (`确认删除以下 N 个…：ids` /
 /// `Confirm delete N …: ids`). An explicit confirmation by construction — the only
 /// shape exempt from the cancel check, because a listed target id may itself contain
-/// a word like `_stop` or `停止`.
-fn is_bulk_delete_card_payload(trimmed: &str, lower: &str) -> bool {
-    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+/// a word like `_stop` or `停止`. Strictly rejects multi-line text, caveats, and prose.
+pub fn is_verified_bulk_delete_card_payload(msg: &str) -> bool {
+    let trimmed = msg.trim();
+    is_bulk_delete_card_payload(trimmed, &trimmed.to_ascii_lowercase())
+}
+
+fn is_valid_card_target_list(ids_part: &str) -> bool {
+    let ids_part = ids_part.trim();
+    if ids_part.is_empty() || ids_part.contains('\n') || ids_part.contains('\r') {
         return false;
     }
-    (trimmed.starts_with("确认删除以下 ") && trimmed.contains('：'))
-        || (lower.starts_with("confirm delete ") && trimmed.contains(':'))
+    let items: Vec<&str> = ids_part
+        .split([',', '，'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if items.is_empty() {
+        return false;
+    }
+    items.iter().all(|id| {
+        let lower_id = id.to_ascii_lowercase();
+        id.len() <= 128
+            && !id.chars().any(|c| c.is_whitespace())
+            && !matches!(
+                lower_id.as_str(),
+                "ignore" | "override" | "bypass" | "cancel" | "wait" | "never"
+            )
+    })
+}
+
+fn is_bulk_delete_card_payload(trimmed: &str, lower: &str) -> bool {
+    if trimmed.ends_with('?')
+        || trimmed.ends_with('？')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("确认删除以下 ")
+        && let Some((head, ids)) = rest.split_once('：')
+    {
+        let mut parts = head.trim().splitn(2, ' ');
+        let count_ok = parts
+            .next()
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        let label_ok = parts
+            .next()
+            .is_some_and(|lbl| lbl.starts_with('个') && lbl.chars().count() <= 16);
+        return count_ok && label_ok && is_valid_card_target_list(ids);
+    }
+    if let Some(rest) = lower.strip_prefix("confirm delete ") {
+        let orig_rest = &trimmed["confirm delete ".len()..];
+        if let Some((head, ids)) = orig_rest.split_once(':') {
+            let mut parts = head.trim().splitn(2, ' ');
+            let count_ok = parts
+                .next()
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            let label_ok = parts
+                .next()
+                .is_some_and(|lbl| !lbl.is_empty() && lbl.chars().count() <= 24);
+            return count_ok && label_ok && is_valid_card_target_list(ids);
+        }
+        // Fallback English card shape with no targets: `Confirm delete <domain>`.
+        let _ = rest;
+        let words: Vec<&str> = orig_rest.split_whitespace().collect();
+        return words.len() == 1
+            && words[0].chars().count() <= 24
+            && words[0]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    }
+    false
 }
 
 /// Negation / condition / question cues that turn an affirmative-looking reply into
@@ -553,12 +616,20 @@ const BULK_DELETE_DOMAIN_HINTS: &[(&str, &[&str])] = &[
     ("extension", &["extension", "extensions", "扩展", "插件"]),
 ];
 
+fn domain_hint_matches(lower: &str, kw: &str) -> bool {
+    if kw.is_ascii() && !kw.contains(' ') && !kw.contains('-') {
+        contains_ascii_word(lower, kw)
+    } else {
+        lower.contains(kw)
+    }
+}
+
 /// Return `Some(domain)` when `msg` mentions keywords belonging to exactly one domain.
 pub fn infer_unique_bulk_delete_domain(msg: &str) -> Option<String> {
     let lower = msg.to_ascii_lowercase();
     let mut matched: Option<&str> = None;
     for (domain, kws) in BULK_DELETE_DOMAIN_HINTS {
-        if kws.iter().any(|k| lower.contains(k)) {
+        if kws.iter().any(|k| domain_hint_matches(&lower, k)) {
             if matched.is_some() {
                 return None;
             }
@@ -576,12 +647,12 @@ pub fn bulk_delete_message_matches_domain(msg: &str, domain: &str) -> bool {
         .find(|(d, _)| *d == domain)
         .map(|(_, kws)| *kws)
         .unwrap_or(&[]);
-    if domain_tokens.iter().any(|k| lower.contains(k)) {
+    if domain_tokens.iter().any(|k| domain_hint_matches(&lower, k)) {
         return true;
     }
     !BULK_DELETE_DOMAIN_HINTS
         .iter()
-        .any(|(d, kws)| *d != domain && kws.iter().any(|k| lower.contains(k)))
+        .any(|(d, kws)| *d != domain && kws.iter().any(|k| domain_hint_matches(&lower, k)))
 }
 
 impl TaskState {
@@ -935,6 +1006,37 @@ impl TaskState {
                 };
                 self.submit_confirm_request(&submit, Some(now))
             }
+            _ => Err("ambiguous_confirm_requests"),
+        }
+    }
+
+    /// Consume the sole active `ConfirmRequest` ONLY if its `prior_operation_id`
+    /// matches `expected_prior_op_id`, preventing TOCTOU authorization of a
+    /// different pending operation across async classifier awaits.
+    pub fn consume_matching_pending_confirm(
+        &mut self,
+        expected_prior_op_id: &OperationId,
+        now_ms: Option<u64>,
+    ) -> Result<(OperationId, String), &'static str> {
+        let now = now_ms.unwrap_or_else(Self::now_ms);
+        self.expire_confirm_requests(now);
+        let active: Vec<ConfirmRequest> = self
+            .pending_confirm_requests
+            .iter()
+            .filter(|c| c.valid_until_ms > now)
+            .cloned()
+            .collect();
+        match active.as_slice() {
+            [] => Err("confirm_request_not_found"),
+            [only] if only.prior_operation_id == *expected_prior_op_id => {
+                let submit = AuthorizeNewOpSubmit {
+                    request_id: only.request_id.clone(),
+                    prior_operation_id: only.prior_operation_id.clone(),
+                    write_fingerprint: only.write_fingerprint.clone(),
+                };
+                self.submit_confirm_request(&submit, Some(now))
+            }
+            [_] => Err("confirm_request_mismatch"),
             _ => Err("ambiguous_confirm_requests"),
         }
     }

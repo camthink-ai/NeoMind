@@ -59,7 +59,34 @@ fn extract_upper_threshold_from_prompt(prompt: &str) -> Option<f64> {
         };
         let mut start = 0;
         while let Some(pos) = haystack[start..].find(cue) {
-            let after = &haystack[start + pos + cue.len()..];
+            let abs_pos = start + pos;
+            if matches!(cue, "阈值" | "threshold") {
+                let prefix_start = haystack[..abs_pos]
+                    .char_indices()
+                    .rev()
+                    .nth(15)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                let before = &haystack[prefix_start..abs_pos];
+                const LOWER_CUES: &[&str] = &[
+                    "低于",
+                    "小于",
+                    "不高于",
+                    "少于",
+                    "不足",
+                    "below",
+                    "under",
+                    "less than",
+                    "lower than",
+                    "<=",
+                    "<",
+                ];
+                if LOWER_CUES.iter().any(|lc| before.contains(lc)) {
+                    start = abs_pos + cue.len();
+                    continue;
+                }
+            }
+            let after = &haystack[abs_pos + cue.len()..];
             // Skip whitespace / colons / '=' / '为' / '：' before the number.
             let trimmed = after.trim_start_matches(|c: char| {
                 c.is_whitespace() || matches!(c, ':' | '：' | '=' | '为' | '是' | '于')
@@ -398,5 +425,21 @@ mod tests {
 
         assert!(evidence_shows_overload_for_spec(&spec, &make_ev(156.5)));
         assert!(!evidence_shows_overload_for_spec(&spec, &make_ev(14.2)));
+    }
+
+    #[test]
+    fn extract_upper_threshold_skips_lower_bound_prompts() {
+        assert_eq!(
+            extract_upper_threshold_from_prompt("电量低于阈值 20% 告警"),
+            None
+        );
+        assert_eq!(
+            extract_upper_threshold_from_prompt("Battery below threshold 20% alert"),
+            None
+        );
+        assert_eq!(
+            extract_upper_threshold_from_prompt("温度超过阈值 80°C 告警"),
+            Some(80.0)
+        );
     }
 }

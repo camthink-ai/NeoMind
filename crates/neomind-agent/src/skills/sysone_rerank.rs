@@ -322,14 +322,16 @@ pub fn extract_reranked_skills(
         else {
             return Err(format!("Unexpected skill rerank answer variant: {ans:?}"));
         };
+        if probabilities
+            .values()
+            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+        {
+            return Err("non-finite or out-of-range skill rerank probability".to_string());
+        }
         let mut skill_probs: Vec<(&String, f32)> = probabilities
             .iter()
-            .filter(|(k, v)| {
-                k.as_str() != NONE_OPTION_KEY
-                    && stage1_by_id.contains_key(k.as_str())
-                    && v.is_finite()
-            })
-            .map(|(k, v)| (k, (*v).clamp(0.0, 1.0)))
+            .filter(|(k, _)| k.as_str() != NONE_OPTION_KEY && stage1_by_id.contains_key(k.as_str()))
+            .map(|(k, v)| (k, *v))
             .collect();
         skill_probs.sort_by(|(ka, va), (kb, vb)| {
             vb.partial_cmp(va)

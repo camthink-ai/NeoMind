@@ -241,7 +241,51 @@ impl Default for PolicyState {
     }
 }
 
-type ActiveGatewaySlot = RwLock<Option<(String, Arc<DecisionGateway>)>>;
+struct ActiveGatewayRegistry {
+    entries: IndexMap<String, Arc<DecisionGateway>>,
+    primary_key: Option<String>,
+}
+
+const MAX_ACTIVE_GATEWAYS: usize = 8;
+
+impl ActiveGatewayRegistry {
+    fn new() -> Self {
+        Self {
+            entries: IndexMap::new(),
+            primary_key: None,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Arc<DecisionGateway>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn primary(&self) -> Option<Arc<DecisionGateway>> {
+        self.primary_key
+            .as_deref()
+            .and_then(|k| self.entries.get(k))
+            .or_else(|| self.entries.values().last())
+            .cloned()
+    }
+
+    fn insert(&mut self, key: String, gw: Arc<DecisionGateway>) {
+        if self.entries.contains_key(&key) {
+            self.entries.shift_remove(&key);
+        } else {
+            while self.entries.len() >= MAX_ACTIVE_GATEWAYS {
+                if let Some((evicted, _)) = self.entries.shift_remove_index(0)
+                    && self.primary_key.as_deref() == Some(evicted.as_str())
+                {
+                    self.primary_key = None;
+                }
+            }
+        }
+        self.entries.insert(key.clone(), gw);
+        self.primary_key = Some(key);
+    }
+}
+
+type ActiveGatewaySlot = RwLock<ActiveGatewayRegistry>;
 
 static POLICY_REGISTRY: OnceLock<RwLock<PolicyState>> = OnceLock::new();
 static FUSED_REQUESTS_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -252,7 +296,7 @@ fn policy_registry() -> &'static RwLock<PolicyState> {
 }
 
 fn active_gateway_slot() -> &'static ActiveGatewaySlot {
-    ACTIVE_GATEWAY.get_or_init(|| RwLock::new(None))
+    ACTIVE_GATEWAY.get_or_init(|| RwLock::new(ActiveGatewayRegistry::new()))
 }
 
 /// Record that one `/v1/systemone` HTTP request answered multiple fused pillars.
@@ -529,6 +573,7 @@ struct CircuitInner {
     opened_at: Option<Instant>,
     trip_count: u64,
     probe_in_flight: bool,
+    epoch: u64,
 }
 
 impl Default for CircuitInner {
@@ -539,6 +584,7 @@ impl Default for CircuitInner {
             opened_at: None,
             trip_count: 0,
             probe_in_flight: false,
+            epoch: 0,
         }
     }
 }
@@ -652,6 +698,11 @@ impl DecisionGateway {
         cb.consecutive_failures = 0;
         cb.opened_at = None;
         cb.probe_in_flight = false;
+        cb.epoch = cb.epoch.wrapping_add(1);
+    }
+
+    pub fn effective_p2_slots(&self) -> usize {
+        self.cfg.p2_max_slots().max(1)
     }
 
     pub fn clear_cache(&self) {
@@ -738,16 +789,16 @@ impl DecisionGateway {
         }
     }
 
-    fn check_circuit_before_call(&self) -> Result<bool, DecisionError> {
+    fn check_circuit_before_call(&self) -> Result<(bool, u64), DecisionError> {
         let mut cb = self.circuit.lock();
         match cb.state {
-            CircuitState::Closed => Ok(false),
+            CircuitState::Closed => Ok((false, cb.epoch)),
             CircuitState::Open => {
                 let elapsed = cb.opened_at.map(|t| t.elapsed()).unwrap_or_default();
                 if elapsed >= Duration::from_millis(self.cfg.cb_cooldown_ms) {
                     cb.state = CircuitState::HalfOpen;
                     cb.probe_in_flight = true;
-                    Ok(true)
+                    Ok((true, cb.epoch))
                 } else {
                     self.fast_rejected_total.fetch_add(1, Ordering::Relaxed);
                     Err(DecisionError::Unavailable("circuit_breaker_open".into()))
@@ -756,7 +807,7 @@ impl DecisionGateway {
             CircuitState::HalfOpen => {
                 if !cb.probe_in_flight {
                     cb.probe_in_flight = true;
-                    Ok(true)
+                    Ok((true, cb.epoch))
                 } else {
                     self.fast_rejected_total.fetch_add(1, Ordering::Relaxed);
                     Err(DecisionError::Unavailable("circuit_breaker_open".into()))
@@ -765,10 +816,16 @@ impl DecisionGateway {
         }
     }
 
-    fn record_circuit_outcome(&self, is_probe: bool, err: Option<&DecisionError>) {
+    fn record_circuit_outcome(&self, is_probe: bool, call_epoch: u64, err: Option<&DecisionError>) {
         let mut cb = self.circuit.lock();
         match err {
             None => {
+                if cb.state == CircuitState::Open
+                    || (cb.state == CircuitState::HalfOpen && !is_probe)
+                    || call_epoch != cb.epoch
+                {
+                    return;
+                }
                 cb.consecutive_failures = 0;
                 cb.opened_at = None;
                 cb.probe_in_flight = false;
@@ -776,11 +833,18 @@ impl DecisionGateway {
             }
             Some(e) if Self::is_trip_worthy(e) => {
                 if is_probe {
+                    if call_epoch != cb.epoch {
+                        return;
+                    }
                     cb.state = CircuitState::Open;
                     cb.opened_at = Some(Instant::now());
                     cb.probe_in_flight = false;
                     cb.trip_count = cb.trip_count.saturating_add(1);
+                    cb.epoch = cb.epoch.wrapping_add(1);
                 } else {
+                    if call_epoch != cb.epoch {
+                        return;
+                    }
                     cb.consecutive_failures = cb.consecutive_failures.saturating_add(1);
                     if cb.consecutive_failures >= self.cfg.cb_failure_threshold
                         && cb.state == CircuitState::Closed
@@ -789,10 +853,14 @@ impl DecisionGateway {
                         cb.opened_at = Some(Instant::now());
                         cb.probe_in_flight = false;
                         cb.trip_count = cb.trip_count.saturating_add(1);
+                        cb.epoch = cb.epoch.wrapping_add(1);
                     }
                 }
             }
             Some(_) if is_probe => {
+                if call_epoch != cb.epoch {
+                    return;
+                }
                 // Non-transport error (e.g. 400 invalid request) still releases HalfOpen probe.
                 cb.probe_in_flight = false;
                 cb.state = CircuitState::Closed;
@@ -831,16 +899,18 @@ impl Drop for QueuedGuard<'_> {
 struct CallOutcomeGuard<'a> {
     gateway: &'a DecisionGateway,
     is_probe: bool,
+    call_epoch: u64,
     dispatched: bool,
     budget_ms: u64,
     armed: bool,
 }
 
 impl<'a> CallOutcomeGuard<'a> {
-    fn new(gateway: &'a DecisionGateway, is_probe: bool, budget_ms: u64) -> Self {
+    fn new(gateway: &'a DecisionGateway, is_probe: bool, call_epoch: u64, budget_ms: u64) -> Self {
         Self {
             gateway,
             is_probe,
+            call_epoch,
             dispatched: false,
             budget_ms,
             armed: true,
@@ -864,10 +934,12 @@ impl Drop for CallOutcomeGuard<'_> {
         if self.dispatched {
             let err = DecisionError::Timeout(self.budget_ms);
             self.gateway
-                .record_circuit_outcome(self.is_probe, Some(&err));
+                .record_circuit_outcome(self.is_probe, self.call_epoch, Some(&err));
         } else if self.is_probe {
             let mut cb = self.gateway.circuit.lock();
-            cb.probe_in_flight = false;
+            if cb.epoch == self.call_epoch {
+                cb.probe_in_flight = false;
+            }
         }
     }
 }
@@ -905,15 +977,19 @@ impl DecisionRuntime for DecisionGateway {
         };
 
         // Adaptive circuit breaker check.
-        let is_probe = match self.check_circuit_before_call() {
+        let (is_probe, call_epoch) = match self.check_circuit_before_call() {
             Ok(p) => p,
             Err(e) => {
                 record_decision_skip(pillar, "circuit_breaker_open");
                 return Err(e);
             }
         };
-        let mut outcome_guard =
-            CallOutcomeGuard::new(self, is_probe, orig_timeout_ms.unwrap_or(15_000));
+        let mut outcome_guard = CallOutcomeGuard::new(
+            self,
+            is_probe,
+            call_epoch,
+            orig_timeout_ms.unwrap_or(15_000),
+        );
 
         // Priority bulkhead isolation: P2 has its own bounded semaphore & queue cap
         // with deadline-aware wait budgeting so ViT/background calls shed cleanly
@@ -1038,7 +1114,7 @@ impl DecisionRuntime for DecisionGateway {
         outcome_guard.disarm();
         match &result {
             Ok(resp) => {
-                self.record_circuit_outcome(is_probe, None);
+                self.record_circuit_outcome(is_probe, call_epoch, None);
                 if let Some(k) = cache_key {
                     self.cache
                         .lock()
@@ -1046,7 +1122,7 @@ impl DecisionRuntime for DecisionGateway {
                 }
             }
             Err(err) => {
-                self.record_circuit_outcome(is_probe, Some(err));
+                self.record_circuit_outcome(is_probe, call_epoch, Some(err));
             }
         }
         result
@@ -1061,35 +1137,40 @@ impl DecisionRuntime for DecisionGateway {
     }
 }
 
-/// Wrap an underlying `DecisionRuntime` in the process-wide shared [`DecisionGateway`],
-/// reusing the existing gateway when `(cache_key)` matches so circuit-breaker state,
-/// bulkhead semaphores, and response cache stay continuous across calls.
+/// Wrap an underlying `DecisionRuntime` in a bounded map of shared [`DecisionGateway`]s,
+/// reusing the existing gateway when `cache_key` matches so circuit-breaker state,
+/// bulkhead semaphores, and response cache stay continuous across calls and across
+/// distinct override endpoints.
 pub fn wrap_with_shared_gateway(
     cache_key: &str,
     inner: Arc<dyn DecisionRuntime>,
 ) -> Arc<dyn DecisionRuntime> {
     {
         let guard = active_gateway_slot().read();
-        if let Some((k, gw)) = guard.as_ref()
-            && k == cache_key
-        {
-            return gw.clone();
+        if let Some(gw) = guard.get(cache_key) {
+            return gw;
         }
     }
     let mut guard = active_gateway_slot().write();
-    if let Some((k, gw)) = guard.as_ref()
-        && k == cache_key
-    {
-        return gw.clone();
+    if let Some(gw) = guard.get(cache_key) {
+        return gw;
     }
     let gw = Arc::new(DecisionGateway::new(inner, GatewayConfig::from_env()).with_global_policy());
-    *guard = Some((cache_key.to_string(), gw.clone()));
+    guard.insert(cache_key.to_string(), gw.clone());
     gw
+}
+
+/// Return the effective P2 background concurrency slots on the active shared gateway.
+pub fn global_gateway_p2_slots() -> usize {
+    if let Some(gw) = active_gateway_slot().read().primary() {
+        return gw.effective_p2_slots();
+    }
+    GatewayConfig::from_env().p2_max_slots().max(1)
 }
 
 /// Snapshot global gateway health (works even when no runtime is attached).
 pub fn global_gateway_stats(model_hint: Option<&str>) -> GatewayStatsSnapshot {
-    if let Some((_, gw)) = active_gateway_slot().read().as_ref() {
+    if let Some(gw) = active_gateway_slot().read().primary() {
         return gw.stats_snapshot();
     }
     let pol = policy_registry().read();
@@ -1112,16 +1193,18 @@ pub fn global_gateway_stats(model_hint: Option<&str>) -> GatewayStatsSnapshot {
     }
 }
 
-/// Manually reset the active shared gateway's circuit breaker.
+/// Manually reset circuit breakers on all active shared gateways.
 pub fn reset_global_circuit_breaker() {
-    if let Some((_, gw)) = active_gateway_slot().read().as_ref() {
+    let guard = active_gateway_slot().read();
+    for gw in guard.entries.values() {
         gw.reset_circuit_breaker();
     }
 }
 
-/// Clear the active shared gateway's short-TTL response cache.
+/// Clear short-TTL response caches on all active shared gateways.
 pub fn clear_global_gateway_cache() {
-    if let Some((_, gw)) = active_gateway_slot().read().as_ref() {
+    let guard = active_gateway_slot().read();
+    for gw in guard.entries.values() {
         gw.clear_cache();
     }
 }
@@ -1592,5 +1675,43 @@ mod tests {
             "expected early shed under 5000ms - 4500ms = 500ms budget, got {elapsed_ms}ms"
         );
         let _ = holder.await.unwrap();
+    }
+
+    #[test]
+    fn stale_non_probe_success_does_not_close_open_or_half_open_circuit() {
+        let mock = Arc::new(FlakyMock {
+            model: "d1-2b".into(),
+            delay_ms: 0,
+            fail_remaining: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+        });
+        let gw = DecisionGateway::new(
+            mock,
+            GatewayConfig {
+                cb_failure_threshold: 1,
+                cb_cooldown_ms: 10_000,
+                ..GatewayConfig::default()
+            },
+        );
+        let (_, epoch0) = gw.check_circuit_before_call().unwrap();
+        let err = DecisionError::Unavailable("boom".into());
+        gw.record_circuit_outcome(false, epoch0, Some(&err));
+        assert_eq!(gw.stats_snapshot().circuit_state, CircuitState::Open);
+
+        // Stale non-probe success from before the trip must not close the circuit.
+        gw.record_circuit_outcome(false, epoch0, None);
+        assert_eq!(gw.stats_snapshot().circuit_state, CircuitState::Open);
+
+        // Simulate HalfOpen with probe in flight; stale non-probe success must not clear it.
+        {
+            let mut cb = gw.circuit.lock();
+            cb.state = CircuitState::HalfOpen;
+            cb.probe_in_flight = true;
+        }
+        let current_epoch = gw.circuit.lock().epoch;
+        gw.record_circuit_outcome(false, current_epoch, None);
+        let cb = gw.circuit.lock();
+        assert_eq!(cb.state, CircuitState::HalfOpen);
+        assert!(cb.probe_in_flight);
     }
 }

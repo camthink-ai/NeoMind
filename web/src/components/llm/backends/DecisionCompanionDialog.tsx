@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Loader2, Scale, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { Loader2, Scale, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 import { confirm } from '@/hooks/use-confirm'
 import { toast } from '@/hooks/use-toast'
@@ -13,36 +12,14 @@ import type {
   SystemOnePolicyUpdate,
   SystemOneStatsResponse,
 } from '@/types'
-import { fmtCtx, gpuTitle } from './types'
-
-interface SysOnePillarMeta {
-  key: string
-  labelKey: string
-  minThreshold: number
-  maxThreshold: number
-}
-
-const SYSONE_PILLAR_META: ReadonlyArray<SysOnePillarMeta> = [
-  { key: 'alert_triage', labelKey: 'plugins:llm.pillarAlertTriage', minThreshold: 0.5, maxThreshold: 0.95 },
-  { key: 'patrol_gate', labelKey: 'plugins:llm.pillarPatrolGate', minThreshold: 0.05, maxThreshold: 0.6 },
-  { key: 'injection_guard', labelKey: 'plugins:llm.pillarInjectionGuard', minThreshold: 0.25, maxThreshold: 0.95 },
-  { key: 'skill_routing', labelKey: 'plugins:llm.pillarSkillRouting', minThreshold: 0.35, maxThreshold: 0.95 },
-  { key: 'stop_gate', labelKey: 'plugins:llm.pillarStopGate', minThreshold: 0.5, maxThreshold: 0.99 },
-  { key: 'device_discovery', labelKey: 'plugins:llm.pillarDeviceDiscovery', minThreshold: 0.35, maxThreshold: 0.95 },
-  { key: 'memory_gate', labelKey: 'plugins:llm.pillarMemoryGate', minThreshold: 0.2, maxThreshold: 0.85 },
-  { key: 'confirm_intent', labelKey: 'plugins:llm.pillarConfirmIntent', minThreshold: 0.7, maxThreshold: 0.99 },
-  { key: 'im_agent_routing', labelKey: 'plugins:llm.pillarImAgentRouting', minThreshold: 0.3, maxThreshold: 0.95 },
-  { key: 'im_outreach_gate', labelKey: 'plugins:llm.pillarImOutreachGate', minThreshold: 0.35, maxThreshold: 0.95 },
-]
-
-const PILLAR_BOUNDS_BY_KEY: Record<string, { min: number; max: number }> = Object.fromEntries(
-  SYSONE_PILLAR_META.map((m) => [m.key, { min: m.minThreshold, max: m.maxThreshold }]),
-)
-
-interface PillarDraft {
-  threshold: string
-  timeoutMs: string
-}
+import {
+  PILLAR_BOUNDS_BY_KEY,
+  buildPillarDrafts,
+  isNotFoundError,
+  type PillarDraft,
+} from './decisionCompanionMeta'
+import { DecisionRuntimeCards } from './DecisionRuntimeCards'
+import { DecisionTelemetryPanel } from './DecisionTelemetryPanel'
 
 interface DecisionCompanionDialogProps {
   open: boolean
@@ -54,31 +31,6 @@ interface DecisionCompanionDialogProps {
   invalidateAndSyncStore: () => Promise<void>
   onOpenWizardPicker?: () => void
   onConnectExternalDecision?: () => void
-}
-
-function buildPillarDrafts(
-  pillarsConfig?: SystemOneStatsResponse['pillars_config'],
-): Record<string, PillarDraft> {
-  const drafts: Record<string, PillarDraft> = {}
-  if (!pillarsConfig) return drafts
-  for (const [k, cfg] of Object.entries(pillarsConfig)) {
-    const thresholdText =
-      typeof cfg.threshold === 'number' && Number.isFinite(cfg.threshold)
-        ? String(Number(cfg.threshold.toFixed(3)))
-        : ''
-    drafts[k] = {
-      threshold: thresholdText,
-      timeoutMs: String(cfg.timeout_ms ?? ''),
-    }
-  }
-  return drafts
-}
-
-function isNotFoundError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false
-  const e = err as { status?: number; statusCode?: number; message?: string }
-  if (e.status === 404 || e.statusCode === 404) return true
-  return typeof e.message === 'string' && /\b404\b|not found/i.test(e.message)
 }
 
 export function DecisionCompanionDialog({
@@ -100,6 +52,17 @@ export function DecisionCompanionDialog({
   const [tuningOpen, setTuningOpen] = useState(false)
   const [pillarDrafts, setPillarDrafts] = useState<Record<string, PillarDraft>>({})
   const requestSeqRef = useRef(0)
+
+  const resetDialogState = () => {
+    requestSeqRef.current += 1
+    setBusy(false)
+    setTesting(false)
+    setError(null)
+    setTestMs(null)
+    setStats(null)
+    setTuningOpen(false)
+    setPillarDrafts({})
+  }
 
   useEffect(() => {
     const seq = ++requestSeqRef.current
@@ -131,35 +94,32 @@ export function DecisionCompanionDialog({
   }, [open])
 
   const handleClose = () => {
-    requestSeqRef.current += 1
+    resetDialogState()
     onOpenChange(false)
-    setBusy(false)
-    setTesting(false)
-    setError(null)
-    setTestMs(null)
-    setStats(null)
-    setTuningOpen(false)
-    setPillarDrafts({})
   }
 
   const handleRestart = async () => {
+    const seq = requestSeqRef.current
     setBusy(true)
     setError(null)
     try {
       await api.restartBuiltinLlm({ decision_only: true })
+      if (requestSeqRef.current !== seq) return
       toast({ title: t('plugins:llm.builtinRestarted') })
       handleClose()
       await invalidateAndSyncStore()
     } catch (e) {
+      if (requestSeqRef.current !== seq) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
+      if (requestSeqRef.current === seq) setBusy(false)
     }
   }
 
   const handleDelete = async () => {
     const target = builtinStatus?.decision
     if (!target) return
+    const seq = requestSeqRef.current
     const confirmed = await confirm({
       title: t('plugins:llm.decisionCompanionSettings'),
       description: t('plugins:llm.decisionCompanionConfirmDelete'),
@@ -167,18 +127,20 @@ export function DecisionCompanionDialog({
       cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
       variant: 'destructive',
     })
-    if (!confirmed) return
+    if (!confirmed || requestSeqRef.current !== seq) return
     setBusy(true)
     setError(null)
     try {
       await api.deleteBuiltinLlmModel(target.model_id)
+      if (requestSeqRef.current !== seq) return
       toast({ title: t('plugins:llm.decisionCompanionDeleted') })
       handleClose()
       await invalidateAndSyncStore()
     } catch (e) {
+      if (requestSeqRef.current !== seq) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
+      if (requestSeqRef.current === seq) setBusy(false)
     }
   }
 
@@ -203,6 +165,7 @@ export function DecisionCompanionDialog({
   const handleTest = async () => {
     const target = builtinStatus?.decision
     if (!canTestRuntime) return
+    const seq = requestSeqRef.current
     setTesting(true)
     setError(null)
     setTestMs(null)
@@ -222,20 +185,22 @@ export function DecisionCompanionDialog({
           },
         },
       })
+      if (requestSeqRef.current !== seq) return
       setTestMs(res.latency_ms)
       toast({
         title: t('plugins:llm.decisionCompanionTestOk', { ms: res.latency_ms }),
       })
     } catch (e) {
+      if (requestSeqRef.current !== seq) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setTesting(false)
+      if (requestSeqRef.current === seq) setTesting(false)
     }
   }
 
   const applyPolicyUpdate = async (patch: SystemOnePolicyUpdate) => {
     if (typeof api.updateSystemOnePolicy !== 'function') return
-    const seq = ++requestSeqRef.current
+    const seq = requestSeqRef.current
     setBusy(true)
     setError(null)
     try {
@@ -256,9 +221,7 @@ export function DecisionCompanionDialog({
       if (requestSeqRef.current !== seq) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      if (requestSeqRef.current === seq) {
-        setBusy(false)
-      }
+      if (requestSeqRef.current === seq) setBusy(false)
     }
   }
 
@@ -267,47 +230,52 @@ export function DecisionCompanionDialog({
     if (!draft) return
     const bounds = PILLAR_BOUNDS_BY_KEY[key] ?? { min: 0.01, max: 0.99 }
     const patch: { threshold?: number; timeout_ms?: number } = {}
-    const parsedThresh = Number(draft.threshold)
-    if (draft.threshold.trim() !== '' && Number.isFinite(parsedThresh)) {
-      patch.threshold = Math.min(bounds.max, Math.max(bounds.min, parsedThresh))
+
+    if (draft.threshold.trim() !== '') {
+      const parsedThresh = Number(draft.threshold)
+      if (!Number.isFinite(parsedThresh)) {
+        setError(`Invalid threshold for ${key}`)
+        return
+      }
+      if (parsedThresh === 0) {
+        patch.threshold = 0
+      } else if (parsedThresh < bounds.min || parsedThresh > bounds.max) {
+        setError(`Threshold for ${key} must be 0 (reset) or between ${bounds.min} and ${bounds.max}`)
+        return
+      } else {
+        patch.threshold = Number(parsedThresh.toFixed(3))
+      }
     }
-    const parsedTimeout = Number(draft.timeoutMs)
-    if (draft.timeoutMs.trim() !== '' && Number.isFinite(parsedTimeout)) {
-      patch.timeout_ms = Math.min(30_000, Math.max(200, Math.round(parsedTimeout)))
+
+    if (draft.timeoutMs.trim() !== '') {
+      const parsedTimeout = Number(draft.timeoutMs)
+      if (!Number.isFinite(parsedTimeout)) {
+        setError(`Invalid timeout for ${key}`)
+        return
+      }
+      const rounded = Math.round(parsedTimeout)
+      if (rounded === 0) {
+        patch.timeout_ms = 0
+      } else if (rounded < 50 || rounded > 30_000) {
+        setError(`Timeout for ${key} must be 0 (reset) or between 50 and 30000 ms`)
+        return
+      } else {
+        patch.timeout_ms = rounded
+      }
     }
+
     if (patch.threshold === undefined && patch.timeout_ms === undefined) return
     void applyPolicyUpdate({ pillars: { [key]: patch } })
   }
-
-  const builtinSupportsVision =
-    builtinStatus?.decision?.supports_vision ??
-    (!externalDecisionInstance ? (stats?.runtime?.supports_vision ?? null) : null)
-  const externalSupportsVision =
-    externalDecisionInstance?.capabilities?.decision?.supports_vision ??
-    stats?.runtime?.supports_vision ??
-    null
-  const externalPrimitives =
-    externalDecisionInstance?.capabilities?.decision?.primitives ??
-    stats?.runtime?.primitives ??
-    []
-  const digestPendingCount =
-    stats?.digest_pending_count ?? stats?.gateway?.digest_pending_count ?? 0
 
   return (
     <UnifiedFormDialog
       open={open}
       onOpenChange={(o) => {
-        onOpenChange(o)
         if (!o) {
-          requestSeqRef.current += 1
-          setBusy(false)
-          setTesting(false)
-          setError(null)
-          setTestMs(null)
-          setStats(null)
-          setTuningOpen(false)
-          setPillarDrafts({})
+          resetDialogState()
         }
+        onOpenChange(o)
       }}
       title={t('plugins:llm.decisionCompanionSettings')}
       icon={<Scale className="h-5 w-5 text-muted-foreground" />}
@@ -370,449 +338,38 @@ export function DecisionCompanionDialog({
       }
     >
       <div className="space-y-3">
-        {showExternalCard && (
-          <div
-            data-testid="decision-external-card"
-            className="space-y-2 rounded-lg border border-border bg-muted-20 p-3 text-xs"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0 truncate font-medium text-foreground">
-                {externalDecisionInstance?.name ||
-                  externalDecisionInstance?.model ||
-                  stats?.runtime?.model ||
-                  t('plugins:llm.decisionCompanionLabel')}
-              </span>
-              <span className="inline-flex shrink-0 items-center gap-1.5 rounded border border-border bg-card px-2 py-0.5 text-mini font-medium text-foreground">
-                <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                {t('plugins:llm.decisionCompanionExternalBadge')}
-              </span>
-            </div>
-            {(externalDecisionInstance?.model || stats?.runtime?.model) && (
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>{t('plugins:llm.model', { defaultValue: 'Model' })}</span>
-                <span className="truncate font-mono text-mini text-foreground">
-                  {externalDecisionInstance?.model || stats?.runtime?.model}
-                </span>
-              </div>
-            )}
-            {externalDecisionInstance?.endpoint && (
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>{t('plugins:llm.decisionCompanionEndpoint')}</span>
-                <span className="truncate font-mono text-mini text-foreground">
-                  {externalDecisionInstance.endpoint}
-                </span>
-              </div>
-            )}
-            {externalSupportsVision != null && (
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>{t('plugins:llm.decisionCompanionVision')}</span>
-                <span
-                  data-testid="decision-vision-status"
-                  className="inline-flex items-center rounded border border-border bg-card px-1.5 py-0.5 text-mini font-medium text-foreground"
-                >
-                  {externalSupportsVision
-                    ? t('plugins:llm.decisionCompanionVisionReady')
-                    : t('plugins:llm.decisionCompanionVisionTextOnly')}
-                </span>
-              </div>
-            )}
-            {externalPrimitives.length > 0 && (
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>{t('plugins:llm.decisionCompanionPrimitives')}</span>
-                <span className="truncate font-mono text-mini text-foreground">
-                  {externalPrimitives.join(' · ')}
-                </span>
-              </div>
-            )}
-            {(testMs != null || onOpenWizardPicker || onConnectExternalDecision) && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
-                {testMs != null ? (
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {t('plugins:llm.decisionCompanionTestOk', { ms: testMs })}
-                  </span>
-                ) : (
-                  <span />
-                )}
-                <div className="flex items-center gap-3">
-                  {onConnectExternalDecision && (
-                    <button
-                      type="button"
-                      disabled={busy || testing}
-                      className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
-                      onClick={() => {
-                        onOpenChange(false)
-                        onConnectExternalDecision()
-                      }}
-                    >
-                      {t('plugins:llm.decisionCompanionConnectExternal')}
-                    </button>
-                  )}
-                  {onOpenWizardPicker && (
-                    <button
-                      type="button"
-                      disabled={busy || testing}
-                      className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
-                      onClick={() => {
-                        onOpenChange(false)
-                        onOpenWizardPicker()
-                      }}
-                    >
-                      {t('plugins:llm.decisionCompanionManageModels')}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {showBuiltinCard && builtinStatus?.decision && (
-          <div className="space-y-2 rounded-lg border border-border bg-muted-20 p-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0 truncate font-medium text-foreground">
-                {builtinStatus.decision.name}
-              </span>
-              <span className="inline-flex shrink-0 items-center gap-1.5 rounded border border-border bg-card px-2 py-0.5 text-mini font-medium text-foreground">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    builtinStatus.decision.running ? 'bg-success' : 'bg-muted-foreground'
-                  }`}
-                />
-                {builtinStatus.decision.running
-                  ? t('plugins:llm.decisionCompanionStatusRunning')
-                  : t('plugins:llm.decisionCompanionStatusStopped')}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>{t('plugins:llm.decisionCompanionEndpoint')}</span>
-              <span className="truncate font-mono text-mini text-foreground">
-                http://127.0.0.1:{builtinStatus.decision.port}/v1/systemone
-              </span>
-            </div>
-            {builtinStatus.decision.ctx != null && (
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>{t('plugins:llm.companionCtxLabel')}</span>
-                <span className="font-mono text-mini text-foreground">
-                  {fmtCtx(builtinStatus.decision.ctx)}
-                </span>
-              </div>
-            )}
-            {builtinSupportsVision != null && (
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>{t('plugins:llm.decisionCompanionVision')}</span>
-                <span
-                  data-testid="decision-vision-status"
-                  className="inline-flex items-center rounded border border-border bg-card px-1.5 py-0.5 text-mini font-medium text-foreground"
-                >
-                  {builtinSupportsVision
-                    ? t('plugins:llm.decisionCompanionVisionReady')
-                    : t('plugins:llm.decisionCompanionVisionTextOnly')}
-                </span>
-              </div>
-            )}
-            {builtinStatus.decision.primitives && builtinStatus.decision.primitives.length > 0 && (
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>{t('plugins:llm.decisionCompanionPrimitives')}</span>
-                <span className="truncate font-mono text-mini text-foreground">
-                  {builtinStatus.decision.primitives.join(' · ')}
-                </span>
-              </div>
-            )}
-            {gpuTitle(builtinStatus.decision.gpu_offload) && (
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>{t('plugins:llm.builtinNgl')}</span>
-                <span className="truncate font-mono text-mini text-foreground">
-                  {gpuTitle(builtinStatus.decision.gpu_offload)}
-                </span>
-              </div>
-            )}
-            {((testMs != null && !showExternalCard) || onOpenWizardPicker) && (
-              <div className="flex items-center justify-between gap-2 border-t border-border pt-2">
-                {testMs != null && !showExternalCard ? (
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {t('plugins:llm.decisionCompanionTestOk', { ms: testMs })}
-                  </span>
-                ) : (
-                  <span />
-                )}
-                {onOpenWizardPicker && (
-                  <button
-                    type="button"
-                    disabled={busy || testing}
-                    className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
-                    onClick={() => {
-                      onOpenChange(false)
-                      onOpenWizardPicker()
-                    }}
-                  >
-                    {t('plugins:llm.decisionCompanionManageModels')}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+        <DecisionRuntimeCards
+          showExternalCard={showExternalCard}
+          showBuiltinCard={showBuiltinCard}
+          externalDecisionInstance={externalDecisionInstance}
+          builtinStatus={builtinStatus}
+          stats={stats}
+          globalDisabled={globalDisabled}
+          runtimeDetached={runtimeDetached}
+          busy={busy}
+          testing={testing}
+          testMs={testMs}
+          onCloseForNavigation={handleClose}
+          onOpenWizardPicker={onOpenWizardPicker}
+          onConnectExternalDecision={onConnectExternalDecision}
+        />
 
         {stats && (
-          <div
-            data-testid="decision-telemetry-card"
-            className="space-y-2 rounded-lg border border-border bg-muted-20 p-3 text-xs"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-foreground">
-                {t('plugins:llm.decisionCompanionTelemetryTitle')}
-              </span>
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-mini text-muted-foreground tabular-nums">
-                  {t('plugins:llm.decisionCompanionTelemetrySummary', {
-                    calls: stats.telemetry.total_calls,
-                    applied: stats.telemetry.total_applied,
-                    ms: Math.round(stats.telemetry.avg_latency_ms || 0),
-                  })}
-                </span>
-                {typeof api.updateSystemOnePolicy === 'function' && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="decision-tuning-toggle"
-                    className="h-6 gap-1 px-2 text-mini"
-                    onClick={() => setTuningOpen((prev) => !prev)}
-                  >
-                    <SlidersHorizontal className="h-3 w-3" />
-                    <span>{t('plugins:llm.decisionAdvancedTuning')}</span>
-                  </Button>
-                )}
-              </div>
-            </div>
-            {stats.gateway && (
-              <div
-                data-testid="decision-gateway-status"
-                className="flex flex-col gap-2 border-t border-border pt-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-mini text-muted-foreground tabular-nums">
-                    {t('plugins:llm.decisionGatewayStatus', {
-                      state: stats.gateway.circuit_state,
-                      hits: stats.gateway.cache_hits,
-                      fused: stats.gateway.fused_requests_total,
-                      shed: stats.gateway.load_shed_total,
-                    })}
-                  </span>
-                </div>
-                {typeof api.updateSystemOnePolicy === 'function' && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-6 px-2 text-mini"
-                      disabled={busy}
-                      onClick={() =>
-                        void applyPolicyUpdate({
-                          global_enabled: !stats.gateway?.global_enabled,
-                        })
-                      }
-                    >
-                      {stats.gateway.global_enabled
-                        ? t('plugins:llm.decisionGatewayDisable')
-                        : t('plugins:llm.decisionGatewayEnable')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-6 px-2 text-mini"
-                      disabled={busy}
-                      onClick={() =>
-                        void applyPolicyUpdate({
-                          runtime_detached: !stats.gateway?.runtime_detached,
-                        })
-                      }
-                    >
-                      {stats.gateway.runtime_detached
-                        ? t('plugins:llm.decisionGatewayReattach')
-                        : t('plugins:llm.decisionGatewayDetach')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-6 px-2 text-mini"
-                      disabled={
-                        busy ||
-                        (stats.gateway.circuit_state === 'closed' &&
-                          stats.gateway.consecutive_failures === 0)
-                      }
-                      onClick={() =>
-                        void applyPolicyUpdate({
-                          reset_circuit_breaker: true,
-                        })
-                      }
-                    >
-                      {t('plugins:llm.decisionGatewayResetCb')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-6 px-2 text-mini"
-                      disabled={busy || stats.gateway.cache_entries === 0}
-                      onClick={() =>
-                        void applyPolicyUpdate({
-                          clear_cache: true,
-                        })
-                      }
-                    >
-                      {t('plugins:llm.decisionGatewayClearCache')}
-                    </Button>
-                    {digestPendingCount > 0 && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-6 px-2 text-mini"
-                        disabled={busy}
-                        onClick={() =>
-                          void applyPolicyUpdate({
-                            flush_outreach_digest: true,
-                          })
-                        }
-                      >
-                        {t('plugins:llm.decisionGatewayFlushDigest', {
-                          count: digestPendingCount,
-                        })}
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-            <div className="grid grid-cols-1 gap-1 border-t border-border pt-2">
-              {SYSONE_PILLAR_META.map(({ key, labelKey, minThreshold, maxThreshold }) => {
-                const pStats = stats.telemetry.by_pillar?.[key]
-                const pCfg = stats.pillars_config?.[key]
-                const fallbackDraft: PillarDraft = {
-                  threshold: String(pCfg?.threshold ?? ''),
-                  timeoutMs: String(pCfg?.timeout_ms ?? ''),
-                }
-                const draft = pillarDrafts[key] ?? fallbackDraft
-                const calls = pStats?.calls ?? 0
-                const applied = pStats?.applied ?? 0
-                const pillarControlsDisabled = busy || globalDisabled
-                return (
-                  <div key={key} className="space-y-1 py-0.5">
-                    <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                      <span className="min-w-0 truncate text-foreground">{t(labelKey)}</span>
-                      <div className="flex shrink-0 items-center gap-2 font-mono text-mini tabular-nums">
-                        {pCfg?.mode &&
-                          (typeof api.updateSystemOnePolicy === 'function' ? (
-                            <select
-                              data-testid={`pillar-mode-${key}`}
-                              aria-label={t(labelKey)}
-                              value={pCfg.mode}
-                              disabled={pillarControlsDisabled}
-                              onChange={(e) =>
-                                void applyPolicyUpdate({
-                                  pillars: {
-                                    [key]: { mode: e.target.value },
-                                  },
-                                })
-                              }
-                              className="h-5 rounded border border-border bg-card px-1.5 text-mini text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
-                            >
-                              <option value="auto">auto</option>
-                              <option value="active">active</option>
-                              <option value="shadow">shadow</option>
-                              <option value="off">off</option>
-                            </select>
-                          ) : (
-                            <span className="rounded border border-border bg-card px-1.5 py-0.5 text-foreground">
-                              {pCfg.mode}
-                            </span>
-                          ))}
-                        <span>
-                          {calls}/{applied}
-                        </span>
-                      </div>
-                    </div>
-                    {tuningOpen && pCfg && typeof api.updateSystemOnePolicy === 'function' && (
-                      <div className="flex flex-wrap items-center gap-2 pl-2 text-mini text-muted-foreground">
-                        <label className="flex items-center gap-1">
-                          <span>{t('plugins:llm.decisionPillarThreshold')}</span>
-                          <Input
-                            type="number"
-                            min={minThreshold}
-                            max={maxThreshold}
-                            step={0.05}
-                            data-testid={`pillar-threshold-${key}`}
-                            value={draft.threshold}
-                            disabled={pillarControlsDisabled}
-                            onChange={(e) => {
-                              const nextVal = e.target.value
-                              setPillarDrafts((prev) => ({
-                                ...prev,
-                                [key]: { ...(prev[key] ?? fallbackDraft), threshold: nextVal },
-                              }))
-                            }}
-                            className="h-6 w-20 px-1.5 font-mono text-mini"
-                          />
-                        </label>
-                        <label className="flex items-center gap-1">
-                          <span>{t('plugins:llm.decisionPillarTimeoutMs')}</span>
-                          <Input
-                            type="number"
-                            min={200}
-                            max={30000}
-                            step={100}
-                            data-testid={`pillar-timeout-${key}`}
-                            value={draft.timeoutMs}
-                            disabled={pillarControlsDisabled}
-                            onChange={(e) => {
-                              const nextVal = e.target.value
-                              setPillarDrafts((prev) => ({
-                                ...prev,
-                                [key]: { ...(prev[key] ?? fallbackDraft), timeoutMs: nextVal },
-                              }))
-                            }}
-                            className="h-6 w-24 px-1.5 font-mono text-mini"
-                          />
-                        </label>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          data-testid={`pillar-apply-${key}`}
-                          disabled={pillarControlsDisabled}
-                          className="h-6 px-2 text-mini"
-                          onClick={() => handleApplyPillarTuning(key)}
-                        >
-                          {t('plugins:llm.decisionPillarApply')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          data-testid={`pillar-reset-${key}`}
-                          disabled={pillarControlsDisabled}
-                          className="h-6 px-2 text-mini text-muted-foreground hover:text-foreground"
-                          onClick={() =>
-                            void applyPolicyUpdate({
-                              pillars: {
-                                [key]: { mode: 'default', threshold: 0, timeout_ms: 0 },
-                              },
-                            })
-                          }
-                        >
-                          {t('plugins:llm.decisionPillarReset')}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+          <DecisionTelemetryPanel
+            stats={stats}
+            canUpdatePolicy={typeof api.updateSystemOnePolicy === 'function'}
+            busy={busy}
+            testing={testing}
+            globalDisabled={globalDisabled}
+            tuningOpen={tuningOpen}
+            onToggleTuning={() => setTuningOpen((prev) => !prev)}
+            pillarDrafts={pillarDrafts}
+            onDraftChange={(key, next) =>
+              setPillarDrafts((prev) => ({ ...prev, [key]: next }))
+            }
+            onApplyPillarTuning={handleApplyPillarTuning}
+            onApplyPolicyUpdate={applyPolicyUpdate}
+          />
         )}
       </div>
     </UnifiedFormDialog>

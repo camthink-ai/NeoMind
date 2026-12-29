@@ -280,16 +280,14 @@ pub(super) fn run_no_tool_reply<'a>(
                             false
                         }
                         super::super::turn_policy::StopGatePrecheck::NeedsClassifier => {
-                            let gate_input =
-                                super::super::turn_policy::format_semantic_stop_gate_input_with_outcome(
-                                    &rt.user_message,
-                                    &raw_response,
-                                    &rt.successful_mutations,
-                                    rt.has_unrecovered_tool_failure,
-                                );
-                            super::super::stop_gate_sysone::evaluate_semantic_stop_gate(
+                            super::super::stop_gate_sysone::evaluate_semantic_stop_gate_structured(
                                 &rt.llm_interface,
-                                gate_input,
+                                super::super::stop_gate_sysone::StopGateInput {
+                                    user_message: &rt.user_message,
+                                    reply: &raw_response,
+                                    completed_actions: &rt.successful_mutations,
+                                    has_unrecovered_failure: rt.has_unrecovered_tool_failure,
+                                },
                                 rt.tool_iteration_count + 1,
                             )
                             .await

@@ -3044,6 +3044,22 @@ impl LlmCompleteCapabilityProvider {
             });
         }
 
+        let images_count = params
+            .get("images")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let files_count = params
+            .get("files")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        if images_count + files_count > neomind_core::decision::MAX_DECISION_IMAGES {
+            return Err(CapabilityError::InvalidParameters(format!(
+                "Combined 'images' ({images_count}) + 'files' ({files_count}) exceeds maximum of {} items",
+                neomind_core::decision::MAX_DECISION_IMAGES
+            )));
+        }
         let mut images = decision_images_from_param(params.get("images")).await?;
         if let Some(files_val) = params.get("files") {
             let mut from_files = decision_images_from_param(Some(files_val)).await?;
@@ -3163,9 +3179,16 @@ impl LlmCompleteCapabilityProvider {
                 .or_else(neomind_agent::llm_backends::resolve_shared_decision_runtime)
         }
         .ok_or_else(|| {
-            CapabilityError::ProviderError(
-                "No /v1/systemone decision backend configured or running".to_string(),
-            )
+            let msg = if !neomind_core::decision::is_systemone_globally_enabled() {
+                "SYSTEMONE_NOT_CONFIGURED: System One is globally disabled"
+            } else if neomind_core::decision::is_decision_runtime_detached() {
+                "SYSTEMONE_NOT_CONFIGURED: Decision runtime is temporarily detached"
+            } else if backend_id.is_some() {
+                "SYSTEMONE_NOT_CONFIGURED: Requested decision backend was not found or does not support /v1/systemone"
+            } else {
+                "SYSTEMONE_NOT_CONFIGURED: No /v1/systemone decision backend configured or running"
+            };
+            CapabilityError::ProviderError(msg.to_string())
         })?;
 
         let runtime_model = runtime.model_name().to_string();

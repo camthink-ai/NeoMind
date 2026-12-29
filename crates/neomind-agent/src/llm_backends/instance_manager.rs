@@ -1253,8 +1253,26 @@ impl LlmBackendInstanceManager {
         &self,
         preferred_id: Option<&str>,
     ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
-        if !neomind_core::decision::is_systemone_globally_enabled()
-            || neomind_core::decision::is_decision_runtime_detached()
+        self.resolve_decision_runtime_inner(preferred_id, true)
+    }
+
+    /// Read-only inspection helper that ignores `global_enabled` / `runtime_detached`
+    /// flags so status endpoints can report the configured model and calibration profile.
+    pub fn peek_decision_runtime(
+        &self,
+        preferred_id: Option<&str>,
+    ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
+        self.resolve_decision_runtime_inner(preferred_id, false)
+    }
+
+    fn resolve_decision_runtime_inner(
+        &self,
+        preferred_id: Option<&str>,
+        enforce_policy_gates: bool,
+    ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
+        if enforce_policy_gates
+            && (!neomind_core::decision::is_systemone_globally_enabled()
+                || neomind_core::decision::is_decision_runtime_detached())
         {
             return None;
         }

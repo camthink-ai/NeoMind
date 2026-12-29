@@ -75,6 +75,39 @@ fn has_explicit_alert_field(fields: &[OutputField]) -> bool {
     })
 }
 
+const MAX_FASTPATH_PROMPT_CHARS: usize = 1_200;
+const MAX_FASTPATH_STRING_CHARS: usize = 400;
+const MAX_FASTPATH_JSON_KEYS: usize = 24;
+const MAX_FASTPATH_JSON_ITEMS: usize = 12;
+
+fn json_fits_fastpath_caps(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => {
+            looks_like_base64_blob(s) || s.chars().count() <= MAX_FASTPATH_STRING_CHARS
+        }
+        serde_json::Value::Array(arr) => {
+            arr.len() <= MAX_FASTPATH_JSON_ITEMS && arr.iter().all(json_fits_fastpath_caps)
+        }
+        serde_json::Value::Object(map) => {
+            map.len() <= MAX_FASTPATH_JSON_KEYS && map.values().all(json_fits_fastpath_caps)
+        }
+        _ => true,
+    }
+}
+
+fn evidence_fits_fastpath_caps(evidence: &EvidenceReport) -> bool {
+    evidence.items.iter().all(|item| match &item.detail {
+        Some(EvidenceDetail::Text { text }) => {
+            looks_like_base64_blob(text) || text.chars().count() <= MAX_FASTPATH_STRING_CHARS
+        }
+        Some(EvidenceDetail::Structured { value }) => json_fits_fastpath_caps(value),
+        Some(EvidenceDetail::TimeSeries { value, .. }) => {
+            value.as_ref().is_none_or(json_fits_fastpath_caps)
+        }
+        Some(EvidenceDetail::Vision { .. }) | None => true,
+    })
+}
+
 /// Strict eligibility predicate: zero-tool, no `controlled_actions` (which require
 /// full `injection_guard` screening in the main LLM port), typed boolean/enum-only
 /// schema, fresh complete evidence, non-interactive (no caller input follow-up).
@@ -109,6 +142,9 @@ pub fn is_structured_sysone_eligible(
     if super::prompt_builder::has_caller_input_marker(&spec.user_prompt) {
         return false;
     }
+    if spec.user_prompt.chars().count() > MAX_FASTPATH_PROMPT_CHARS {
+        return false;
+    }
     if evidence.items.is_empty() || evidence.items.len() > 12 || !evidence.missing_keys.is_empty() {
         return false;
     }
@@ -116,6 +152,7 @@ pub fn is_structured_sysone_eligible(
         .items
         .iter()
         .all(|item| matches!(item.quality, EvidenceQuality::Fresh))
+        && evidence_fits_fastpath_caps(evidence)
 }
 
 fn looks_like_base64_blob(s: &str) -> bool {
@@ -135,15 +172,18 @@ fn sanitize_evidence_json(val: &serde_json::Value) -> serde_json::Value {
             if looks_like_base64_blob(s) {
                 serde_json::Value::String("[image]".to_string())
             } else {
-                serde_json::Value::String(clip_chars(s, 200))
+                serde_json::Value::String(clip_chars(s, MAX_FASTPATH_STRING_CHARS))
             }
         }
-        serde_json::Value::Array(arr) => {
-            serde_json::Value::Array(arr.iter().take(12).map(sanitize_evidence_json).collect())
-        }
+        serde_json::Value::Array(arr) => serde_json::Value::Array(
+            arr.iter()
+                .take(MAX_FASTPATH_JSON_ITEMS)
+                .map(sanitize_evidence_json)
+                .collect(),
+        ),
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::new();
-            for (k, v) in map.iter().take(24) {
+            for (k, v) in map.iter().take(MAX_FASTPATH_JSON_KEYS) {
                 out.insert(k.clone(), sanitize_evidence_json(v));
             }
             serde_json::Value::Object(out)
@@ -228,7 +268,7 @@ fn collect_evidence_state_and_images(
         });
     let mut state = serde_json::json!({
         "agent_name": clip_chars(&spec.name, 80),
-        "task_instruction": clip_chars(&spec.user_prompt, 500),
+        "task_instruction": clip_chars(&spec.user_prompt, MAX_FASTPATH_PROMPT_CHARS),
         "evidence_items": summarize_structured_evidence_items(evidence),
     });
     if !prior_turns.is_empty() {
@@ -364,11 +404,13 @@ fn normalized_answer_certainty(ans: &DecisionAnswer) -> f32 {
     } = ans
         && probabilities.len() >= 2
     {
-        let p_max = probabilities
+        if probabilities
             .values()
-            .copied()
-            .filter(|v| v.is_finite())
-            .fold(0.0_f32, f32::max);
+            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+        {
+            return 0.0;
+        }
+        let p_max = probabilities.values().copied().fold(0.0_f32, f32::max);
         let nf = probabilities.len() as f32;
         return ((nf * p_max - 1.0) / (nf - 1.0)).clamp(0.0, 1.0);
     }
@@ -860,5 +902,24 @@ mod tests {
             &fresh_evidence(),
             &prior
         ));
+
+        // Oversized prompt or JSON evidence must fall back to main LLM instead of truncating.
+        let mut long_prompt_spec = spec.clone();
+        long_prompt_spec.user_prompt = "x".repeat(MAX_FASTPATH_PROMPT_CHARS + 1);
+        assert!(!is_structured_sysone_eligible(
+            &long_prompt_spec,
+            &fresh_evidence(),
+            &[]
+        ));
+
+        let mut wide_map = serde_json::Map::new();
+        for i in 0..=MAX_FASTPATH_JSON_KEYS {
+            wide_map.insert(format!("k{i}"), serde_json::json!(i));
+        }
+        let mut wide_ev = fresh_evidence();
+        wide_ev.items[0].detail = Some(EvidenceDetail::Structured {
+            value: serde_json::Value::Object(wide_map),
+        });
+        assert!(!is_structured_sysone_eligible(&spec, &wide_ev, &[]));
     }
 }
