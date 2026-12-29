@@ -553,6 +553,8 @@ async fn redirect_extension_commands_help(
         ExtensionCommand::Commands {
             id: Some(id.to_string()),
             search: None,
+            command: None,
+            all: false,
         },
         ctx,
     )

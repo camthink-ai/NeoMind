@@ -31,16 +31,43 @@ pub(crate) fn parse_component_ids_arg(raw: &str) -> Result<serde_json::Value> {
     crate::json_arg::parse_json_arg(raw)
 }
 
+const MAX_TRANSFORM_BODY_FILE_BYTES: u64 = 1024 * 1024;
+
 fn parse_transform_body_object(
     raw: Option<&str>,
+    body_file: Option<&std::path::Path>,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>> {
-    let Some(body_str) = raw.filter(|s| !s.trim().is_empty()) else {
+    let owned_raw;
+    let body_str = if let Some(s) = raw.filter(|s| !s.trim().is_empty()) {
+        s
+    } else if let Some(path) = body_file {
+        let meta = std::fs::metadata(path).map_err(|e| {
+            anyhow::anyhow!("failed to inspect --body-file '{}': {e}", path.display())
+        })?;
+        if !meta.is_file() {
+            anyhow::bail!("--body-file '{}' must be a regular file", path.display());
+        }
+        if meta.len() > MAX_TRANSFORM_BODY_FILE_BYTES {
+            anyhow::bail!(
+                "--body-file '{}' is too large ({} bytes; max {} bytes)",
+                path.display(),
+                meta.len(),
+                MAX_TRANSFORM_BODY_FILE_BYTES
+            );
+        }
+        owned_raw = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("failed to read --body-file '{}': {e}", path.display()))?;
+        if owned_raw.trim().is_empty() {
+            anyhow::bail!("--body-file '{}' is empty", path.display());
+        }
+        owned_raw.as_str()
+    } else {
         return Ok(None);
     };
     let val = crate::json_arg::parse_json_arg(body_str)?;
     let obj = val.as_object().cloned().ok_or_else(|| {
         anyhow::anyhow!(
-            "transform --body must be a JSON object with keys such as name, scope, code, output_prefix, description"
+            "transform --body / --body-file must be a JSON object with keys such as name, scope, code, output_prefix, description"
         )
     })?;
     Ok(Some(obj))
@@ -261,12 +288,18 @@ pub async fn run_extension_cmd_with_context(
             },
             None => crate::extension::get_extension_config(&client, &id).await?,
         },
-        ExtensionCommand::Commands { id, search } => {
+        ExtensionCommand::Commands {
+            id,
+            search,
+            command,
+            all,
+        } => {
             if let Some(q) = search {
                 crate::extension::search_extension_commands(&client, &q, id.as_deref()).await?
             } else {
                 let id = id.expect("clap requires id without --search");
-                crate::extension::list_extension_commands(&client, &id).await?
+                crate::extension::list_extension_commands(&client, &id, command.as_deref(), all)
+                    .await?
             }
         }
         ExtensionCommand::Invoke {
@@ -1177,6 +1210,7 @@ pub async fn run_transform_cmd_with_context(
         }
         TransformCommand::Create {
             body,
+            body_file,
             name,
             scope,
             code,
@@ -1187,7 +1221,7 @@ pub async fn run_transform_cmd_with_context(
             enabled,
             origin,
         } => {
-            let body_obj = parse_transform_body_object(body.as_deref())?;
+            let body_obj = parse_transform_body_object(body.as_deref(), body_file.as_deref())?;
             let resolved_name = name
                 .or_else(|| body_str(&body_obj, &["name"]))
                 .ok_or_else(|| {
@@ -1238,6 +1272,7 @@ pub async fn run_transform_cmd_with_context(
             id,
             id_flag,
             body,
+            body_file,
             name,
             description,
             code,
@@ -1248,7 +1283,7 @@ pub async fn run_transform_cmd_with_context(
             enabled,
             origin,
         } => {
-            let body_obj = parse_transform_body_object(body.as_deref())?;
+            let body_obj = parse_transform_body_object(body.as_deref(), body_file.as_deref())?;
             let body_name = body_str(&body_obj, &["name"]);
             let resolved_id = id.or(id_flag).or_else(|| body_str(&body_obj, &["id"]));
             let explicit_name = name.or(body_name);
@@ -2511,5 +2546,96 @@ mod handler_helper_tests {
             }
             _ => panic!("expected Create"),
         }
+    }
+
+    #[test]
+    fn parse_transform_body_object_supports_body_file() {
+        let dir =
+            std::env::temp_dir().join(format!("neomind-body-file-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let good = dir.join("rule.json");
+        std::fs::write(
+            &good,
+            r#"{"name":"cat","scope":"device:9999","code":"return {};","origin":"extension:demo-ext"}"#,
+        )
+        .unwrap();
+        let parsed = super::parse_transform_body_object(None, Some(&good))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed["name"], "cat");
+        assert_eq!(parsed["scope"], "device:9999");
+
+        let bad_arr = dir.join("arr.json");
+        std::fs::write(&bad_arr, "[1,2,3]").unwrap();
+        assert!(super::parse_transform_body_object(None, Some(&bad_arr)).is_err());
+
+        let missing = dir.join("missing.json");
+        assert!(super::parse_transform_body_object(None, Some(&missing)).is_err());
+
+        let too_big = dir.join("big.json");
+        let big_payload = vec![b' '; (super::MAX_TRANSFORM_BODY_FILE_BYTES as usize) + 1];
+        std::fs::write(&too_big, big_payload).unwrap();
+        let big_err = super::parse_transform_body_object(None, Some(&too_big))
+            .unwrap_err()
+            .to_string();
+        assert!(big_err.contains("too large"), "{big_err}");
+
+        assert!(super::parse_transform_body_object(None, Some(&dir)).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clap_rejects_conflicting_body_and_extension_command_flags() {
+        use clap::Parser;
+        assert!(
+            super::Args::try_parse_from([
+                "neomind",
+                "transform",
+                "create",
+                "--body",
+                "{}",
+                "--body-file",
+                "/tmp/x.json",
+            ])
+            .is_err()
+        );
+        assert!(
+            super::Args::try_parse_from([
+                "neomind",
+                "transform",
+                "update",
+                "tf-1",
+                "--body",
+                "{}",
+                "--body-file",
+                "/tmp/x.json",
+            ])
+            .is_err()
+        );
+        assert!(
+            super::Args::try_parse_from([
+                "neomind",
+                "extension",
+                "commands",
+                "--search",
+                "weather",
+                "--command",
+                "get_weather",
+            ])
+            .is_err()
+        );
+        assert!(
+            super::Args::try_parse_from([
+                "neomind",
+                "extension",
+                "commands",
+                "--search",
+                "weather",
+                "--all",
+            ])
+            .is_err()
+        );
     }
 }

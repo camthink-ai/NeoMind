@@ -699,6 +699,12 @@ pub enum ExtensionCommand {
         /// Task-oriented search across AI-visible installed commands (NM-252).
         #[arg(long)]
         search: Option<String>,
+        /// Show the full JSON Schema for a single named command.
+        #[arg(long, conflicts_with = "search")]
+        command: Option<String>,
+        /// Include author-hidden (`ai_exposed=false`) commands.
+        #[arg(long, conflicts_with = "search")]
+        all: bool,
         /// Extension ID. Required without `--search`; with `--search` scopes
         /// the search to that extension.
         #[arg(required_unless_present = "search")]
@@ -1781,6 +1787,10 @@ pub enum TransformCommand {
         /// Base64-encoded UTF-8 JavaScript transform code (shell-safe).
         #[arg(long)]
         code_base64: Option<String>,
+        /// Read full transform JSON object from a local UTF-8 file
+        /// (e.g. a JSON file staged by an extension command).
+        #[arg(long, conflicts_with = "body")]
+        body_file: Option<std::path::PathBuf>,
         /// Output prefix for virtual metrics.
         #[arg(short, long)]
         output_prefix: Option<String>,
@@ -1824,6 +1834,10 @@ pub enum TransformCommand {
         /// Base64-encoded UTF-8 JavaScript code (shell-safe).
         #[arg(long)]
         code_base64: Option<String>,
+        /// Read partial/full transform JSON object from a local UTF-8 file
+        /// (e.g. a JSON file staged by an extension command).
+        #[arg(long, conflicts_with = "body")]
+        body_file: Option<std::path::PathBuf>,
         /// New scope.
         #[arg(short, long)]
         scope: Option<String>,
@@ -4267,7 +4281,7 @@ mod unify_enable_disable_tests {
             panic!("expected Extension, got {cmd:?}");
         };
         match extension_cmd {
-            super::ExtensionCommand::Commands { search, id } => {
+            super::ExtensionCommand::Commands { search, id, .. } => {
                 assert_eq!(search.as_deref(), Some("weather"));
                 assert!(id.is_none());
             }
@@ -4279,7 +4293,7 @@ mod unify_enable_disable_tests {
             panic!("expected Extension, got {cmd:?}");
         };
         match extension_cmd {
-            super::ExtensionCommand::Commands { search, id } => {
+            super::ExtensionCommand::Commands { search, id, .. } => {
                 assert_eq!(search.as_deref(), Some("forecast"));
                 assert_eq!(id.as_deref(), Some("weather-forecast-v2"));
             }
@@ -4291,7 +4305,7 @@ mod unify_enable_disable_tests {
             panic!("expected Extension, got {cmd:?}");
         };
         match extension_cmd {
-            super::ExtensionCommand::Commands { search, id } => {
+            super::ExtensionCommand::Commands { search, id, .. } => {
                 assert!(search.is_none());
                 assert_eq!(id.as_deref(), Some("weather-forecast-v2"));
             }

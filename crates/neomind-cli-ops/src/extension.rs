@@ -325,7 +325,7 @@ needed extension is installed: neomind extension list.",
         );
     } else if needs_schema {
         resp = resp.with_suggestion(
-            "Some hits need full schema first: neomind extension commands <id>. \
+            "Some hits need full schema first: neomind extension commands <id> --command <name>. \
 Then use hits[].shell_example `{command, params}` (replace <placeholders>).",
         );
     }
@@ -347,11 +347,78 @@ fn urlencoding_encode(s: &str) -> String {
     out
 }
 
+const COMPACT_COMMANDS_BYTE_THRESHOLD: usize = 8192;
+const COMPACT_COMMAND_DESC_MAX_CHARS: usize = 120;
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() > max_chars {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        s.push_str("...");
+        s
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn schema_type_label(prop: &serde_json::Value) -> String {
+    match prop.get("type") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => {
+            let names: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+            if names.is_empty() {
+                "any".to_string()
+            } else {
+                names.join("|")
+            }
+        }
+        _ if prop.get("enum").is_some() => "enum".to_string(),
+        _ => "any".to_string(),
+    }
+}
+
+fn compact_param_signature(schema: &serde_json::Value) -> String {
+    let Some(props) = schema.get("properties").and_then(|v| v.as_object()) else {
+        return String::new();
+    };
+    if props.is_empty() {
+        return String::new();
+    }
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let req_set: std::collections::HashSet<&str> = required.iter().copied().collect();
+
+    let mut parts = Vec::with_capacity(props.len());
+    for k in &required {
+        if let Some(v) = props.get(*k) {
+            let ty = schema_type_label(v);
+            parts.push(format!("{k}*:{ty}"));
+        }
+    }
+    for (k, v) in props {
+        if req_set.contains(k.as_str()) {
+            continue;
+        }
+        let ty = schema_type_label(v);
+        parts.push(format!("{k}:{ty}"));
+    }
+    parts.join(", ")
+}
+
 /// List unified business command defs for an installed extension.
 ///
-/// Includes schema, capability, AI visibility, and a concrete invoke example
-/// so the model can go list → commands → invoke without re-scanning help.
-pub async fn list_extension_commands(client: &ApiClient, id: &str) -> Result<CliResponse> {
+/// Automatically hides author-hidden (`ai_exposed=false`) commands unless
+/// `include_hidden` is set, and compacts oversized schemas (>8 KB with >1 cmd)
+/// unless a single command is requested via `command_filter`.
+pub async fn list_extension_commands(
+    client: &ApiClient,
+    id: &str,
+    command_filter: Option<&str>,
+    include_hidden: bool,
+) -> Result<CliResponse> {
     let data = client
         .get(&format!("/extensions/{}/commands", encode_segment(id)))
         .await?;
@@ -362,92 +429,203 @@ pub async fn list_extension_commands(client: &ApiClient, id: &str) -> Result<Cli
         .or_else(|| data.get("data").and_then(|d| d.as_array()).cloned())
         .unwrap_or_default();
 
-    let summary: Vec<serde_json::Value> = commands
+    let total_registered = commands.len();
+    let filter_lc = command_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let mut hidden_count = 0usize;
+
+    let mut summary: Vec<serde_json::Value> = Vec::new();
+    for c in &commands {
+        let name = c
+            .get("id")
+            .and_then(|v| v.as_str())
+            .or_else(|| c.get("command").and_then(|v| v.as_str()))
+            .unwrap_or("?");
+        let disabled = c.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ai_exposed = c
+            .get("ai_exposed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if let Some(ref want) = filter_lc {
+            if name.to_ascii_lowercase() != *want {
+                continue;
+            }
+        } else if !include_hidden && !ai_exposed {
+            hidden_count += 1;
+            continue;
+        }
+        let schema = c.get("input_schema").cloned().unwrap_or(json!({}));
+        let example_val = c
+            .get("params_example")
+            .cloned()
+            .filter(|v| v.is_object())
+            .or_else(|| example_params_value_from_schema(&schema));
+        let shell_example = match &example_val {
+            Some(ex) => json!({
+                "command": format!("neomind extension invoke {id} {name}"),
+                "params": ex,
+            }),
+            None => json!({
+                "command": format!("neomind extension invoke {id} {name}"),
+            }),
+        };
+        let mut entry = json!({
+            "id": c.get("command_id").cloned().unwrap_or_else(|| {
+                json!(format!(
+                    "extension.type/{}/{name}",
+                    neomind_core::extension::type_base_of(id)
+                ))
+            }),
+            "command": name,
+            "contract_version": c.get("contract_version").cloned()
+                .unwrap_or(json!(neomind_core::extension::CONTRACT_VERSION)),
+            "description": c.get("description").cloned().unwrap_or(json!("")),
+            "input_schema": schema,
+            "effect": c.get("effect").cloned().unwrap_or(json!("mutating")),
+            "replay_safety": c.get("replay_safety").cloned().unwrap_or(json!("unsafe")),
+            "execution": c.get("execution").cloned().unwrap_or(json!("immediate")),
+            "capability_source": c.get("capability_source").cloned()
+                .unwrap_or(json!({"kind":"conservative_default"})),
+            "ai_exposed": ai_exposed,
+            "disabled": disabled,
+            "ai_invokable": ai_exposed && !disabled,
+            "shell_example": shell_example,
+        });
+        if let Some(ex) = example_val
+            && let Some(obj) = entry.as_object_mut()
+        {
+            obj.insert("params_example".into(), ex);
+        }
+        summary.push(entry);
+    }
+
+    let invokable_count = commands
         .iter()
-        .map(|c| {
-            // API CommandDef uses `id` for the short command name.
-            let name = c
-                .get("id")
-                .and_then(|v| v.as_str())
-                .or_else(|| c.get("command").and_then(|v| v.as_str()))
-                .unwrap_or("?");
-            let disabled = c.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        .filter(|c| {
             let ai_exposed = c
                 .get("ai_exposed")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let schema = c.get("input_schema").cloned().unwrap_or(json!({}));
-            // Prefer server-validated params_example; fall back to schema-derived.
-            let example_val = c
-                .get("params_example")
-                .cloned()
-                .filter(|v| v.is_object())
-                .or_else(|| example_params_value_from_schema(&schema));
-            // Model-facing: single canonical structured `{command, params}` example
-            // matching `extension commands --search` and `device get` (no pseudo-syntax
-            // or conflicting string-quoted CLI forms).
-            let shell_example = match &example_val {
-                Some(ex) => json!({
-                    "command": format!("neomind extension invoke {id} {name}"),
-                    "params": ex,
-                }),
-                None => json!({
-                    "command": format!("neomind extension invoke {id} {name}"),
-                }),
-            };
-            let mut entry = json!({
-                "id": c.get("command_id").cloned().unwrap_or_else(|| {
-                    json!(format!(
-                        "extension.type/{}/{name}",
-                        neomind_core::extension::type_base_of(id)
-                    ))
-                }),
-                "command": name,
-                "contract_version": c.get("contract_version").cloned()
-                    .unwrap_or(json!(neomind_core::extension::CONTRACT_VERSION)),
-                "description": c.get("description").cloned().unwrap_or(json!("")),
-                "input_schema": schema,
-                "effect": c.get("effect").cloned().unwrap_or(json!("mutating")),
-                "replay_safety": c.get("replay_safety").cloned().unwrap_or(json!("unsafe")),
-                "execution": c.get("execution").cloned().unwrap_or(json!("immediate")),
-                "capability_source": c.get("capability_source").cloned()
-                    .unwrap_or(json!({"kind":"conservative_default"})),
-                "ai_exposed": ai_exposed,
-                "disabled": disabled,
-                "ai_invokable": ai_exposed && !disabled,
-                "shell_example": shell_example,
-            });
-            if let Some(ex) = example_val
-                && let Some(obj) = entry.as_object_mut()
-            {
-                obj.insert("params_example".into(), ex);
-            }
-            entry
+            let disabled = c.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            ai_exposed && !disabled
         })
-        .collect();
+        .count();
 
-    let invokable: Vec<&str> = summary
-        .iter()
-        .filter(|c| c.get("ai_invokable").and_then(|v| v.as_bool()) == Some(true))
-        .filter_map(|c| c.get("command").and_then(|v| v.as_str()))
-        .collect();
+    let full_bytes = serde_json::to_string(&summary)
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let compact =
+        filter_lc.is_none() && summary.len() > 1 && full_bytes > COMPACT_COMMANDS_BYTE_THRESHOLD;
 
-    // RO success with invokable commands: no write-leading suggestion.
-    // Empty / all-disabled keep recovery tips; shell_example stays in data.
-    let mut resp = CliResponse::success(
-        json!({
-            "extension_id": id,
-            "total": summary.len(),
-            "ai_invokable_count": invokable.len(),
-            "commands": summary,
-        }),
-        format!("{} command(s) for extension {}", summary.len(), id),
-    );
-    if summary.is_empty() {
+    if compact {
+        summary = summary
+            .into_iter()
+            .map(|mut entry| {
+                if let Some(obj) = entry.as_object_mut() {
+                    let schema = obj.remove("input_schema").unwrap_or(json!({}));
+                    let short_desc = obj
+                        .remove("description")
+                        .as_ref()
+                        .and_then(|v| v.as_str())
+                        .map(|s| truncate_chars(s, COMPACT_COMMAND_DESC_MAX_CHARS))
+                        .unwrap_or_default();
+                    let ai_invokable = obj
+                        .remove("ai_invokable")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let params_sig = compact_param_signature(&schema);
+                    let mut compact_entry = serde_json::Map::new();
+                    compact_entry.insert(
+                        "command".into(),
+                        obj.remove("command").unwrap_or(json!("?")),
+                    );
+                    compact_entry.insert("description".into(), json!(short_desc));
+                    compact_entry.insert(
+                        "effect".into(),
+                        obj.remove("effect").unwrap_or(json!("mutating")),
+                    );
+                    if !ai_invokable {
+                        compact_entry.insert("ai_invokable".into(), json!(false));
+                    }
+                    if !params_sig.is_empty() {
+                        compact_entry.insert("params".into(), json!(params_sig));
+                    }
+                    entry = Value::Object(compact_entry);
+                }
+                entry
+            })
+            .collect();
+    }
+
+    let mut payload = json!({
+        "extension_id": id,
+        "total": total_registered,
+        "ai_invokable_count": invokable_count,
+        "commands": summary,
+    });
+    if hidden_count > 0 {
+        payload["hidden_count"] = json!(hidden_count);
+    }
+    if compact {
+        payload["compact"] = json!(true);
+    }
+
+    let shown = payload["commands"].as_array().map_or(0, |a| a.len());
+    if let Some(want) = command_filter.map(str::trim).filter(|s| !s.is_empty())
+        && shown == 0
+    {
+        let available: Vec<&str> = commands
+            .iter()
+            .filter(|c| {
+                include_hidden
+                    || c.get("ai_exposed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true)
+            })
+            .filter_map(|c| {
+                c.get("id")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| c.get("command").and_then(|v| v.as_str()))
+            })
+            .take(12)
+            .collect();
+        let mut resp = CliResponse::error(
+            format!("Command '{}' not found for extension {}", want, id),
+            "NOT_FOUND",
+        );
+        let suggestion = if available.is_empty() {
+            format!("Run: neomind extension commands {id}")
+        } else {
+            format!("Available commands: {}", available.join(", "))
+        };
+        resp = resp.with_suggestion(suggestion);
+        return Ok(resp);
+    }
+
+    let message = if let Some(want) = command_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        format!("Full schema for extension command {}/{}", id, want)
+    } else if compact {
+        format!(
+            "{} command(s) ({} AI-invokable) for extension {} (compact; `*` = required; invoke: `neomind extension invoke {} <command>`; full JSON Schema: `neomind extension commands {} --command <name>`)",
+            shown, invokable_count, id, id, id
+        )
+    } else if hidden_count > 0 {
+        format!(
+            "{} command(s) shown for extension {} ({} author-hidden; pass --all to include)",
+            shown, id, hidden_count
+        )
+    } else {
+        format!("{} command(s) for extension {}", shown, id)
+    };
+
+    let mut resp = CliResponse::success(payload, message);
+    if total_registered == 0 {
         resp = resp.with_suggestion(format!(
             "No commands registered for '{id}'. Confirm it is installed and running: neomind extension status {id}"
         ));
-    } else if invokable.is_empty() {
+    } else if invokable_count == 0 {
         resp = resp.with_suggestion(
             "All commands are AI-disabled or author-hidden (ai_exposed=false). Re-enable in extension settings if AI should call them.",
         );
@@ -914,7 +1092,7 @@ mod market_install_verdict_tests {
         });
 
         let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
-        let out = super::list_extension_commands(&client, "weather")
+        let out = super::list_extension_commands(&client, "weather", None, false)
             .await
             .unwrap();
         assert!(out.success);
@@ -966,6 +1144,248 @@ mod market_install_verdict_tests {
             .expect_err("HTTP 200 marketplace failure must return Err")
             .to_string();
         assert!(err.contains("Extension not found"), "got: {err}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_extension_commands_hides_non_ai_and_compacts_large_schemas() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut cmds = Vec::new();
+        for i in 0..6 {
+            let mut props = serde_json::Map::new();
+            for j in 0..12 {
+                props.insert(
+                    format!("param_{j}"),
+                    json!({
+                        "type": "string",
+                        "description": "Detailed parameter description explaining usage and accepted values for this command"
+                    }),
+                );
+            }
+            cmds.push(json!({
+                "id": format!("cmd_{i}"),
+                "description": format!("Command {i}"),
+                "ai_exposed": i < 5,
+                "effect": "read",
+                "input_schema": {
+                    "type": "object",
+                    "required": ["param_0"],
+                    "properties": props
+                }
+            }));
+        }
+        let body = json!({ "success": true, "data": cmds }).to_string();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+
+        // 1. Default view hides ai_exposed=false and compacts large schemas
+        let compact = super::list_extension_commands(&client, "big-ext", None, false)
+            .await
+            .unwrap();
+        let d = compact.data.as_ref().unwrap();
+        assert_eq!(d["total"], 6);
+        assert_eq!(d["ai_invokable_count"], 5);
+        assert_eq!(d["hidden_count"], 1);
+        assert_eq!(d["compact"], true);
+        assert_eq!(d["commands"].as_array().unwrap().len(), 5);
+        let first = &d["commands"][0];
+        assert!(first.get("input_schema").is_none());
+        assert!(first.get("params_example").is_none());
+        assert!(first.get("shell_example").is_none());
+        assert!(first.get("capability_source").is_none());
+        assert!(first.get("contract_version").is_none());
+        assert!(first.get("ai_invokable").is_none());
+        assert_eq!(first["command"], "cmd_0");
+        assert_eq!(first["description"], "Command 0");
+        assert_eq!(first["effect"], "read");
+        assert!(
+            first["params"]
+                .as_str()
+                .unwrap()
+                .starts_with("param_0*:string, ")
+        );
+        let pretty_bytes = serde_json::to_string_pretty(&compact).unwrap().len();
+        assert!(
+            pretty_bytes < 2500,
+            "expected pretty compact payload < 2500 bytes, got {pretty_bytes}"
+        );
+
+        // 2. --command returns full untruncated input_schema and full metadata
+        let single = super::list_extension_commands(&client, "big-ext", Some("cmd_0"), false)
+            .await
+            .unwrap();
+        let sd = single.data.unwrap();
+        assert_eq!(sd["commands"].as_array().unwrap().len(), 1);
+        let sfirst = &sd["commands"][0];
+        assert!(sfirst.get("input_schema").is_some());
+        assert!(sfirst.get("shell_example").is_some());
+        assert!(sfirst.get("contract_version").is_some());
+        assert!(sfirst.get("capability_source").is_some());
+
+        // 3. --all includes author-hidden commands and reports accurate counts
+        let all = super::list_extension_commands(&client, "big-ext", None, true)
+            .await
+            .unwrap();
+        assert_eq!(all.data.unwrap()["commands"].as_array().unwrap().len(), 6);
+        assert!(
+            all.message
+                .as_deref()
+                .is_some_and(|m| m.contains("6 command(s) (5 AI-invokable)")),
+            "{:?}",
+            all.message
+        );
+
+        // 4. --command missing returns error with available command names
+        let missing =
+            super::list_extension_commands(&client, "big-ext", Some("no_such_cmd"), false)
+                .await
+                .unwrap();
+        assert!(!missing.success);
+        let sug = missing.suggestion.unwrap_or_default();
+        assert!(sug.contains("cmd_0"), "{sug}");
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn compact_param_signature_formats_type_arrays_and_enums() {
+        let schema = json!({
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+                "mode": { "enum": ["fast", "accurate"] },
+                "label": { "type": ["string", "null"] },
+                "count": { "type": "integer" }
+            }
+        });
+        let sig = super::compact_param_signature(&schema);
+        assert!(sig.contains("mode*:enum"), "{sig}");
+        assert!(sig.contains("label:string|null"), "{sig}");
+        assert!(sig.contains("count:integer"), "{sig}");
+    }
+
+    #[tokio::test]
+    async fn list_extension_commands_non_compact_reports_author_hidden_count() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let cmds = json!([
+            { "id": "pub_cmd", "description": "Visible", "ai_exposed": true, "effect": "read", "input_schema": { "type": "object" } },
+            { "id": "priv_cmd", "description": "Hidden", "ai_exposed": false, "effect": "mutating", "input_schema": { "type": "object" } }
+        ]);
+        let body = json!({ "success": true, "data": cmds }).to_string();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+        let out = super::list_extension_commands(&client, "small-ext", None, false)
+            .await
+            .unwrap();
+        assert_eq!(out.data.unwrap()["commands"].as_array().unwrap().len(), 1);
+        assert!(
+            out.message
+                .as_deref()
+                .is_some_and(|m| m.contains("1 command(s) shown") && m.contains("1 author-hidden")),
+            "{:?}",
+            out.message
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_extension_commands_compacts_two_oversized_commands_and_truncates_desc() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut props = serde_json::Map::new();
+        for j in 0..40 {
+            props.insert(
+                format!("param_{j}"),
+                json!({
+                    "type": "number",
+                    "description": "Long schema description repeated across many parameters to exceed the 8 KB threshold"
+                }),
+            );
+        }
+        let long_desc = "x".repeat(160);
+        let cmds = json!([
+            {
+                "id": "cmd_a",
+                "description": long_desc,
+                "ai_exposed": true,
+                "effect": "mutating",
+                "input_schema": { "type": "object", "required": ["param_0"], "properties": props }
+            },
+            {
+                "id": "cmd_b",
+                "description": "Short description",
+                "ai_exposed": true,
+                "effect": "read",
+                "input_schema": { "type": "object", "properties": props }
+            }
+        ]);
+        let body = json!({ "success": true, "data": cmds }).to_string();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+        let out = super::list_extension_commands(&client, "two-big", None, false)
+            .await
+            .unwrap();
+        let d = out.data.unwrap();
+        assert_eq!(d["compact"], true);
+        let cmd_a = &d["commands"][0];
+        let desc = cmd_a["description"].as_str().unwrap();
+        assert_eq!(desc.chars().count(), 123);
+        assert!(desc.ends_with("..."));
+        assert!(
+            cmd_a["params"]
+                .as_str()
+                .unwrap()
+                .starts_with("param_0*:number, ")
+        );
+        assert!(cmd_a.get("input_schema").is_none());
+        assert!(cmd_a.get("shell_example").is_none());
+        assert!(cmd_a.get("capability_source").is_none());
+        assert!(cmd_a.get("ai_invokable").is_none());
         server.await.unwrap();
     }
 }
