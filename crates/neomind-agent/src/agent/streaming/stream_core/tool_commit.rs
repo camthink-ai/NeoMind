@@ -515,7 +515,7 @@ pub(super) fn run_tool_commit<'a>(
                             let mut result_value = output.prompt_value();
                             if was_dup {
                                 let advisory = serde_json::json!(
-                                    "you made this EXACT call (same tool + arguments) last round and it already succeeded — if you are verifying a change, state what changed; otherwise do NOT repeat it again"
+                                    "you made this EXACT call (same tool + arguments) last round and it already succeeded — if you are verifying a change, state what changed; otherwise do NOT repeat it again, and proceed directly to the next required action (such as any follow-up command returned in the result) or answer the user"
                                 );
                                 if let Some(obj) = result_value.as_object_mut() {
                                     obj.insert("_duplicate".into(), advisory);

@@ -151,8 +151,19 @@ pub(super) async fn init_turn_state(
         }
     }
     let has_user_images = matches!(&mode, InitialStreamMode::Multimodal { has_images: true });
-    let turn_loaded_skills =
-        std::sync::Arc::new(crate::toolkit::skill_tool::TurnLoadedSkills::new());
+    let prior_skill_authoring_pending = {
+        let st = internal_state.read().await;
+        crate::toolkit::skill_tool::TurnLoadedSkills::has_pending_skill_authoring_in_memory(
+            &st.memory,
+            &user_message,
+        )
+    };
+    let turn_loaded_skills = std::sync::Arc::new(
+        crate::toolkit::skill_tool::TurnLoadedSkills::for_turn_with_history(
+            &user_message,
+            prior_skill_authoring_pending,
+        ),
+    );
     let current_turn_id = internal_state.read().await.task_state.turn_count;
     {
         let (notices, sys_notes) = {

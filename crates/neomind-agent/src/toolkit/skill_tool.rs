@@ -27,11 +27,69 @@ pub type SkillLoadKey = (String, Option<String>);
 #[derive(Debug, Default)]
 pub struct TurnLoadedSkills {
     loaded: Mutex<HashSet<SkillLoadKey>>,
+    allow_skill_create: Option<bool>,
+    turn_user_message: Option<String>,
 }
 
 impl TurnLoadedSkills {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Construct a turn-scoped tracker bound to the current user message so
+    /// `skill(action="create")` is refused when the user asked for a platform
+    /// resource (e.g. a device or automation rule) rather than a Markdown skill guide.
+    pub fn for_turn(user_message: &str) -> Self {
+        Self::for_turn_with_history(user_message, false)
+    }
+
+    /// Like [`Self::for_turn`], additionally permitting `skill(action="create")`
+    /// when the immediately preceding user turn initiated a skill-authoring flow
+    /// that has not yet invoked `skill(action="create")` (e.g. multi-turn confirmation).
+    pub fn for_turn_with_history(user_message: &str, prior_skill_authoring_pending: bool) -> Self {
+        let allowed = prior_skill_authoring_pending
+            || crate::skills::distill::is_skill_authoring_request(user_message);
+        Self {
+            loaded: Mutex::new(HashSet::new()),
+            allow_skill_create: Some(allowed),
+            turn_user_message: Some(user_message.to_string()),
+        }
+    }
+
+    /// Return `true` if the immediately preceding user turn in `memory` asked to
+    /// author a skill and did not yet call `skill(action="create")`.
+    pub fn has_pending_skill_authoring_in_memory(
+        memory: &[crate::agent::types::AgentMessage],
+        current_user_message: &str,
+    ) -> bool {
+        let msgs = match memory.last() {
+            Some(last) if last.role == "user" && last.content.as_ref() == current_user_message => {
+                &memory[..memory.len() - 1]
+            }
+            _ => memory,
+        };
+        let Some(u_idx) = msgs.iter().rposition(|m| m.role == "user") else {
+            return false;
+        };
+        if !crate::skills::distill::is_skill_authoring_request(msgs[u_idx].content.as_ref()) {
+            return false;
+        }
+        let already_created = msgs[u_idx + 1..].iter().any(|m| {
+            m.tool_calls.as_deref().is_some_and(|calls| {
+                calls.iter().any(|tc| {
+                    tc.name == "skill"
+                        && tc.arguments.get("action").and_then(|v| v.as_str()) == Some("create")
+                })
+            })
+        });
+        !already_created
+    }
+
+    pub fn denied_user_message(&self) -> Option<String> {
+        if self.allow_skill_create != Some(false) {
+            return None;
+        }
+        Some(self.turn_user_message.clone().unwrap_or_default())
     }
 
     fn norm_section(section: Option<&str>) -> Option<String> {
@@ -911,6 +969,55 @@ impl Tool for SkillTool {
                 }
             }
             "create" => {
+                if let Some(user_msg) = TURN_LOADED_SKILLS
+                    .try_with(|t| t.denied_user_message())
+                    .ok()
+                    .flatten()
+                {
+                    let top_matches: Vec<String> = {
+                        let registry_guard = self.registry.read().await;
+                        let all: Vec<&skills::Skill> = registry_guard.list();
+                        if all.is_empty() || user_msg.trim().is_empty() {
+                            Vec::new()
+                        } else {
+                            let corpus: Vec<String> = all
+                                .iter()
+                                .copied()
+                                .map(skills::matcher::searchable_text)
+                                .collect();
+                            let index = skills::bm25::Bm25Index::build(corpus);
+                            let query_tokens = skills::bm25::tokenize(&user_msg);
+                            let mut scored: Vec<(String, f32)> = all
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .filter_map(|(i, s)| {
+                                    let b = Self::score_with_bm25_parts(
+                                        s,
+                                        &user_msg,
+                                        &index,
+                                        i,
+                                        &query_tokens,
+                                    );
+                                    (b.total > 0.0).then(|| (s.metadata.id.clone(), b.total))
+                                })
+                                .collect();
+                            scored.sort_by(|a, b| {
+                                b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            scored.into_iter().take(3).map(|(id, _)| id).collect()
+                        }
+                    };
+                    let denial = if top_matches.is_empty() {
+                        "Refused skill(action='create'): the user did NOT ask to author a Markdown skill guide. Use skill(action='search', query=...) or skill(action='load', id=...) to find an existing guide, then execute the actual platform CLI command via `shell`.".to_string()
+                    } else {
+                        format!(
+                            "Refused skill(action='create'): the user did NOT ask to author a Markdown skill guide. Load the relevant existing guide with skill(action='load', id=...) (top matches: {}), then execute the actual platform CLI command via `shell`.",
+                            top_matches.join(", ")
+                        )
+                    };
+                    return Ok(ToolOutput::error(denial));
+                }
                 let Some(content) = args["content"].as_str() else {
                     if let Some(req_id) =
                         args["id"].as_str().map(str::trim).filter(|s| !s.is_empty())
@@ -2430,5 +2537,106 @@ triggers:
             registry.read().await.get("ext-demo").is_some(),
             "in-memory extension skill must never be evicted by missing disk file"
         );
+    }
+
+    #[tokio::test]
+    async fn skill_create_guard_blocks_non_skill_turns_and_allows_authoring_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = SkillRegistry::new();
+        let ext_skill = crate::skills::parser::parse_skill(
+            r#"---
+id: ext-demo-sensor
+name: Demo Sensor Extension
+description: Read demo greenhouse humidity sensor readings and build calibration rules.
+triggers:
+  keywords: [greenhouse, humidity, 温室, 湿度]
+---
+# Demo Sensor
+Run `neomind extension invoke demo-sensor read`.
+"#,
+        )
+        .unwrap();
+        reg.register_extension_skills("demo-sensor", vec![ext_skill]);
+        let registry = Arc::new(RwLock::new(reg));
+        let tool = SkillTool::with_data_dir(registry.clone(), dir.path().to_path_buf());
+        let skill_md =
+            "---\nid: demo-user-guide\nname: Demo\ndescription: Demo guide\n---\n# Demo\n";
+
+        // 1. Non-authoring request blocks action=create and dynamically suggests matching installed skills
+        let blocked = with_turn_loaded_skills(
+            Arc::new(TurnLoadedSkills::for_turn("帮我配置温室湿度校准")),
+            tool.execute(serde_json::json!({ "action": "create", "content": skill_md })),
+        )
+        .await
+        .unwrap();
+        assert!(!blocked.success);
+        let err_msg = blocked.error.unwrap_or_default();
+        assert!(err_msg.contains("ext-demo-sensor"), "got: {err_msg}");
+        assert!(registry.read().await.get("demo-user-guide").is_none());
+
+        // 2. Explicit skill-authoring request must allow action=create
+        let allowed = with_turn_loaded_skills(
+            Arc::new(TurnLoadedSkills::for_turn("帮我把这次排查沉淀成一个技能")),
+            tool.execute(serde_json::json!({ "action": "create", "content": skill_md })),
+        )
+        .await
+        .unwrap();
+        assert!(allowed.success, "expected allow: {allowed:?}");
+        assert!(registry.read().await.get("demo-user-guide").is_some());
+
+        // 3. Direct TurnLoadedSkills::new() (no turn restriction) stays backward-compatible
+        let skill_md2 =
+            "---\nid: demo-unrestricted\nname: Demo2\ndescription: Demo2\n---\n# Demo2\n";
+        let compat = with_turn_loaded_skills(
+            Arc::new(TurnLoadedSkills::new()),
+            tool.execute(serde_json::json!({ "action": "create", "content": skill_md2 })),
+        )
+        .await
+        .unwrap();
+        assert!(compat.success, "expected compat allow: {compat:?}");
+
+        // 4. Multi-turn confirmation flow: prior turn requested a skill without calling create
+        let mem_pending = vec![
+            crate::agent::types::AgentMessage::user("帮我创建一个排查传感器的技能"),
+            crate::agent::types::AgentMessage::assistant("请问技能 ID 叫什么？"),
+            crate::agent::types::AgentMessage::user("ID 用 sensor-diag，直接保存"),
+        ];
+        assert!(TurnLoadedSkills::has_pending_skill_authoring_in_memory(
+            &mem_pending,
+            "ID 用 sensor-diag，直接保存"
+        ));
+        let skill_md3 = "---\nid: sensor-diag\nname: Sensor Diag\ndescription: Sensor diagnostics\n---\n# Diag\n";
+        let allowed_followup = with_turn_loaded_skills(
+            Arc::new(TurnLoadedSkills::for_turn_with_history(
+                "ID 用 sensor-diag，直接保存",
+                true,
+            )),
+            tool.execute(serde_json::json!({ "action": "create", "content": skill_md3 })),
+        )
+        .await
+        .unwrap();
+        assert!(
+            allowed_followup.success,
+            "expected multi-turn allow: {allowed_followup:?}"
+        );
+
+        // 5. Once prior turn already called skill(create), next unrelated turn blocks create
+        let mut assistant_created = crate::agent::types::AgentMessage::assistant("已创建");
+        assistant_created.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "c1".to_string(),
+            name: "skill".to_string(),
+            arguments: serde_json::json!({ "action": "create", "content": skill_md3 }),
+            result: None,
+            round: None,
+        }]);
+        let mem_done = vec![
+            crate::agent::types::AgentMessage::user("帮我创建一个排查传感器的技能"),
+            assistant_created,
+            crate::agent::types::AgentMessage::user("帮我配置温室湿度校准"),
+        ];
+        assert!(!TurnLoadedSkills::has_pending_skill_authoring_in_memory(
+            &mem_done,
+            "帮我配置温室湿度校准"
+        ));
     }
 }

@@ -54,6 +54,7 @@ pub(crate) struct NoToolObservation {
     pub soft_nudge_escalatable: bool,
     pub search_breaker_tripped: bool,
     pub unread_requested_files: Vec<String>,
+    pub unexecuted_cli_command: Option<String>,
 }
 
 fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
@@ -76,7 +77,7 @@ fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
     false
 }
 
-fn user_requests_plan_only_or_no_exec(user_message: &str) -> bool {
+pub(crate) fn user_requests_plan_only_or_no_exec(user_message: &str) -> bool {
     let lower = user_message.to_ascii_lowercase();
     [
         "不执行",
@@ -94,6 +95,34 @@ fn user_requests_plan_only_or_no_exec(user_message: &str) -> bool {
         "do not run",
         "do not call",
         "don't call",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+pub(crate) fn user_requests_howto_or_example(user_message: &str) -> bool {
+    let lower = user_message.to_ascii_lowercase();
+    [
+        "怎么用",
+        "如何使用",
+        "怎么创建",
+        "如何创建",
+        "怎么配置",
+        "如何配置",
+        "怎么写",
+        "如何写",
+        "命令示例",
+        "给个示例",
+        "给我示例",
+        "举个例子",
+        "命令是什么",
+        "how to",
+        "how do i",
+        "how would i",
+        "example command",
+        "sample command",
+        "command example",
+        "for example",
     ]
     .iter()
     .any(|kw| lower.contains(kw))
@@ -299,6 +328,142 @@ pub(crate) fn extract_unread_requested_files(
         unread.push(cand);
     }
     unread
+}
+
+fn normalize_cli_for_match(cmd: &str) -> String {
+    let stripped = cmd.trim().trim_start_matches("$ ").trim();
+    if let Ok(tokens) = crate::toolkit::shell::tokenize_neomind_command(stripped) {
+        return tokens.join(" ");
+    }
+    stripped
+        .split_whitespace()
+        .map(|tok| {
+            if tok.len() >= 2
+                && ((tok.starts_with('"') && tok.ends_with('"'))
+                    || (tok.starts_with('\'') && tok.ends_with('\'')))
+            {
+                &tok[1..tok.len() - 1]
+            } else {
+                tok
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn contains_cli_placeholder(cmd: &str) -> bool {
+    if cmd.contains("...") || cmd.contains('…') {
+        return true;
+    }
+    let bytes = cmd.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<'
+            && let Some(rel_end) = cmd[i + 1..].find('>')
+        {
+            let inner = &cmd[i + 1..i + 1 + rel_end];
+            if !inner.is_empty() && !inner.contains(char::is_whitespace) && !inner.contains('<') {
+                return true;
+            }
+            i += 1 + rel_end;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn push_inline_neomind_candidates(line: &str, candidates: &mut Vec<String>) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < bytes.len() && bytes[i] == b'`' {
+            i += 1;
+        }
+        // Skip multi-backtick runs (e.g. inline code fences or `` spans) so parity never corrupts.
+        if i - run_start != 1 {
+            continue;
+        }
+        let content_start = i;
+        let mut found_end = None;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                let close_start = i;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    i += 1;
+                }
+                if i - close_start == 1 {
+                    found_end = Some(close_start);
+                    break;
+                }
+                continue;
+            }
+            i += 1;
+        }
+        if let Some(end_idx) = found_end {
+            let span = line[content_start..end_idx].trim();
+            let span = span.strip_prefix("$ ").unwrap_or(span).trim();
+            if span.starts_with("neomind ") {
+                candidates.push(span.to_string());
+            }
+        }
+    }
+}
+
+/// Structurally extract the first valid, mutating `neomind ...` CLI command that
+/// the assistant wrote in fenced code blocks or inline backticks without having
+/// executed it in `executed_shell_commands`. Uses clap AST classification via
+/// `classify_shell_capability` — zero keyword heuristics.
+pub(crate) fn extract_unexecuted_mutating_neomind_command(
+    reply: &str,
+    executed_shell_commands: &[String],
+) -> Option<String> {
+    let executed_norm: std::collections::HashSet<String> = executed_shell_commands
+        .iter()
+        .map(|c| normalize_cli_for_match(c))
+        .collect();
+
+    let mut candidates: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for raw_line in reply.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            let line = trimmed.strip_prefix("$ ").unwrap_or(trimmed).trim();
+            if line.starts_with("neomind ") {
+                candidates.push(line.to_string());
+            }
+        } else {
+            push_inline_neomind_candidates(raw_line, &mut candidates);
+        }
+    }
+
+    for cand in candidates {
+        if contains_cli_placeholder(&cand) {
+            continue;
+        }
+        let cap = crate::toolkit::shell::classify_shell_capability(&cand);
+        if cap.read_only
+            || matches!(
+                cap.retry_policy,
+                crate::agent::task_continuity::RetryPolicy::Never
+            )
+        {
+            continue;
+        }
+        let norm = normalize_cli_for_match(&cand);
+        if !executed_norm.contains(&norm) {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -852,12 +1017,19 @@ pub(crate) fn decide_no_tool(
         && !obs.round_is_nudge
         && !obs.is_degenerate_output
         && !obs.search_breaker_tripped;
+    let unexecuted_cli_recovery = obs.unexecuted_cli_command.is_some()
+        && budget.iteration > 0
+        && !obs.round_is_nudge
+        && !obs.is_degenerate_output
+        && !obs.search_breaker_tripped
+        && !task.has_successful_mutations;
     let unfinished_signal =
         (task.has_active_unfinished_op && !obs.round_is_nudge && !obs.is_degenerate_output)
             || loop_abort_recovery
             || unexecuted_stub_recovery
             || escalated_soft_stub_recovery
-            || unread_file_recovery;
+            || unread_file_recovery
+            || unexecuted_cli_recovery;
 
     let foreshadow_slot_available = budget.foreshadow_continues < budget.max_foreshadow_continues
         || escalated_soft_stub_recovery;
@@ -900,6 +1072,15 @@ pub(crate) fn decide_no_tool(
                 Some(format!(
                     "You have not yet read the requested existing file(s): {}. Call `file_read` (or read them via `shell`) now — do not guess contents or substitute a directory listing.",
                     obs.unread_requested_files.join(", ")
+                )),
+            )
+        } else if unexecuted_cli_recovery {
+            (
+                "unexecuted_cli_command",
+                policy.native_tools,
+                Some(format!(
+                    "You wrote the command `{}` in your reply text instead of executing it. Run it now via the `shell` tool, or explain honestly if it cannot be executed.",
+                    obs.unexecuted_cli_command.as_deref().unwrap_or("")
                 )),
             )
         } else if escalated_soft_stub_recovery {
@@ -1025,6 +1206,7 @@ mod tests {
             soft_nudge_escalatable: false,
             search_breaker_tripped: false,
             unread_requested_files: Vec::new(),
+            unexecuted_cli_command: None,
         }
     }
 
@@ -1749,5 +1931,105 @@ mod tests {
                 "expected non-phatic: {msg:?}"
             );
         }
+    }
+
+    #[test]
+    fn extract_unexecuted_mutating_neomind_command_uses_clap_ast() {
+        let fenced =
+            "先执行注册命令：\n\n```\nneomind transform create --body-file \"/tmp/x.json\"\n```\n";
+        assert_eq!(
+            extract_unexecuted_mutating_neomind_command(fenced, &[]).as_deref(),
+            Some("neomind transform create --body-file \"/tmp/x.json\"")
+        );
+
+        let inline = "Run `neomind transform create --body-file \"/tmp/y.json\"` next.";
+        assert_eq!(
+            extract_unexecuted_mutating_neomind_command(inline, &[]).as_deref(),
+            Some("neomind transform create --body-file \"/tmp/y.json\"")
+        );
+
+        // Already executed (whitespace- and quote-normalized) is ignored.
+        let already = vec!["neomind  transform create --body-file /tmp/x.json".to_string()];
+        assert!(extract_unexecuted_mutating_neomind_command(fenced, &already).is_none());
+
+        // Read-only commands and invalid clap syntax are ignored.
+        let readonly = "```\nneomind device list\n```";
+        assert!(extract_unexecuted_mutating_neomind_command(readonly, &[]).is_none());
+        let invalid = "```\nneomind transform bogus --nope\n```";
+        assert!(extract_unexecuted_mutating_neomind_command(invalid, &[]).is_none());
+
+        // Inline backticks inside fenced non-shell blocks are ignored.
+        let js_template = "```js\nconst s = `neomind transform create --name x --scope global --code 'return 1'`;\n```";
+        assert!(extract_unexecuted_mutating_neomind_command(js_template, &[]).is_none());
+
+        // Placeholder commands are ignored.
+        let placeholder = "```\nneomind transform create --name \"<NAME>\" --scope device:<ID> --code \"return 1\"\n```";
+        assert!(extract_unexecuted_mutating_neomind_command(placeholder, &[]).is_none());
+        let ellipsis = "Run `neomind transform create --body-file ...` as an example.";
+        assert!(extract_unexecuted_mutating_neomind_command(ellipsis, &[]).is_none());
+
+        // Dollar-prompt prefix is stripped cleanly.
+        let with_prompt = "```sh\n$ neomind transform create --body-file \"/tmp/z.json\"\n```";
+        assert_eq!(
+            extract_unexecuted_mutating_neomind_command(with_prompt, &[]).as_deref(),
+            Some("neomind transform create --body-file \"/tmp/z.json\"")
+        );
+    }
+
+    #[test]
+    fn user_requests_howto_or_example_matches_guidance_queries_only() {
+        assert!(user_requests_howto_or_example("怎么创建一个 transform？"));
+        assert!(user_requests_howto_or_example("给我一个命令示例"));
+        assert!(user_requests_howto_or_example(
+            "How to create a transform via CLI?"
+        ));
+        assert!(!user_requests_howto_or_example("帮我创建一个检测猫的规则"));
+        assert!(!user_requests_howto_or_example(
+            "Create a transform for device 1010"
+        ));
+    }
+
+    #[test]
+    fn decide_no_tool_recovers_unexecuted_cli_command_only_before_mutations() {
+        let mut budget = default_budget();
+        budget.iteration = 1;
+
+        let mut obs = no_tool_obs();
+        obs.unexecuted_cli_command =
+            Some("neomind transform create --body-file \"/tmp/x.json\"".to_string());
+
+        let decision = decide_no_tool(&obs, &budget, &TaskStateView::default(), &default_policy());
+        match decision.action {
+            NextAction::ForceToolRound {
+                tool_choice,
+                directive,
+                reason,
+                ..
+            } => {
+                assert_eq!(reason, "unexecuted_cli_command");
+                assert_eq!(tool_choice, Some(ToolChoice::Required));
+                assert!(
+                    directive.contains("neomind transform create"),
+                    "{directive}"
+                );
+            }
+            other => panic!("expected ForceToolRound, got {other:?}"),
+        }
+
+        // Suppressed after a successful mutation or on a nudge round.
+        let mutated = TaskStateView {
+            has_successful_mutations: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_no_tool(&obs, &budget, &mutated, &default_policy()).action,
+            NextAction::Complete
+        );
+
+        obs.round_is_nudge = true;
+        assert_eq!(
+            decide_no_tool(&obs, &budget, &TaskStateView::default(), &default_policy()).action,
+            NextAction::Complete
+        );
     }
 }

@@ -1,7 +1,7 @@
 ---
 id: rule-management
 summary: Create, modify, and diagnose condition-triggered automation rules.
-not_for: [notification-channel setup (message-management), data conversion (transform-management), camera/image/vision detection/OCR/VLM/decision rules (use vision-hub build_device_rule -> transform create)]
+not_for: [notification-channel setup (message-management), data conversion or extension-backed processing pipelines (transform-management or the relevant extension skill)]
 name: Rule Management Guide
 aliases: [rule, rules]
 description: Use when the user wants to create or manage rules — conditions (comparison/range/logical), triggers, actions (notify/execute/trigger-agent), thresholds, enabling/disabling. Covers rule create/update/enable/disable even without saying 'rule' (e.g. '温度超过30就告警', '低于20发通知'). Includes 规则/告警/条件/阈值/自动化.
@@ -20,7 +20,7 @@ anti_triggers:
 
 # rule-management
 
-**Camera / image / vision detection rules** (detect objects, OCR, compare, VLM/System One decision on camera images): STOP — do NOT use `rule create`. Load the installed vision extension skill (e.g. `skill(action="load", id="ext-vision-hub-vision-hub")`) or invoke `neomind extension invoke vision-hub build_device_rule` → `neomind transform create` (vision rules are Transforms, not threshold Rules).
+**Extension-backed or passive data-processing rules** (derived formulas, media/vision/audio processing, or any workflow provided by an installed extension): STOP — do NOT use `rule create`. Search and load the relevant extension skill (`skill(action="search", query=...)`) or `transform-management` (these run as Transforms, not threshold Rules). When listing or modifying an existing rule and `neomind rule list` has no match, check `neomind transform list` as well.
 
 Ask vs inspect vs mutate: how-to / "how would I…" questions → answer with zero writes; inspect with `get`/`list`/`explain`/`history`/`test`; mutate only on an explicit create/update/enable/disable/delete request.
 Split intents: rename / notify text / frequency (`cooldown`/`for_duration`) are targeted updates; "why didn't it fire" is diagnosis (enabled → data → condition → cooldown/duration → channels) — do not rewrite the rule while diagnosing unless asked.

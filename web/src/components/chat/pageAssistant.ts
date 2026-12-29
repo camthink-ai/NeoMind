@@ -116,8 +116,8 @@ export function buildExtensionPageAssistant(
     : ''
 
   const systemPromptSuffix = isZh
-    ? `## 当前页面专注域：扩展页面「${title}」（${page.extension_id}）\n当前用户正在查看扩展「${page.extension_id}」的页面「${title}」（路由：${page.route}）。${descLine}\n当用户提到「这个页面 / 当前页面 / 这里」时，指的就是这个扩展页面。请优先结合该扩展的技能说明（SKILL.md）以及扩展命令（\`neomind extension status ${page.extension_id}\`、\`neomind extension invoke ${page.extension_id} <command>\`）来回答或执行操作。`
-    : `## Current page focus: extension page "${title}" (${page.extension_id})\nThe user is currently viewing the "${title}" page contributed by extension "${page.extension_id}" (route: ${page.route}).${descLine}\nWhen the user says "this page / here", they mean this extension page. Prioritize this extension's skill guidance (SKILL.md) and extension commands (\`neomind extension status ${page.extension_id}\`, \`neomind extension invoke ${page.extension_id} <command>\`) when answering or taking action.`
+    ? `## 当前页面专注域：扩展页面「${title}」（${page.extension_id}）\n当前用户正在查看扩展「${page.extension_id}」的页面「${title}」（路由：${page.route}）。${descLine}\n当用户提到「这个页面 / 当前页面 / 这里」时，指的就是这个扩展页面。若该扩展的技能说明（SKILL.md）已注入当前会话，请优先直接遵循其文档流程与参数格式执行操作，不要猜测 CLI 子命令或在已有示例时倾倒全部命令列表；若未注入或缺少具体参数定义，可调用 \`neomind extension commands ${page.extension_id}\` 或 \`neomind extension commands ${page.extension_id} --command <name>\`。`
+    : `## Current page focus: extension page "${title}" (${page.extension_id})\nThe user is currently viewing the "${title}" page contributed by extension "${page.extension_id}" (route: ${page.route}).${descLine}\nWhen the user says "this page / here", they mean this extension page. If this extension's SKILL.md guide is injected in this session, follow its documented workflow and parameter formats directly rather than guessing CLI subcommands or dumping full command lists; if absent or a specific parameter schema is missing, run \`neomind extension commands ${page.extension_id}\` or \`neomind extension commands ${page.extension_id} --command <name>\`.`
 
   const skillKeywords = Array.from(
     new Set(

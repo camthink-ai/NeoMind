@@ -742,6 +742,73 @@ pub struct LlmInterface {
     turn_timestamp: Arc<RwLock<Option<chrono::DateTime<chrono::Utc>>>>,
 }
 
+fn format_non_builtin_skills_catalog(
+    skills: &[&crate::skills::Skill],
+    pinned_ids: &[String],
+) -> String {
+    use crate::skills::types::SkillOrigin;
+
+    let mut items: Vec<&crate::skills::Skill> = skills
+        .iter()
+        .copied()
+        .filter(|s| {
+            matches!(
+                s.metadata.origin,
+                SkillOrigin::User | SkillOrigin::Extension
+            ) && !pinned_ids.iter().any(|p| p == &s.metadata.id)
+        })
+        .collect();
+    if items.is_empty() {
+        return String::new();
+    }
+    items.sort_by(|a, b| {
+        let rank = |origin: &SkillOrigin| match origin {
+            SkillOrigin::User => 0u8,
+            SkillOrigin::Extension => 1u8,
+            SkillOrigin::Builtin => 2u8,
+        };
+        rank(&a.metadata.origin)
+            .cmp(&rank(&b.metadata.origin))
+            .then_with(|| b.metadata.priority.cmp(&a.metadata.priority))
+            .then_with(|| a.metadata.id.cmp(&b.metadata.id))
+    });
+
+    const MAX_ENTRIES: usize = 8;
+    const MAX_DESC_CHARS: usize = 120;
+    let total = items.len();
+    let mut lines = vec![
+        "### Installed Extension & User Skills".to_string(),
+        "Load via `skill(action=\"load\", id=\"<id>\")` when a task matches:".to_string(),
+    ];
+    for skill in items.into_iter().take(MAX_ENTRIES) {
+        let raw_desc = if skill.metadata.summary.trim().is_empty() {
+            skill.metadata.description.as_str()
+        } else {
+            skill.metadata.summary.as_str()
+        };
+        let collapsed = raw_desc.split_whitespace().collect::<Vec<_>>().join(" ");
+        let desc = if collapsed.chars().count() > MAX_DESC_CHARS {
+            let mut s: String = collapsed.chars().take(MAX_DESC_CHARS).collect();
+            s.push_str("...");
+            s
+        } else {
+            collapsed
+        };
+        if desc.is_empty() {
+            lines.push(format!("- {}", skill.metadata.id));
+        } else {
+            lines.push(format!("- {}: {}", skill.metadata.id, desc));
+        }
+    }
+    if total > MAX_ENTRIES {
+        lines.push(format!(
+            "- ... (+{} more via skill search)",
+            total - MAX_ENTRIES
+        ));
+    }
+    lines.join("\n")
+}
+
 impl LlmInterface {
     /// Resolve the thinking control for a request.
     ///
@@ -2623,6 +2690,19 @@ impl LlmInterface {
                 let trimmed_state = state_snapshot.trim();
                 if !trimmed_state.is_empty() {
                     sections.push(trimmed_state.to_string());
+                }
+            }
+            if !crate::skills::disabled_by_env()
+                && let Some(registry) = self.skill_registry.read().await.clone()
+            {
+                let pinned_ids = self.pinned_skills.read().await.clone();
+                let catalog = {
+                    let guard = registry.read().await;
+                    let all_skills = guard.list();
+                    format_non_builtin_skills_catalog(&all_skills, &pinned_ids)
+                };
+                if !catalog.is_empty() {
+                    sections.push(catalog);
                 }
             }
             let boundary = crate::prompts::CapabilityIndex::boundary_rules();
@@ -5820,6 +5900,97 @@ mod tests {
                 .as_deref()
                 .is_none_or(|ctx| !ctx.contains("## Pinned Skill:")),
             "next turn without /skill must omit Pinned Skill from turn_context"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_builtin_skills_catalog_surfaces_in_turn_context_only() {
+        use crate::skills::types::{SkillCategory, SkillMetadata, SkillOrigin};
+        use crate::skills::{Skill, SkillRegistry};
+
+        let interface = LlmInterface::new(ChatConfig::default());
+        let mut registry = SkillRegistry::new();
+        // Builtin-only yields empty catalog (zero prompt delta).
+        let (sys_builtin, ctx_builtin) = interface
+            .assemble_prompt_parts(Some("hello"), None, false)
+            .await;
+        assert!(!sys_builtin.contains("### Installed Extension & User Skills"));
+        assert!(
+            ctx_builtin
+                .as_deref()
+                .is_none_or(|c| !c.contains("### Installed Extension & User Skills"))
+        );
+
+        // Add 2 user skills and 8 extension skills (10 total non-builtin).
+        registry
+            .add_user_skill(
+                "---\nid: usr-pinned\nname: UsrPinned\nsummary: Pinned user skill\ncategory: general\norigin: user\npriority: 80\n---\nBody",
+            )
+            .expect("user skill pinned");
+        registry
+            .add_user_skill(
+                "---\nid: usr-b\nname: UsrB\nsummary: Second user skill\ncategory: general\norigin: user\npriority: 50\n---\nBody",
+            )
+            .expect("user skill b");
+        for i in 0..8 {
+            let ext_id = format!("demo-ext-{i}");
+            let skill = Skill {
+                metadata: SkillMetadata {
+                    id: format!("ext-{ext_id}"),
+                    name: format!("Demo Ext {i}"),
+                    summary: format!("Demo extension summary {i}"),
+                    description: format!("Demo extension description {i}"),
+                    not_for: Vec::new(),
+                    aliases: Vec::new(),
+                    category: SkillCategory::Extension,
+                    origin: SkillOrigin::Extension,
+                    priority: 60 + i as u32,
+                    token_budget: 500,
+                    triggers: Default::default(),
+                    anti_triggers: Default::default(),
+                    source_extension_id: Some(ext_id.clone()),
+                },
+                body: "Body".to_string(),
+            };
+            registry.register_extension_skills(&ext_id, vec![skill]);
+        }
+
+        interface
+            .set_skill_registry(std::sync::Arc::new(tokio::sync::RwLock::new(registry)))
+            .await;
+        interface.set_pinned_skills(vec!["usr-pinned".into()]).await;
+
+        let (sys, ctx) = interface
+            .assemble_prompt_parts(Some("run demo"), None, false)
+            .await;
+        assert!(
+            !sys.contains("### Installed Extension & User Skills"),
+            "catalog must stay out of static messages[0]"
+        );
+        let ctx = ctx.expect("turn_context present");
+        assert!(
+            ctx.contains("### Installed Extension & User Skills"),
+            "{ctx}"
+        );
+        assert!(
+            !ctx.contains("- usr-pinned:"),
+            "pinned skill must be omitted: {ctx}"
+        );
+        assert!(ctx.contains("- usr-b: Second user skill"), "{ctx}");
+        assert!(
+            ctx.contains("- ext-demo-ext-7: Demo extension summary 7"),
+            "{ctx}"
+        );
+        assert!(
+            ctx.contains("(+1 more via skill search)"),
+            "expected remainder note for 9 unpinned non-builtin skills: {ctx}"
+        );
+        // User skill sorts before extension skill even with lower priority.
+        let usr_pos = ctx.find("- usr-b:").unwrap();
+        let ext_pos = ctx.find("- ext-demo-ext-7:").unwrap();
+        assert!(
+            usr_pos < ext_pos,
+            "user skills must sort ahead of extension skills"
         );
     }
 

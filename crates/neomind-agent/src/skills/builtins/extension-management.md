@@ -22,7 +22,7 @@ anti_triggers:
 
 Cover the full lifecycle: install (market or local `.nep`), configure, diagnose (status/logs), and operate (list/commands/invoke) — not marketplace-only.
 Inspect installed extensions and available packages. For install/update, use the intended package and verify compatibility, enablement and exposed commands/metrics.
-Selection for invoke: "what extensions / what can you do" → `neomind extension list` (do not `--search` for "extension capabilities"); concrete task → `neomind extension commands --search "<task>"` then paste hit `shell_example` `{command, params}`; known id+command → reuse invoke; full schema / `requires_schema_lookup` → `neomind extension commands <id>`. Do not invent sanitized chat-tool names as CLI subcommands.
+Selection for invoke: "what extensions / what can you do" → `neomind extension list` (do not `--search` for "extension capabilities"); concrete task → `neomind extension commands --search "<task>"` then paste hit `shell_example` `{command, params}`; known id+command → reuse invoke; full schema / `requires_schema_lookup` → `neomind extension commands <id> [--command <name>]` (compact overview by default; `--command <name>` for full JSON Schema). Do not invent sanitized chat-tool names as CLI subcommands.
 Do not confuse extension installation with skill loading or widget installation. Preserve configuration during upgrades and report restart/enable requirements.
 Verify extension status and actual command/metric results. Load installation, configuration, or diagnosis reference sections as needed.
 
@@ -32,7 +32,7 @@ Verify extension status and actual command/metric results. Load installation, co
 | `neomind extension list` | List installed extensions |
 | `neomind extension get <id>` | Show one extension's info (alias: `info`) |
 | `neomind extension commands --search "<task>"` | Rank AI-visible commands for a task (≤3; purpose + required params) |
-| `neomind extension commands <id>` | Machine-readable command schemas + invoke examples |
+| `neomind extension commands <id> [--command <name>]` | Compact command overview + parameter types (pass `--command <name>` for full JSON Schema) |
 | shell `{command:"neomind extension invoke <id> <command>", params:{…}}` | Run a command (prefer structured `params`; quoted `--params '{…}'` is CLI fallback) |
 | `neomind extension status <id>` | Extension health/status |
 | `neomind extension logs <id>` | Extension logs (debug crashes/errors) |

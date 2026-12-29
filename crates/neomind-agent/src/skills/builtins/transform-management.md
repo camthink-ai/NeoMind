@@ -88,7 +88,7 @@ const weather = extensions.invoke('weather', 'current', {city: 'Shanghai'});
 return {outdoor_temp: weather.temperature, indoor_temp: input}
 ```
 
-Extension calls are **pre-executed asynchronously** before your code runs — no async/await needed.
+Extension calls execute **live and synchronously on demand** when JS reaches that branch (up to 8 calls, 60s/call, 120s total) — no async/await needed.
 
 **Rules:**
 - Must use `return` to output the result
@@ -150,7 +150,7 @@ neomind transform data-sources
 
 **Workflow: Discover → Test → Create — then ACT, don't stop at discovery!**
 1. Run discovery commands above to learn actual field names
-2. `neomind transform test-code --code '...' --input '<actual_data>'` to verify
+2. `neomind transform test-code --code '...' --input '<actual_data>'` to verify (**Exception:** do NOT run `test-code` on extension-generated JS containing `extensions.invoke(...)` or runtime media variables — DryRun blocks extension calls and has no media payload; register it directly via `neomind transform create`!)
 3. **`neomind transform create --name ... --code ... --scope ...`** to save — THIS IS THE GOAL. Don't stop at step 1 or 2. The user wants a transform CREATED, not just explored.
 
 **⚠️ Common mistake: discovering field names then stopping without creating.** Once required input facts are known, test the code and create/update the requested transform. Discover additional facts only when necessary; report a blocker if testing fails.
@@ -255,6 +255,7 @@ neomind transform create --name 'Status Text' \
 
 ```bash
 # Uses extensions.invoke() to fetch external data and combine with device input
+# (DryRun blocks live extension calls and runtime media inputs — skip test-code for extension-generated JS that uses extensions.invoke / media inputs and register it directly!)
 neomind transform test-code --code 'const w = extensions.invoke("weather", "current", {city: "Shanghai"}); return {outdoor: w.temperature, indoor: input}' --input '{"value": 22}'
 
 neomind transform create --name 'Indoor vs Outdoor' \
@@ -271,7 +272,7 @@ After creating a transform, its output appears as a virtual metric. Use it in da
 # Discover available virtual metrics
 neomind transform metrics
 
-# Add to dashboard (transform output uses extension-metric binding)
+# Add to dashboard (use transform binding: transformId + metricId, NOT extensionMetric)
 # Prefer shell {command, params:[…]} — string flag is Human CLI fallback
 neomind dashboard add-components <DASHBOARD_ID> --components '[{
   "id": "t1",
@@ -279,9 +280,9 @@ neomind dashboard add-components <DASHBOARD_ID> --components '[{
   "title": "Battery Status",
   "position": {"x": 0, "y": 0, "w": 4, "h": 2},
   "data_source": {
-    "type": "extension-metric",
-    "extensionId": "transform",
-    "extensionMetric": "battery.health"
+    "type": "transform",
+    "transformId": "<TRANSFORM_ID>",
+    "metricId": "health"
   }
 }]'
 ```
