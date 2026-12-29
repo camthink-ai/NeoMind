@@ -379,64 +379,64 @@ pub fn unwrap_nested_shell_json_args(args: &mut Value) {
     {
         obj.insert("command".to_string(), cmd_val);
     }
-    let Some(first_cmd) = args.get("command").and_then(|v| v.as_str()) else {
-        return;
-    };
-    if !(first_cmd.trim().starts_with('{') && first_cmd.trim().ends_with('}')) {
-        return;
-    }
-    let snapshot = args.clone();
-    let mut unwrapped_any = false;
-    for _ in 0..MAX_UNWRAP_DEPTH {
-        let Some(raw_cmd) = args.get("command").and_then(|v| v.as_str()) else {
-            break;
-        };
-        let trimmed = raw_cmd.trim();
-        if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
-            break;
-        }
-        let Ok(Value::Object(mut nested)) = serde_json::from_str::<Value>(trimmed) else {
-            break;
-        };
-        let Some(inner_cmd) = nested
-            .remove("command")
-            .or_else(|| nested.remove("cmd"))
-            .and_then(|v| match v {
-                Value::String(s) => Some(s),
-                _ => None,
-            })
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        else {
-            break;
-        };
-        let Some(obj) = args.as_object_mut() else {
-            break;
-        };
-        unwrapped_any = true;
-        obj.insert("command".to_string(), Value::String(inner_cmd));
-        if obj.get("params").is_none_or(Value::is_null)
-            && let Some(inner_params) = nested.remove("params").filter(|v| !v.is_null())
-        {
-            obj.insert("params".to_string(), inner_params);
-        }
-        if obj.get("timeout").is_none_or(Value::is_null)
-            && let Some(inner_timeout) = nested.remove("timeout").filter(|v| !v.is_null())
-        {
-            obj.insert("timeout".to_string(), inner_timeout);
-        }
-        if obj.get("working_dir").is_none_or(Value::is_null)
-            && let Some(inner_wd) = nested.remove("working_dir").filter(|v| !v.is_null())
-        {
-            obj.insert("working_dir".to_string(), inner_wd);
-        }
-    }
-    if unwrapped_any
-        && args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .is_some_and(has_residual_nested_command_json)
+    if let Some(first_cmd) = args.get("command").and_then(|v| v.as_str())
+        && first_cmd.trim().starts_with('{')
+        && first_cmd.trim().ends_with('}')
     {
-        *args = snapshot;
+        let snapshot = args.clone();
+        let mut unwrapped_any = false;
+        for _ in 0..MAX_UNWRAP_DEPTH {
+            let Some(raw_cmd) = args.get("command").and_then(|v| v.as_str()) else {
+                break;
+            };
+            let trimmed = raw_cmd.trim();
+            if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+                break;
+            }
+            let Ok(Value::Object(mut nested)) = serde_json::from_str::<Value>(trimmed) else {
+                break;
+            };
+            let Some(inner_cmd) = nested
+                .remove("command")
+                .or_else(|| nested.remove("cmd"))
+                .and_then(|v| match v {
+                    Value::String(s) => Some(s),
+                    _ => None,
+                })
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            else {
+                break;
+            };
+            let Some(obj) = args.as_object_mut() else {
+                break;
+            };
+            unwrapped_any = true;
+            obj.insert("command".to_string(), Value::String(inner_cmd));
+            if obj.get("params").is_none_or(Value::is_null)
+                && let Some(inner_params) = nested.remove("params").filter(|v| !v.is_null())
+            {
+                obj.insert("params".to_string(), inner_params);
+            }
+            if obj.get("timeout").is_none_or(Value::is_null)
+                && let Some(inner_timeout) = nested.remove("timeout").filter(|v| !v.is_null())
+            {
+                obj.insert("timeout".to_string(), inner_timeout);
+            }
+            if obj.get("working_dir").is_none_or(Value::is_null)
+                && let Some(inner_wd) = nested.remove("working_dir").filter(|v| !v.is_null())
+            {
+                obj.insert("working_dir".to_string(), inner_wd);
+            }
+        }
+        if unwrapped_any
+            && args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .is_some_and(has_residual_nested_command_json)
+        {
+            *args = snapshot;
+        }
     }
+    super::extension_bind::unwrap_double_wrapped_shell_params(args);
 }

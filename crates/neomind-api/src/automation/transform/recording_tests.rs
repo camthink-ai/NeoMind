@@ -832,3 +832,116 @@ async fn legacy_record_without_output_roundtrips() {
     assert!(rec.output.is_none());
     assert_eq!(rec.automation_type, AutomationType::Transform);
 }
+
+#[tokio::test]
+async fn process_transform_preview_live_runs_extension_without_recording_history() {
+    let (engine, store, calls) = engine_with_counting_ext("live-preview-ext").await;
+    let t = legacy_extension_transform("live-preview-tf", "live-preview-ext");
+    let data = json!({"temperature": 25.5});
+
+    let out = engine
+        .process_transform_preview_live(&t, "sensor-1", &data)
+        .await
+        .expect("live preview succeeds");
+
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "live preview must invoke the extension"
+    );
+    assert!(!out.metrics.is_empty(), "live preview returns metrics");
+    assert!(
+        out.unverified.is_empty(),
+        "live preview marks nothing unverified"
+    );
+    let records = store.get_executions("live-preview-tf", 10).await.unwrap();
+    assert_eq!(
+        records.len(),
+        0,
+        "live preview must not write execution history"
+    );
+}
+
+#[tokio::test]
+async fn legacy_transform_without_origin_deserializes_to_none() {
+    let legacy = json!({
+        "id": "t-legacy",
+        "name": "Legacy",
+        "description": "",
+        "enabled": true,
+        "execution_count": 0,
+        "last_executed": null,
+        "created_at": 1700000000i64,
+        "updated_at": 1700000000i64,
+        "scope": "global",
+        "output_prefix": "transform"
+    });
+    let tf: TransformAutomation = serde_json::from_value(legacy).expect("legacy transform parses");
+    assert_eq!(tf.metadata.origin, None);
+}
+
+#[tokio::test]
+async fn execution_record_includes_device_duration_metrics_and_warnings() {
+    let (engine, store) = engine_with_store();
+    let t = js_transform("t-rich", "return { temp_f: input * 1.8 + 32 };");
+    let (result, records) = run_and_fetch(&engine, &store, &t).await;
+    assert!(result.is_ok());
+    assert_eq!(records.len(), 1);
+    let out = records[0].output.as_ref().expect("rich output written");
+    assert_eq!(out["device_id"], "sensor-1");
+    assert!(out["duration_ms"].as_u64().is_some());
+    assert_eq!(out["metric_count"], 1);
+    let metrics = out["metrics"].as_array().expect("metrics array present");
+    assert_eq!(metrics.len(), 1);
+    assert!(out["warnings"].is_array());
+
+    // Failure also records device_id and duration_ms alongside error text.
+    let tf_fail = js_transform("t-rich-fail", "throw new Error('fail-rich')");
+    let (fail_res, fail_records) = run_and_fetch(&engine, &store, &tf_fail).await;
+    assert!(fail_res.is_err());
+    assert_eq!(fail_records.len(), 1);
+    assert_eq!(fail_records[0].status, ExecutionStatus::Failed);
+    let fail_out = fail_records[0]
+        .output
+        .as_ref()
+        .expect("failure output metadata written");
+    assert_eq!(fail_out["device_id"], "sensor-1");
+    assert!(fail_out["duration_ms"].as_u64().is_some());
+    assert!(
+        fail_records[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("fail-rich")
+    );
+}
+
+#[tokio::test]
+async fn execution_log_metrics_preview_preserves_record_id_beyond_sixteen_metrics() {
+    let (engine, store) = engine_with_store();
+    let code = r#"
+        const out = {};
+        for (let i = 1; i <= 20; i++) {
+            out["m" + (i < 10 ? "0" + i : String(i))] = i;
+        }
+        out.last_record_id = "rec-trace-99";
+        return out;
+    "#;
+    let t = js_transform("t-trace-cap", code);
+    let (result, records) = run_and_fetch(&engine, &store, &t).await;
+    assert!(result.is_ok());
+    assert_eq!(records.len(), 1);
+    let out = records[0].output.as_ref().expect("rich output written");
+    assert_eq!(out["metric_count"], 21);
+    let metrics = out["metrics"].as_array().expect("metrics preview array");
+    assert_eq!(metrics.len(), 16);
+    assert!(
+        metrics.iter().any(|m| {
+            m["metric"]
+                .as_str()
+                .is_some_and(|name| name == "last_record_id" || name.ends_with(".last_record_id"))
+                && m["value"] == "rec-trace-99"
+        }),
+        "expected last_record_id to survive 16-metric preview cap, got: {metrics:?}"
+    );
+}

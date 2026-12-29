@@ -155,6 +155,7 @@ export function DeviceTransformsDialog({
           description: data.description,
           type: 'transform',
           enabled: data.enabled ?? true,
+          origin: 'user',
           definition,
         })
       }

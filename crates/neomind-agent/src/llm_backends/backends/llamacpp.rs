@@ -555,6 +555,36 @@ impl LlamaCppRuntime {
         }
     }
 
+    /// Apply grammar-constrained JSON `response_format` when no tools are active.
+    ///
+    /// llama.cpp converts both `json_schema` and `json_object` into a GBNF grammar
+    /// so small models (1B–3B) emit strictly valid JSON. On RKNN3 endpoints, omit
+    /// `json_schema` while preserving legacy `json_mode: Some(true)` → `json_object`.
+    fn apply_response_format(
+        &self,
+        req_body: &mut serde_json::Value,
+        params: &neomind_core::llm::backend::GenerationParams,
+        has_tools: bool,
+    ) {
+        if has_tools {
+            return;
+        }
+        if !self.is_rknn3
+            && let Some(ref schema) = params.json_schema
+        {
+            req_body["response_format"] = serde_json::json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "response",
+                    "strict": true,
+                    "schema": schema,
+                }
+            });
+        } else if params.json_mode == Some(true) {
+            req_body["response_format"] = serde_json::json!({"type": "json_object"});
+        }
+    }
+
     /// Check environment opt-in for verbatim `reasoning_content` replay
     /// (`NEOMIND_LLAMACPP_REPLAY_REASONING=1|true|yes`).
     fn env_replay_reasoning_content() -> bool {
@@ -901,12 +931,8 @@ impl LlmRuntime for LlamaCppRuntime {
             req_body["stop"] = serde_json::json!(stop);
         }
 
-        // Grammar-constrained JSON: llama.cpp converts json_object into a GBNF
-        // grammar so the sampled output is ALWAYS a valid JSON object. Small
-        // models (1B-3B) drift to `[key]: value` pseudo-formats without it.
-        if input.params.json_mode == Some(true) {
-            req_body["response_format"] = serde_json::json!({"type": "json_object"});
-        }
+        let has_tools = input.tools.as_deref().is_some_and(|t| !t.is_empty());
+        self.apply_response_format(&mut req_body, &input.params, has_tools);
 
         // Tools & tool_choice (must run before `think_grace_for_request` so
         // `chat_template_kwargs.enable_thinking = false` updates grace consistently
@@ -1205,6 +1231,9 @@ impl LlmRuntime for LlamaCppRuntime {
         if let Some(max_tokens) = max_tokens {
             req_body["max_tokens"] = serde_json::json!(max_tokens);
         }
+
+        let has_tools = input.tools.as_deref().is_some_and(|t| !t.is_empty());
+        self.apply_response_format(&mut req_body, &input.params, has_tools);
 
         // Tools & tool_choice (must precede `think_grace_for_request` because
         // forced tool_choice on llama-server disables thinking).
@@ -2246,6 +2275,90 @@ mod tests {
         );
         assert!(empty_g_body.get("id_slot").is_none());
         assert!(empty_g_body.get("grammar").is_none());
+
+        // apply_response_format: json_schema on standard llama-server
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "ok": { "type": "boolean" } },
+            "required": ["ok"],
+            "additionalProperties": false
+        });
+        let mut schema_body = serde_json::json!({});
+        make_rt(Some(2), false).apply_response_format(
+            &mut schema_body,
+            &GenerationParams {
+                json_mode: Some(true),
+                json_schema: Some(schema.clone()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(
+            schema_body["response_format"],
+            serde_json::json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "response",
+                    "strict": true,
+                    "schema": schema
+                }
+            })
+        );
+
+        // json_mode fallback without schema
+        let mut obj_body = serde_json::json!({});
+        make_rt(Some(2), false).apply_response_format(
+            &mut obj_body,
+            &GenerationParams {
+                json_mode: Some(true),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(
+            obj_body["response_format"],
+            serde_json::json!({"type": "json_object"})
+        );
+
+        // RKNN3 omits json_schema and falls back to json_object only when json_mode is true
+        let mut rk_schema_only = serde_json::json!({});
+        make_rt(Some(2), true).apply_response_format(
+            &mut rk_schema_only,
+            &GenerationParams {
+                json_schema: Some(schema.clone()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(rk_schema_only.get("response_format").is_none());
+
+        let mut rk_schema_and_mode = serde_json::json!({});
+        make_rt(Some(2), true).apply_response_format(
+            &mut rk_schema_and_mode,
+            &GenerationParams {
+                json_mode: Some(true),
+                json_schema: Some(schema.clone()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(
+            rk_schema_and_mode["response_format"],
+            serde_json::json!({"type": "json_object"})
+        );
+
+        // Active tools suppress response_format
+        let mut tool_body = serde_json::json!({});
+        make_rt(Some(2), false).apply_response_format(
+            &mut tool_body,
+            &GenerationParams {
+                json_mode: Some(true),
+                json_schema: Some(schema),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(tool_body.get("response_format").is_none());
     }
 
     #[test]

@@ -39,10 +39,11 @@ const TYPES: CtProvDeviceTypeRef[] = [
   {
     device_type: 'ne302_camera',
     ct_prov: {
+      model_code: 5,
       model_name: 'NE302',
       ap_ssid_families: ['NE302'],
       softap_default_host: '192.168.10.10',
-      supported_discovery: ['ap'],
+      supported_discovery: ['ble', 'ap'],
     },
   },
   {
@@ -93,6 +94,8 @@ describe('ct-prov DeviceTypes metadata resolution', () => {
     expect(modelNameFromCode(3, TYPES)).toBe('NE503')
     expect(modelNameFromCode(4, TYPES)).toBe('EK410')
     expect(modelNameFromCode(4)).toBe('EK410')
+    expect(modelNameFromCode(5, TYPES)).toBe('NE302')
+    expect(modelNameFromCode(5)).toBe('NE302')
     expect(modelNameFromBleName('EK410-603839', TYPES)).toBe('EK410')
     expect(modelNameFromBleName('EK410-603839')).toBe('EK410')
     expect(modelNameFromBleName('ek410_603839')).toBe('EK410')

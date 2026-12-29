@@ -45,6 +45,10 @@ pub(crate) struct ChatCompletionRequest {
     /// (OpenAI, Custom, GLM); others reject unknown fields so it's skipped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning_effort: Option<String>,
+    /// Optional structured output format (`{"type":"json_object"}` or
+    /// `{"type":"json_schema","json_schema":{"name":"response","strict":true,"schema":{...}}}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_format: Option<serde_json::Value>,
     /// DeepSeek thinking-mode toggle: `{"type":"enabled"|"disabled"}`.
     /// DeepSeek defaults thinking ON at `high` effort, so an explicit
     /// "disabled" is required to turn it off. Only emitted for DeepSeek.

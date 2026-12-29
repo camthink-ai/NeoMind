@@ -832,6 +832,8 @@ pub struct InstalledModel {
     /// Vision projector recorded on the manifest (file presence is checked
     /// at spawn — a deleted file degrades to text-only).
     pub mmproj: Option<MmprojFile>,
+    /// Minimum host RAM requirement (MB) from the registry/catalog (`0` = unknown).
+    pub min_ram_mb: u64,
     pub is_custom: bool,
 }
 
@@ -853,6 +855,7 @@ pub fn installed_model_any(mdir: &Path) -> Option<InstalledModel> {
             default_thinking: def.default_thinking,
             thinking_is_integral: def.thinking_is_integral,
             mmproj: manifest.mmproj,
+            min_ram_mb: def.min_ram_mb,
             is_custom: false,
         });
     }
@@ -928,6 +931,7 @@ pub fn installed_model_any(mdir: &Path) -> Option<InstalledModel> {
         // resolves registry ids and keeps their integral-thinking property.
         thinking_is_integral: false,
         mmproj: manifest.mmproj.clone(),
+        min_ram_mb: 0,
         is_custom: true,
         manifest,
     })
@@ -995,6 +999,11 @@ pub fn installed_model_by_id(mdir: &Path, id: &str) -> Option<InstalledModel> {
             .map(|d| d.thinking_is_integral)
             .unwrap_or(false),
         mmproj: manifest.mmproj.clone(),
+        min_ram_mb: cat
+            .as_ref()
+            .map(|c| c.min_ram_mb as u64)
+            .or_else(|| model_def(id).map(|d| d.min_ram_mb))
+            .unwrap_or(0),
         is_custom: true,
         manifest,
     })
@@ -1284,6 +1293,8 @@ pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, 
     let mut vision_weights: Vec<String> = Vec::new();
     let mut audio_rknns: Vec<String> = Vec::new();
     let mut tokenizers: Vec<String> = Vec::new();
+    let mut hf_tokenizers: Vec<String> = Vec::new();
+    let mut calibrations: Vec<String> = Vec::new();
     let mut embeds: Vec<String> = Vec::new();
     let mut ropes: Vec<String> = Vec::new();
 
@@ -1318,6 +1329,10 @@ pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, 
             }
         } else if lower.ends_with(".gguf") {
             tokenizers.push(name);
+        } else if lower == "tokenizer.json" {
+            hf_tokenizers.push(name);
+        } else if lower == "calibration.json" {
+            calibrations.push(name);
         } else if lower.ends_with(".bin") {
             embeds.push(name);
         } else if lower.ends_with(".safetensors") {
@@ -1344,13 +1359,20 @@ pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, 
     let weight = pick_preferred(weights, "model.weight", ".weight")
         .ok_or_else(|| format!("missing *.weight file in {}", dir.display()))?;
     let tokenizer = pick_preferred(tokenizers, "tokenizer.gguf", "tokenizer")
-        .ok_or_else(|| format!("missing tokenizer *.gguf in {}", dir.display()))?;
+        .or_else(|| pick_preferred(hf_tokenizers, "tokenizer.json", "tokenizer"))
+        .ok_or_else(|| {
+            format!(
+                "missing tokenizer *.gguf or tokenizer.json in {}",
+                dir.display()
+            )
+        })?;
     let embed = pick_preferred(embeds, "embed.bin", "embed")
         .ok_or_else(|| format!("missing embedding *.bin in {}", dir.display()))?;
     let rope = pick_preferred(ropes, "rope.safetensors", "rope");
     let vision = pick_preferred(vision_rknns, "vision.rknn", "vision");
     let vision_weight = pick_preferred(vision_weights, "vision.weight", "vision");
     let audio = pick_preferred(audio_rknns, "audio.rknn", "audio");
+    let calibration = pick_preferred(calibrations, "calibration.json", "calibration");
 
     let file_entry = |file_name: String, role: &str| -> ModelPackageFile {
         let size_bytes = std::fs::metadata(dir.join(&file_name))
@@ -1384,6 +1406,9 @@ pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, 
     }
     if let Some(audio_name) = audio {
         out.push(file_entry(audio_name, "audio"));
+    }
+    if let Some(cal_name) = calibration {
+        out.push(file_entry(cal_name, "calibration"));
     }
     Ok(out)
 }
@@ -3633,16 +3658,11 @@ async fn spawn_companion_server(
     // on NPU DDR (external PCIe = 0 MB host RAM needed; native /dev/rknpu3 = 512 MB).
     const COMPANION_HEADROOM_MB: u64 = 768;
     let need_mb = if installed.manifest.is_rknn3() {
-        if installed
-            .manifest
-            .device_id
-            .as_deref()
-            .is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
-        {
-            512
-        } else {
-            0
-        }
+        rknn3_companion_need_mb(
+            installed.manifest.device_id.as_deref(),
+            installed.min_ram_mb,
+            1024,
+        )
     } else {
         let weights_mb = metadata_len_mb(&installed.manifest.model_path(&mdir));
         let mmproj_mb = installed
@@ -3922,6 +3942,44 @@ fn is_rknn3_native_device(device_id: Option<&str>) -> bool {
     device_id.is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
 }
 
+/// Compute host RAM required (in MB) before spawning an RKNN3 companion server.
+/// - External PCIe coprocessors (e.g. RK1828) keep weights/KV in card DDR → `0 MB`.
+/// - Native `/dev/rknpu3` (e.g. RK3572) allocates dmabuf from host RAM, so honor the
+///   catalog/registry `min_ram_mb` when present, falling back to measured defaults.
+fn rknn3_companion_need_mb(
+    device_id: Option<&str>,
+    manifest_min_ram_mb: u64,
+    native_fallback_mb: u64,
+) -> u64 {
+    if !is_rknn3_native_device(device_id) {
+        return 0;
+    }
+    if manifest_min_ram_mb > 0 {
+        manifest_min_ram_mb
+    } else {
+        native_fallback_mb
+    }
+}
+
+/// Decide whether to pass `--keep-vision on` for an RKNN3 decision companion.
+/// - Non-native coprocessors (e.g. PCIe RK1828) keep vision resident in card DDR.
+/// - Native RK3572 shares host RAM; with `>= 1800 MB` available, keeping vision
+///   resident enables `shared_io=yes` (lower peak RSS: 1,315 MB vs 1,352 MB, and
+///   3.3x faster cold image encoding: 376 ms vs 1,233 ms).
+fn should_keep_rknn3_decision_vision(
+    has_vision: bool,
+    device_id: Option<&str>,
+    available_mb: u64,
+) -> bool {
+    if !has_vision {
+        return false;
+    }
+    if !is_rknn3_native_device(device_id) {
+        return true;
+    }
+    available_mb >= 1800
+}
+
 async fn spawn_decision_companion_server(
     data_dir: &Path,
     cfg: &BuiltinConfig,
@@ -3935,15 +3993,11 @@ async fn spawn_decision_companion_server(
 
     const DECISION_HEADROOM_MB: u64 = 512;
     let need_mb = if installed.manifest.is_rknn3() {
-        if is_rknn3_native_device(installed.manifest.device_id.as_deref()) {
-            384
-        } else {
-            // Non-native RKNN3 targets (e.g. PCIe RK1828) run in card DDR rather than
-            // host RAM: Intern-Decision-0.8B with keep_vision=on uses ~621 MB card DDR
-            // (leaving ~660 MB free alongside Spark-1.7B's 1280 MB free DDR; 4B main
-            // models leave tighter DDR headroom).
-            0
-        }
+        rknn3_companion_need_mb(
+            installed.manifest.device_id.as_deref(),
+            installed.min_ram_mb,
+            1280,
+        )
     } else {
         let mmproj_mb = installed
             .manifest
@@ -4019,10 +4073,14 @@ async fn spawn_decision_companion_server(
                     model_alias: installed.display_name.clone(),
                     thinking: false,
                     mode: Some("decision".to_string()),
-                    // Keep vision resident on RK1828 coprocessors (931 MB free DDR ->
-                    // 660 MB free, 3.3x faster multimodal: ~882ms vs ~2855ms); keep on-demand
-                    // off on 4GB RK3572 native hosts.
-                    keep_vision: has_vision && !is_rknn3_native_device(rk.device_id.as_deref()),
+                    // Keep vision resident on RK1828 coprocessors and on native RK3572
+                    // hosts with >= 1800 MB available RAM (`shared_io=yes` lowers peak RSS
+                    // and cuts cold vision encode by 3.3x); fall back to on-demand when tight.
+                    keep_vision: should_keep_rknn3_decision_vision(
+                        has_vision,
+                        rk.device_id.as_deref(),
+                        available_mb,
+                    ),
                     decision_temp: installed.temperature,
                 }),
             )
@@ -6305,6 +6363,35 @@ mod rknn3_tests {
     use super::*;
 
     #[test]
+    fn should_keep_rknn3_decision_vision_respects_device_and_ram() {
+        assert!(!should_keep_rknn3_decision_vision(
+            false,
+            Some("0001:11:00.0"),
+            4096
+        ));
+        assert!(should_keep_rknn3_decision_vision(
+            true,
+            Some("0001:11:00.0"),
+            512
+        ));
+        assert!(should_keep_rknn3_decision_vision(
+            true,
+            Some("native"),
+            1800
+        ));
+        assert!(should_keep_rknn3_decision_vision(
+            true,
+            Some(" Native "),
+            2400
+        ));
+        assert!(!should_keep_rknn3_decision_vision(
+            true,
+            Some("native"),
+            1799
+        ));
+    }
+
+    #[test]
     fn discover_rknn3_files_handles_spark_x26_naming_and_rejects_incomplete() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Spark-X2.6-1.7B-65536.rknn"), b"rknn").unwrap();
@@ -7234,5 +7321,35 @@ mod quant_override_tests {
 
         cfg.decision_enabled = false;
         assert_eq!(stop_managed_ports(&cfg), vec![29475]);
+    }
+
+    #[test]
+    fn rknn3_companion_need_mb_respects_native_and_catalog_floor() {
+        // External PCIe RK1828 (or unset device_id) runs in card DDR, not host RAM.
+        assert_eq!(rknn3_companion_need_mb(Some("0001:11:00.0"), 1536, 1280), 0);
+        assert_eq!(rknn3_companion_need_mb(Some("0001:11:00.0"), 0, 1024), 0);
+        assert_eq!(rknn3_companion_need_mb(None, 1536, 1280), 0);
+
+        // Native RK3572 honors catalog min_ram_mb when present.
+        assert_eq!(rknn3_companion_need_mb(Some("native"), 1152, 1024), 1152);
+        assert_eq!(rknn3_companion_need_mb(Some("native"), 1536, 1280), 1536);
+
+        // Native RK3572 falls back to measured defaults when min_ram_mb is missing.
+        assert_eq!(rknn3_companion_need_mb(Some("native"), 0, 1024), 1024);
+        assert_eq!(rknn3_companion_need_mb(Some(" NATIVE "), 0, 1280), 1280);
+
+        // 4 GB RK3572 coexistence math: VLM (1152) then Decision (1536) pass; tight RAM skips.
+        assert!(companion_ram_ok(
+            3400,
+            rknn3_companion_need_mb(Some("native"), 1152, 1024)
+        ));
+        assert!(companion_ram_ok(
+            2400,
+            rknn3_companion_need_mb(Some("native"), 1536, 1280)
+        ));
+        assert!(!companion_ram_ok(
+            900,
+            rknn3_companion_need_mb(Some("native"), 1536, 1280)
+        ));
     }
 }

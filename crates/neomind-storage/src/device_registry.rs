@@ -1480,13 +1480,14 @@ mod tests {
             ne302.builtin_version.is_some(),
             "seeded builtins carry their origin marker"
         );
+        let ne302_ct = ne302.ct_prov.as_ref().expect("ne302 ct_prov");
+        assert_eq!(ne302_ct.model_code, Some(5));
+        assert_eq!(ne302_ct.model_name.as_deref(), Some("NE302"));
         assert_eq!(
-            ne302
-                .ct_prov
-                .as_ref()
-                .and_then(|c| c.softap_default_host.as_deref()),
+            ne302_ct.softap_default_host.as_deref(),
             Some("192.168.10.10")
         );
+        assert!(ne302_ct.supported_discovery.iter().any(|d| d == "ble"));
 
         let ek410 = store.load_template("ek410_Eink").unwrap().unwrap();
         assert_eq!(ek410.device_type, "ek410_Eink");

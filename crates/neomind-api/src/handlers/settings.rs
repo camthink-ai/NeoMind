@@ -150,6 +150,7 @@ pub async fn llm_generate_handler(
             thinking_effort: None,
             max_context: None,
             json_mode: None, // prompt-test path — free-form output
+            json_schema: None,
             cache_prompt: Some(false),
             reasoning_budget: None,
             grammar: None,

@@ -29,6 +29,12 @@ pub struct CompleteRequest {
     /// Data URLs (`data:image/jpeg;base64,...`), internal `/api/images/...` paths, or HTTP URLs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// Request grammar-constrained JSON output (`json_object`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_mode: Option<bool>,
+    /// Optional JSON Schema object for strict structured output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_schema: Option<Value>,
 }
 
 /// Response payload from `llm_complete`.
@@ -817,5 +823,31 @@ mod tests {
             v,
             json!({ "role": "decision", "supports_completion": false })
         );
+    }
+
+    #[test]
+    fn test_complete_request_json_fields_serialization() {
+        let req_default = CompleteRequest {
+            message: "Describe".into(),
+            ..Default::default()
+        };
+        let v_default = serde_json::to_value(&req_default).unwrap();
+        assert!(v_default.get("json_mode").is_none());
+        assert!(v_default.get("json_schema").is_none());
+
+        let schema = json!({
+            "type": "object",
+            "properties": { "has_cat": { "type": "boolean" } },
+            "required": ["has_cat"]
+        });
+        let req_json = CompleteRequest {
+            message: "Inspect".into(),
+            json_mode: Some(true),
+            json_schema: Some(schema.clone()),
+            ..Default::default()
+        };
+        let v_json = serde_json::to_value(&req_json).unwrap();
+        assert_eq!(v_json["json_mode"], true);
+        assert_eq!(v_json["json_schema"], schema);
     }
 }

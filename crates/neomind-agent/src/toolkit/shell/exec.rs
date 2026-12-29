@@ -1466,6 +1466,11 @@ fn is_loop_write_or_output_flag(tok: &str) -> bool {
             | "--params-file"
             | "--param"
             | "--body"
+            | "--code"
+            | "-c"
+            | "--code-file"
+            | "--code-base64"
+            | "--origin"
             | "--components"
             | "--config"
             | "--input"
@@ -1484,6 +1489,10 @@ fn is_loop_write_or_output_flag(tok: &str) -> bool {
         || tok.starts_with("--params-file=")
         || tok.starts_with("--param=")
         || tok.starts_with("--body=")
+        || tok.starts_with("--code=")
+        || tok.starts_with("--code-file=")
+        || tok.starts_with("--code-base64=")
+        || tok.starts_with("--origin=")
         || tok.starts_with("--components=")
         || tok.starts_with("--config=")
         || tok.starts_with("--input=")
@@ -2072,6 +2081,11 @@ fn extract_mutating_domain_action_target(argv: &[String]) -> Option<(String, Str
                             | "--data"
                             | "--set"
                             | "--body"
+                            | "--code"
+                            | "-c"
+                            | "--code-file"
+                            | "--code-base64"
+                            | "--origin"
                             | "--components"
                             | "--config"
                             | "--input"

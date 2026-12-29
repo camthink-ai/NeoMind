@@ -80,6 +80,24 @@
   "executionHistory": "Execution History",
   "noHistory": "No execution history",
   "lastExecution": "Last Execution",
+  "transformOrigin": {
+    "all": "All Sources",
+    "label": "Origin",
+    "user": "User",
+    "agent": "AI Assistant",
+    "cli": "CLI",
+    "extension": "Extension"
+  },
+  "transformList": {
+    "emptyCode": "Empty code"
+  },
+  "transformHistory": {
+    "device": "Device",
+    "metricsCount": "{{count}} metric(s)",
+    "warningsCount": "{{count}} warning(s)",
+    "noOutput": "No metrics produced",
+    "refresh": "Refresh"
+  },
   "nextExecution": "Next Execution",
   "schedule": "Schedule",
   "description": "Description",

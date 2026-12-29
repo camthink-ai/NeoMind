@@ -323,6 +323,25 @@ impl TransformEngine {
             unverified,
         })
     }
+
+    /// Execute a single saved transform in live preview mode: allows real
+    /// synchronous `extensions.invoke(...)` calls (e.g. testing Vision Hub
+    /// rules against uploaded images) while deliberately skipping execution
+    /// history persistence, output registration, and event-bus publishing.
+    pub async fn process_transform_preview_live(
+        &self,
+        transform: &TransformAutomation,
+        device_id: &str,
+        raw_data: &Value,
+    ) -> Result<TransformResult> {
+        self.execute_transform_inner(
+            transform,
+            device_id,
+            raw_data,
+            TransformExecutionMode::Production,
+        )
+        .await
+    }
 }
 impl TransformEngine {
     /// Execute a single transform
@@ -346,18 +365,37 @@ impl TransformEngine {
 
         // Record execution history
         if let Some(ref store) = self.automation_store {
+            let ended_at = Utc::now().timestamp_millis();
+            let duration_ms = (ended_at - started_at).max(0);
             let (status, error, output) = match &result {
                 Ok(r) => {
                     // Output is ALWAYS written on success: metric_count 0
                     // makes "no output" explicit instead of collapsing into
                     // the same output=None a swallowed failure used to leave.
+                    let metrics_preview = build_metrics_preview(&r.metrics, 16);
+                    let warnings_preview: Vec<String> = r
+                        .warnings
+                        .iter()
+                        .take(10)
+                        .map(|w| truncate_log_str(w, 512))
+                        .collect();
                     let output = serde_json::json!({
+                        "device_id": device_id,
+                        "duration_ms": duration_ms,
                         "metric_count": r.metrics.len(),
                         "warning_count": r.warnings.len(),
+                        "metrics": metrics_preview,
+                        "warnings": warnings_preview,
                     });
                     (ExecutionStatus::Completed, None, Some(output))
                 }
-                Err(e) => (ExecutionStatus::Failed, Some(e.to_string()), None),
+                Err(e) => {
+                    let output = serde_json::json!({
+                        "device_id": device_id,
+                        "duration_ms": duration_ms,
+                    });
+                    (ExecutionStatus::Failed, Some(e.to_string()), Some(output))
+                }
             };
 
             let record = ExecutionRecord {
@@ -365,7 +403,7 @@ impl TransformEngine {
                 automation_id: transform.metadata.id.clone(),
                 automation_type: AutomationType::Transform,
                 started_at,
-                ended_at: Some(Utc::now().timestamp_millis()),
+                ended_at: Some(ended_at),
                 status,
                 error,
                 output,
@@ -377,6 +415,84 @@ impl TransformEngine {
         }
 
         result
+    }
+}
+
+fn is_trace_record_id_metric(metric: &str) -> bool {
+    metric == "record_id"
+        || metric == "last_record_id"
+        || metric.ends_with(".record_id")
+        || metric.ends_with(".last_record_id")
+}
+
+/// Build the execution-log metric preview (capped at `max_items`) while always
+/// preserving `.record_id` / `.last_record_id` traceability metrics even when
+/// multi-step pipelines emit more than 16 metrics.
+fn build_metrics_preview(metrics: &[TransformedMetric], max_items: usize) -> Vec<Value> {
+    if max_items == 0 || metrics.is_empty() {
+        return Vec::new();
+    }
+    let mut selected = vec![false; metrics.len()];
+    let mut used = 0usize;
+
+    // 1. Reserve slots for traceability record_id metrics first.
+    for (idx, m) in metrics.iter().enumerate() {
+        if used >= max_items {
+            break;
+        }
+        if is_trace_record_id_metric(&m.metric) {
+            selected[idx] = true;
+            used += 1;
+        }
+    }
+    // 2. Fill remaining slots with the earliest non-trace metrics.
+    for (idx, m) in metrics.iter().enumerate() {
+        if used >= max_items {
+            break;
+        }
+        if !selected[idx] && !is_trace_record_id_metric(&m.metric) {
+            selected[idx] = true;
+            used += 1;
+        }
+    }
+
+    metrics
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| selected[*idx])
+        .map(|(_, m)| {
+            serde_json::json!({
+                "metric": m.metric,
+                "value": compact_metric_value(&m.value),
+            })
+        })
+        .collect()
+}
+
+fn truncate_log_str(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}...")
+    } else {
+        collected
+    }
+}
+
+fn compact_metric_value(value: &MetricValue) -> Value {
+    match value {
+        MetricValue::Float(v) => serde_json::json!(v),
+        MetricValue::Integer(v) => serde_json::json!(v),
+        MetricValue::Boolean(v) => serde_json::json!(v),
+        MetricValue::String(s) => serde_json::json!(truncate_log_str(s, 160)),
+        MetricValue::Json(v) => {
+            let s = v.to_string();
+            if s.chars().count() > 160 {
+                serde_json::json!(truncate_log_str(&s, 160))
+            } else {
+                v.clone()
+            }
+        }
     }
 }
 impl TransformEngine {

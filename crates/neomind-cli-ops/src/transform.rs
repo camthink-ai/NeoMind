@@ -20,9 +20,15 @@ pub async fn list_transforms(client: &ApiClient) -> Result<CliResponse> {
     let summary: Vec<serde_json::Value> = transforms
         .iter()
         .map(|t| {
+            let desc = t
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| truncate_description(s, 160));
             json!({
                 "id": t.get("id").and_then(|v| v.as_str()).unwrap_or("?"),
                 "name": t.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)"),
+                "description": desc,
+                "origin": t.get("origin").cloned().unwrap_or(serde_json::Value::Null),
                 "scope": t.get("scope").cloned().unwrap_or(serde_json::Value::Null),
                 "output_prefix": t.get("output_prefix").cloned().unwrap_or(serde_json::Value::Null),
                 "enabled": t.get("enabled").cloned().unwrap_or(serde_json::Value::Null),
@@ -36,6 +42,16 @@ pub async fn list_transforms(client: &ApiClient) -> Result<CliResponse> {
         json!({ "total": total, "transforms": summary }),
         format!("{} transform(s) listed", total),
     ))
+}
+
+fn truncate_description(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars).collect();
+        out.push_str("...");
+        out
+    }
 }
 
 /// Helper: extract an array from API response, trying common nesting patterns.
@@ -265,7 +281,94 @@ fn invalid_scope_response(err: String) -> CliResponse {
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum DeviceScopeResolution {
+    ExactId,
+    UniqueMatch(String),
+    Ambiguous(Vec<String>),
+    NoMatch,
+}
+
+fn resolve_device_name_in_list(
+    candidate: &str,
+    devices: &[serde_json::Value],
+) -> DeviceScopeResolution {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return DeviceScopeResolution::NoMatch;
+    }
+    if devices.iter().any(|d| {
+        d.get("device_id")
+            .or_else(|| d.get("id"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id == trimmed)
+    }) {
+        return DeviceScopeResolution::ExactId;
+    }
+    let matches: Vec<String> = devices
+        .iter()
+        .filter(|d| {
+            d.get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(trimmed))
+        })
+        .filter_map(|d| {
+            d.get("device_id")
+                .or_else(|| d.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(String::from)
+        })
+        .collect();
+    match matches.len() {
+        0 => DeviceScopeResolution::NoMatch,
+        1 => DeviceScopeResolution::UniqueMatch(matches.into_iter().next().unwrap()),
+        _ => DeviceScopeResolution::Ambiguous(matches),
+    }
+}
+
+async fn resolve_device_scope(
+    client: &ApiClient,
+    scope_json: serde_json::Value,
+) -> std::result::Result<(serde_json::Value, Option<String>), CliResponse> {
+    let Some(candidate) = scope_json
+        .get("device")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+    else {
+        return Ok((scope_json, None));
+    };
+    let Ok(data) = client.get("/devices?limit=1000").await else {
+        return Ok((scope_json, None));
+    };
+    let Some(devices) = extract_list_array(&data, "devices") else {
+        return Ok((scope_json, None));
+    };
+    match resolve_device_name_in_list(&candidate, &devices) {
+        DeviceScopeResolution::UniqueMatch(real_id) => {
+            let note = format!(
+                "Resolved device name '{}' -> device_id '{}'.",
+                candidate, real_id
+            );
+            Ok((json!({ "device": real_id }), Some(note)))
+        }
+        DeviceScopeResolution::Ambiguous(ids) => Err(CliResponse::error(
+            format!(
+                "Device name '{}' matches multiple devices ({}). Specify the exact device_id via `--scope device:<device_id>`.",
+                candidate,
+                ids.join(", ")
+            ),
+            "AMBIGUOUS_DEVICE_NAME",
+        )),
+        DeviceScopeResolution::ExactId | DeviceScopeResolution::NoMatch => Ok((scope_json, None)),
+    }
+}
+
 /// Create a new transform
+#[allow(clippy::too_many_arguments)]
 pub async fn create_transform(
     client: &ApiClient,
     name: &str,
@@ -274,23 +377,31 @@ pub async fn create_transform(
     output_prefix: Option<&str>,
     description: Option<&str>,
     enabled: Option<bool>,
+    origin: Option<&str>,
 ) -> Result<CliResponse> {
-    let scope_json = match parse_transform_scope(scope) {
+    let raw_scope_json = match parse_transform_scope(scope) {
         Ok(v) => v,
         Err(e) => return Ok(invalid_scope_response(e)),
+    };
+    let (scope_json, scope_note) = match resolve_device_scope(client, raw_scope_json).await {
+        Ok(res) => res,
+        Err(resp) => return Ok(resp),
     };
     let definition = json!({
         "scope": scope_json,
         "js_code": js_code,
         "output_prefix": output_prefix.unwrap_or("transform"),
     });
-    let body = json!({
+    let mut body = json!({
         "name": name,
         "description": description.unwrap_or(""),
         "enabled": enabled.unwrap_or(true),
         "type": "transform",
         "definition": definition,
     });
+    if let Some(o) = origin.map(str::trim).filter(|s| !s.is_empty()) {
+        body["origin"] = json!(o);
+    }
     let data = client.post("/automations", &body).await?;
     let transform_id = data
         .get("automation")
@@ -308,12 +419,12 @@ pub async fn create_transform(
         })
         .unwrap_or("unknown")
         .to_string();
-    Ok(CliResponse::success(
-        data,
-        // Transforms only run passively when data flows — teach where to look
-        // and steer telemetry simulation away from transform create.
-        transform_created_message(&transform_id),
-    ))
+    let base_msg = transform_created_message(&transform_id);
+    let msg = match scope_note {
+        Some(note) => format!("{note} {base_msg}"),
+        None => base_msg,
+    };
+    Ok(CliResponse::success(data, msg))
 }
 
 /// Update transform
@@ -327,16 +438,24 @@ pub async fn update_transform(
     scope: Option<&str>,
     output_prefix: Option<&str>,
     enabled: Option<bool>,
+    origin: Option<&str>,
 ) -> Result<CliResponse> {
     let mut definition = json!({});
+    let mut scope_note = None;
     if let Some(code) = js_code {
         definition["js_code"] = json!(code);
     }
     if let Some(s) = scope {
-        match parse_transform_scope(s) {
-            Ok(v) => definition["scope"] = v,
+        let raw_scope_json = match parse_transform_scope(s) {
+            Ok(v) => v,
             Err(e) => return Ok(invalid_scope_response(e)),
-        }
+        };
+        let (resolved_scope, note) = match resolve_device_scope(client, raw_scope_json).await {
+            Ok(res) => res,
+            Err(resp) => return Ok(resp),
+        };
+        definition["scope"] = resolved_scope;
+        scope_note = note;
     }
     if let Some(op) = output_prefix {
         definition["output_prefix"] = json!(op);
@@ -351,6 +470,9 @@ pub async fn update_transform(
     if let Some(e) = enabled {
         body["enabled"] = json!(e);
     }
+    if let Some(o) = origin.map(str::trim).filter(|s| !s.is_empty()) {
+        body["origin"] = json!(o);
+    }
     if definition
         .as_object()
         .map(|o| !o.is_empty())
@@ -361,7 +483,11 @@ pub async fn update_transform(
     let resolved = resolve_transform_id(client, id).await?;
     let enc = encode_path_segment(&resolved);
     let data = client.put(&format!("/automations/{}", enc), &body).await?;
-    Ok(CliResponse::success(data, "Transform updated"))
+    let msg = match scope_note {
+        Some(note) => format!("{note} Transform updated"),
+        None => "Transform updated".to_string(),
+    };
+    Ok(CliResponse::success(data, msg))
 }
 
 /// Delete transform
@@ -563,5 +689,91 @@ mod tests {
             "{created}"
         );
         assert!(created.contains("neomind device write-metric"), "{created}");
+    }
+
+    #[test]
+    fn truncate_description_handles_short_and_multibyte_strings() {
+        assert_eq!(truncate_description("short", 160), "short");
+        let long_zh = "猫".repeat(165);
+        let truncated = truncate_description(&long_zh, 160);
+        assert!(truncated.ends_with("..."));
+        assert_eq!(truncated.chars().count(), 163);
+    }
+
+    #[test]
+    fn resolve_device_name_in_list_matches_unique_name_only() {
+        let devices = vec![
+            json!({ "device_id": "9999", "name": "1010" }),
+            json!({ "device_id": "dup1", "name": "CamA" }),
+            json!({ "device_id": "dup2", "name": "cama" }),
+        ];
+        // Exact ID stays untouched (ExactId)
+        assert_eq!(
+            resolve_device_name_in_list("9999", &devices),
+            DeviceScopeResolution::ExactId
+        );
+        // Unique display name resolves to device_id
+        assert_eq!(
+            resolve_device_name_in_list("1010", &devices),
+            DeviceScopeResolution::UniqueMatch("9999".to_string())
+        );
+        // Ambiguous returns candidate IDs; unknown returns NoMatch
+        assert_eq!(
+            resolve_device_name_in_list("CamA", &devices),
+            DeviceScopeResolution::Ambiguous(vec!["dup1".to_string(), "dup2".to_string()])
+        );
+        assert_eq!(
+            resolve_device_name_in_list("missing", &devices),
+            DeviceScopeResolution::NoMatch
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_device_scope_requests_limit_1000_and_errors_on_ambiguity() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let body = json!({
+            "success": true,
+            "data": {
+                "devices": [
+                    { "device_id": "d1", "name": "DupCam" },
+                    { "device_id": "d2", "name": "dupcam" }
+                ]
+            }
+        })
+        .to_string();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            req
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+        let err = super::resolve_device_scope(&client, json!({ "device": "DupCam" }))
+            .await
+            .expect_err("ambiguous name must fail");
+        assert!(!err.success);
+        let err_text = err.error.unwrap_or_default();
+        assert!(
+            err_text.contains("d1") && err_text.contains("d2"),
+            "{err_text}"
+        );
+
+        let req = server.await.unwrap();
+        assert!(
+            req.starts_with("GET /api/devices?limit=1000 "),
+            "expected limit=1000 query, got: {req}"
+        );
     }
 }

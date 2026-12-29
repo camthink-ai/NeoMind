@@ -403,6 +403,28 @@ pub(crate) const UNKNOWN_TOOL_FAILURE_KEY: &str = "__unknown_tool__";
 /// iterative fixes have breathing room while genuine thrashing still halts.
 pub(crate) const FAMILY_LOOP_BREAK_AFTER_FAILURES: u32 = 4;
 
+fn format_registered_tools_list(registered_tools: &[String]) -> String {
+    let mut names: Vec<&str> = registered_tools.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    if names.is_empty() {
+        "shell, file_read, file_write, file_edit, skill, memory, vision, image_edit, web_search, web_fetch, task".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// Immediate, unambiguous rejection returned on the first unregistered tool call
+/// so small models stop hallucinating schema field names or entity IDs as tools.
+pub(crate) fn unknown_tool_immediate_message(
+    requested_tool: &str,
+    registered_tools: &[String],
+) -> String {
+    let tools_list = format_registered_tools_list(registered_tools);
+    format!(
+        "Tool `{requested_tool}` does not exist (JSON field names, parameter names, and entity IDs are never tools). Use ONLY registered tools: [{tools_list}]. Pass NeoMind platform commands and structured parameters via `shell`."
+    )
+}
+
 /// Unknown-tool hallucination circuit breaker (pure, tested): after `failures >= limit`
 /// unregistered tool calls in one turn (even with changing hallucinated names),
 /// refuse immediately with the list of real registered tools.
@@ -415,15 +437,9 @@ pub(crate) fn unknown_tool_loop_break_message(
     if failures < limit {
         return None;
     }
-    let mut names: Vec<&str> = registered_tools.iter().map(String::as_str).collect();
-    names.sort_unstable();
-    let tools_list = if names.is_empty() {
-        "shell, file_read, file_write, file_edit, skill, memory, vision, image_edit, web_search, web_fetch, task".to_string()
-    } else {
-        names.join(", ")
-    };
+    let tools_list = format_registered_tools_list(registered_tools);
     Some(format!(
-        "LOOP BREAK: `{requested_tool}` is NOT a real tool — {failures} unregistered tool call(s) have already failed this turn. STOP inventing tool names from rule/device/entity IDs! Use ONLY registered tools: [{tools_list}]. For NeoMind platform actions (rules, devices, dashboards, channels, agents, settings), call `shell` with a `neomind ...` CLI command."
+        "LOOP BREAK: `{requested_tool}` is NOT a real tool — {failures} unregistered tool call(s) have already failed this turn. STOP inventing tool names from JSON field/parameter names or rule/device/entity IDs! Use ONLY registered tools: [{tools_list}]. For NeoMind platform actions (rules, devices, dashboards, channels, agents, settings), call `shell` with a `neomind ...` CLI command."
     ))
 }
 
@@ -540,6 +556,17 @@ mod tests {
         assert!(msg.contains("LOOP BREAK"), "{msg}");
         assert!(msg.contains("gh26-south-dry"), "{msg}");
         assert!(msg.contains("file_read, shell, skill"), "{msg}");
+        assert!(msg.contains("JSON field/parameter names"), "{msg}");
+    }
+
+    #[test]
+    fn unknown_tool_immediate_message_lists_registered_tools() {
+        let registered = vec!["shell".to_string(), "skill".to_string()];
+        let msg = unknown_tool_immediate_message("has_anomaly", &registered);
+        assert!(msg.contains("Tool `has_anomaly` does not exist"), "{msg}");
+        assert!(msg.contains("JSON field names, parameter names"), "{msg}");
+        assert!(msg.contains("[shell, skill]"), "{msg}");
+        assert!(msg.contains("`shell`"), "{msg}");
     }
 
     #[test]

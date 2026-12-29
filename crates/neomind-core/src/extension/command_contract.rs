@@ -802,6 +802,16 @@ fn normalize_value(schema: &Value, raw: &Value, path: &str) -> Result<Value, Str
                     "'{path}' is null but schema type is '{t}' (null not allowed)"
                 ));
             }
+            if t == "string" && (raw.is_array() || raw.is_object()) {
+                let has_string_constraint = ["enum", "pattern", "minLength", "maxLength"]
+                    .iter()
+                    .any(|k| schema.get(*k).is_some());
+                if !has_string_constraint {
+                    let coerced = Value::String(raw.to_string());
+                    validate_scalar(schema, &coerced, t, path)?;
+                    return Ok(coerced);
+                }
+            }
             validate_scalar(schema, raw, t, path)?;
             raw.clone()
         }
@@ -2852,6 +2862,41 @@ mod tests {
         });
         let err = validate_and_normalize(&schema, &json!({"city": "Xiamen", "x": 1})).unwrap_err();
         assert!(err.contains("boolean"), "got: {err}");
+    }
+
+    #[test]
+    fn unconstrained_string_normalizes_json_array_and_object() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "steps": {"type": "string"},
+                "range": {"type": "string"},
+                "state": {"type": "string"},
+                "mode": {"type": "string", "enum": ["a", "b"]},
+                "code": {"type": "string", "pattern": "^[a-z]+$"}
+            }
+        });
+        let out = validate_and_normalize(
+            &schema,
+            &json!({
+                "steps": [{"id": "s1"}],
+                "range": [0, 100],
+                "state": {"a": 1}
+            }),
+        )
+        .expect("unconstrained string should accept array/object");
+        assert_eq!(out["steps"], json!(r#"[{"id":"s1"}]"#));
+        assert_eq!(out["range"], json!("[0,100]"));
+        assert_eq!(out["state"], json!(r#"{"a":1}"#));
+
+        // Still reject numbers, booleans, null.
+        assert!(validate_and_normalize(&schema, &json!({"steps": 123})).is_err());
+        assert!(validate_and_normalize(&schema, &json!({"steps": true})).is_err());
+        assert!(validate_and_normalize(&schema, &json!({"steps": null})).is_err());
+
+        // Still reject array/object when string constraints are declared.
+        assert!(validate_and_normalize(&schema, &json!({"mode": ["a"]})).is_err());
+        assert!(validate_and_normalize(&schema, &json!({"code": {"k": "v"}})).is_err());
     }
 
     #[test]

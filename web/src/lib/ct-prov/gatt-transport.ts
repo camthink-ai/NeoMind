@@ -23,10 +23,23 @@ export class BleGattCtTransport implements ProvTransport {
   >()
   private started = false
   private closed = false
+  private disconnected = false
 
   constructor(channel: CtGattChannel) {
     this.channel = channel
     this.assembler = new FragmentAssembler(channel.mtu)
+  }
+
+  /**
+   * Immediately fail all in-flight requests when the underlying BLE link drops.
+   * Leaves `closed` false so `close()` still runs channel teardown cleanly.
+   */
+  notifyDisconnected(): void {
+    this.disconnected = true
+    for (const [, p] of this.pending) {
+      p.reject(new Error('Device disconnected'))
+    }
+    this.pending.clear()
   }
 
   /** Start D2C subscription + fragment pump. Call once after connect. */
@@ -57,8 +70,10 @@ export class BleGattCtTransport implements ProvTransport {
     opts?: { timeoutMs?: number },
   ): Promise<ProvResponse> {
     if (this.closed) throw new Error('BleGattCtTransport is closed')
+    if (this.disconnected) throw new Error('Device disconnected')
     if (!this.started) await this.start()
     if (this.closed) throw new Error('BleGattCtTransport is closed')
+    if (this.disconnected) throw new Error('Device disconnected')
     if (this.pending.has(request.id)) {
       throw new Error(`request id ${request.id} already in flight`)
     }
@@ -86,6 +101,7 @@ export class BleGattCtTransport implements ProvTransport {
     try {
       for (const frame of frames) {
         if (this.closed) throw new Error('BleGattCtTransport is closed')
+        if (this.disconnected) throw new Error('Device disconnected')
         await this.channel.writeC2d(frame)
       }
       return await Promise.race([

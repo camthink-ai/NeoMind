@@ -241,6 +241,7 @@ mod tests {
             api_base: Some(format!("http://{addr}/api")),
             api_key: Some(api_key),
             output_format: Some(neomind_cli_ops::types::OutputFormat::Json),
+            caller_origin: None,
         };
         let get_cli = neomind_cli_ops::dispatch::dispatch_with_context(
             &[

@@ -103,6 +103,8 @@ pub struct DispatchContext {
     /// Explicit output format.
     /// When `None`, falls back to `NEOMIND_JSON` (`Json` if set, else `Human`).
     pub output_format: Option<OutputFormat>,
+    /// Optional caller origin (e.g. `"agent"` for in-process AI ShellTool calls).
+    pub caller_origin: Option<String>,
 }
 
 impl DispatchContext {
@@ -116,6 +118,7 @@ impl DispatchContext {
             } else {
                 None
             },
+            caller_origin: None,
         }
     }
 
@@ -550,6 +553,8 @@ async fn redirect_extension_commands_help(
         ExtensionCommand::Commands {
             id: Some(id.to_string()),
             search: None,
+            command: None,
+            all: false,
         },
         ctx,
     )
@@ -825,6 +830,7 @@ mod tests {
             api_base: Some("http://127.0.0.1:9/test-api".to_string()),
             api_key: None,
             output_format: Some(OutputFormat::Json),
+            caller_origin: None,
         };
         let result = dispatch_with_context(&argv(&["device", "list"]), &ctx).await;
 
@@ -926,11 +932,13 @@ mod tests {
             api_base: Some(format!("http://{addr_a}/api")),
             api_key: Some("nmk_caller_a".to_string()),
             output_format: Some(OutputFormat::Json),
+            caller_origin: None,
         };
         let ctx_b = DispatchContext {
             api_base: Some(format!("http://{addr_b}/api")),
             api_key: Some("nmk_caller_b".to_string()),
             output_format: Some(OutputFormat::Json),
+            caller_origin: None,
         };
 
         let argv_a = argv(&["extension", "get", "ext-a"]);
@@ -1003,6 +1011,7 @@ mod tests {
             api_base: Some(format!("http://{addr}/api")),
             api_key: Some("nmk_ext_test".to_string()),
             output_format: Some(OutputFormat::Json),
+            caller_origin: None,
         };
 
         let get_resp = dispatch_with_context(&argv(&["extension", "get", "weather-v2"]), &ctx)

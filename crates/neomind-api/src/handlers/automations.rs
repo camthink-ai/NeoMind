@@ -31,6 +31,8 @@ pub struct AutomationFilter {
     pub enabled: Option<bool>,
     /// Search in name/description
     pub search: Option<String>,
+    /// Filter by creation origin (e.g. "user", "agent", "cli", "extension", "extension:vision-hub")
+    pub origin: Option<String>,
     /// Pagination: limit number of results (default: 50, max: 1000)
     pub limit: Option<usize>,
     /// Pagination: skip N results (default: 0)
@@ -101,6 +103,9 @@ pub struct AutomationDto {
     pub created_at: i64,
     /// Updated at timestamp
     pub updated_at: i64,
+    /// Creation origin (e.g. "user", "agent", "cli", "extension:vision-hub")
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// Request body for analyzing intent.
@@ -123,12 +128,36 @@ pub struct CreateAutomationRequest {
     /// Whether to enable immediately
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Optional creation origin (e.g. "user", "agent", "cli", "extension:vision-hub")
+    #[serde(default)]
+    pub origin: Option<String>,
     /// Automation definition (transform or rule)
     pub definition: Value,
 }
 
 fn default_enabled() -> bool {
     true
+}
+
+fn normalize_origin(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?.trim().to_string();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(128).collect())
+}
+
+/// Resolve the effective creation origin for filtering, matching the frontend:
+/// legacy transforms without an explicit `origin` whose description contains
+/// `[vision-hub]` are classified as `extension:vision-hub`.
+fn effective_transform_origin(a: &TransformAutomation) -> Option<String> {
+    normalize_origin(a.metadata.origin.clone()).or_else(|| {
+        if a.metadata.description.contains("[vision-hub]") {
+            Some("extension:vision-hub".to_string())
+        } else {
+            None
+        }
+    })
 }
 
 /// Request body for updating an automation.
@@ -142,6 +171,9 @@ pub struct UpdateAutomationRequest {
     pub definition: Option<Value>,
     /// Enabled status
     pub enabled: Option<bool>,
+    /// Optional updated creation origin
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// Request body for enabling/disabling an automation.
@@ -165,6 +197,7 @@ impl From<Automation> for AutomationDto {
             complexity: transform.complexity_score(),
             created_at: transform.metadata.created_at,
             updated_at: transform.metadata.updated_at,
+            origin: transform.metadata.origin.clone(),
         }
     }
 }
@@ -216,6 +249,22 @@ pub async fn list_automations_handler(
                 && a.is_enabled() != enabled
             {
                 return false;
+            }
+
+            // Filter by creation origin
+            if let Some(target_raw) = normalize_origin(filter.origin.clone()) {
+                let target = target_raw.to_ascii_lowercase();
+                let actual = effective_transform_origin(a).map(|s| s.to_ascii_lowercase());
+                let matched = match target.as_str() {
+                    "extension" => actual
+                        .as_deref()
+                        .is_some_and(|o| o.starts_with("extension:")),
+                    "user" => actual.is_none() || actual.as_deref() == Some("user"),
+                    _ => actual.as_deref() == Some(target.as_str()),
+                };
+                if !matched {
+                    return false;
+                }
             }
 
             // Search in name/description
@@ -344,6 +393,13 @@ pub async fn create_automation_handler(
     let mut definition = req.definition.clone();
 
     // Ensure id and timestamps are set
+    let req_origin = normalize_origin(req.origin).or_else(|| {
+        definition
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .and_then(|s| normalize_origin(Some(s)))
+    });
     if let Some(obj) = definition.as_object_mut() {
         obj.insert("id".to_string(), json!(id));
         obj.insert("name".to_string(), json!(req.name));
@@ -351,6 +407,9 @@ pub async fn create_automation_handler(
         obj.insert("enabled".to_string(), json!(req.enabled));
         obj.insert("created_at".to_string(), json!(now));
         obj.insert("updated_at".to_string(), json!(now));
+        if let Some(origin) = req_origin {
+            obj.insert("origin".to_string(), json!(origin));
+        }
     }
 
     // Parse transform from definition
@@ -363,6 +422,18 @@ pub async fn create_automation_handler(
             )));
         }
     };
+
+    // Reject empty transform JS unless structured operations are provided.
+    let has_ops = automation
+        .operations
+        .as_ref()
+        .is_some_and(|ops| !ops.is_empty());
+    let js_trimmed = automation.js_code.as_deref().map(str::trim).unwrap_or("");
+    if !has_ops && js_trimmed.is_empty() {
+        return Err(ErrorResponse::bad_request(
+            "Transform JS code cannot be empty and was NOT saved. Provide non-empty js_code (or operations).",
+        ));
+    }
 
     // Syntax-check JS code at create time: broken code used to be accepted
     // with a success response and only failed later at execution (CLI
@@ -449,6 +520,17 @@ pub async fn update_automation_handler(
     if let Some(enabled) = req.enabled {
         updated.metadata.enabled = enabled;
     }
+    let updated_origin = normalize_origin(req.origin).or_else(|| {
+        req.definition
+            .as_ref()
+            .and_then(|d| d.get("origin"))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .and_then(|s| normalize_origin(Some(s)))
+    });
+    if let Some(origin) = updated_origin {
+        updated.metadata.origin = Some(origin);
+    }
 
     // Merge definition fields if provided
     let mut js_code_touched = false;
@@ -486,6 +568,18 @@ pub async fn update_automation_handler(
     updated.metadata.updated_at = chrono::Utc::now().timestamp();
 
     // Save the updated automation
+    // Reject wiping JS code to empty unless structured operations exist.
+    let has_ops = updated
+        .operations
+        .as_ref()
+        .is_some_and(|ops| !ops.is_empty());
+    let js_trimmed = updated.js_code.as_deref().map(str::trim).unwrap_or("");
+    if js_code_touched && !has_ops && js_trimmed.is_empty() {
+        return Err(ErrorResponse::bad_request(
+            "Transform JS code cannot be empty and was NOT saved. Provide non-empty js_code.",
+        ));
+    }
+
     // Same create-time syntax check on the update path — but ONLY for code
     // this request actually wrote (see js_code_touched).
     if js_code_touched
@@ -712,7 +806,8 @@ pub async fn get_automations_executions_handler(
     let limit = params
         .get("limit")
         .and_then(|l| l.parse::<usize>().ok())
-        .unwrap_or(10);
+        .unwrap_or(10)
+        .clamp(1, 200);
 
     match store.get_executions(&id, limit).await {
         Ok(executions) => ok(json!({
@@ -853,6 +948,11 @@ pub struct ProcessDataRequest {
     /// Timestamp of the data (defaults to now)
     #[serde(default = "default_timestamp")]
     pub timestamp: i64,
+    /// Preview mode only (`POST /transforms/:id/test`): when `true`, allows live
+    /// synchronous `extensions.invoke(...)` calls (e.g. testing Vision Hub rules
+    /// on uploaded frames) WITHOUT writing execution history or publishing events.
+    #[serde(default)]
+    pub live_extensions: bool,
 }
 
 fn default_timestamp() -> i64 {
@@ -952,7 +1052,7 @@ pub async fn process_data_handler(
     ),
     request_body = ProcessDataRequest,
     responses(
-        (status = 200, description = "Dry-run of the saved transform against sample input (no execution history, no output registration)"),
+        (status = 200, description = "Preview execution of the saved transform against sample input. Defaults to pure dry-run; when `live_extensions: true`, executes real synchronous extension calls (which may trigger extension side effects) while skipping execution history persistence, output registration, and event-bus publishing."),
         (status = 404, description = "Not found"),
     )
 )]
@@ -986,6 +1086,37 @@ pub async fn test_transform_handler(
             )));
         }
     };
+
+    if req.live_extensions {
+        let effective_device_id = if !req.device_id.trim().is_empty() {
+            req.device_id.clone()
+        } else {
+            match &transform.scope {
+                crate::automation::types::TransformScope::Device(d) => d.clone(),
+                _ => "playground-test".to_string(),
+            }
+        };
+        let started = std::time::Instant::now();
+        let result = transform_engine
+            .process_transform_preview_live(&transform, &effective_device_id, &req.data)
+            .await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        return match result {
+            Ok(transform_result) => ok(json!({
+                "transform_id": id,
+                "metrics": transform_result.metrics,
+                "count": transform_result.metrics.len(),
+                "warnings": transform_result.warnings,
+                "unverified": transform_result.unverified,
+                "duration_ms": duration_ms,
+                "live_extensions": true,
+            })),
+            Err(e) => Err(ErrorResponse::internal(format!(
+                "Transform live test failed: {}",
+                e
+            ))),
+        };
+    }
 
     // Dry-run: no execution-history row and no output registration. The
     // production path (process_device_data) does both — a preview calling

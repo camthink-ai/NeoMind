@@ -160,6 +160,7 @@ pub async fn execute_extension_command_handler(
 
     // Publish ExtensionOutput events for agent triggers and dashboard subscriptions
     publish_extension_metrics_safe(&state, &id, &result).await;
+    publish_extension_data_changed(&state, &id, &req.command, prepared.contract.effect);
 
     ok(json!({
         "operation_id": prepared.operation_id,
@@ -279,6 +280,7 @@ pub async fn invoke_extension_handler(
     };
 
     publish_extension_metrics_safe(&state, &id, &result).await;
+    publish_extension_data_changed(&state, &id, &req.command, prepared.contract.effect);
 
     ok(serde_json::json!({
         "extension_id": id,
@@ -294,6 +296,33 @@ pub async fn invoke_extension_handler(
         "result": result,
         "timestamp": chrono::Utc::now().to_rfc3339(),
     }))
+}
+
+/// Emit a lightweight `extension-data` DataChanged event after mutating
+/// extension commands so mounted extension UIs refresh in place without
+/// triggering `extensions-changed` UMD reloads. Read-only queries never emit.
+fn publish_extension_data_changed(
+    state: &ServerState,
+    extension_id: &str,
+    command: &str,
+    effect: neomind_core::extension::CommandEffect,
+) {
+    if effect == neomind_core::extension::CommandEffect::ReadOnly {
+        return;
+    }
+    let Some(bus) = state.core.event_bus.clone() else {
+        return;
+    };
+    let path = format!("/api/extensions/{extension_id}/command/{command}");
+    let event = neomind_core::NeoMindEvent::DataChanged {
+        domain: "extension-data".to_string(),
+        method: "POST".to_string(),
+        path,
+        timestamp: chrono::Utc::now().timestamp_millis(),
+    };
+    tokio::spawn(async move {
+        bus.publish(event).await;
+    });
 }
 
 /// Resolve persisted AI toggles from the **shared** extension store.

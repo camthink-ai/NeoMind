@@ -72,7 +72,76 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
     if !(lower.contains("skill") || trimmed.contains("技能")) {
         return false;
     }
-    const EXCLUDED: &[&str] = &[
+    const SKILL_NON_CREATE_EXCLUDED: &[&str] = &[
+        "列出技能",
+        "list skills",
+        "删除技能",
+        "delete skill",
+        "remove skill",
+        "查看技能",
+        "load skill",
+        "加载技能",
+    ];
+    if SKILL_NON_CREATE_EXCLUDED
+        .iter()
+        .any(|ex| lower.contains(ex) || trimmed.contains(ex))
+    {
+        return false;
+    }
+
+    let has_transform_phrase = [
+        "distill",
+        "turn this into",
+        "turn it into",
+        "save as a skill",
+        "save as skill",
+        "into a skill",
+        "into a custom skill",
+        "into a reusable",
+        "提炼",
+        "沉淀",
+        "保存为技能",
+        "保存为一个技能",
+        "保存成技能",
+        "保存成一个技能",
+        "总结为技能",
+        "总结为一个技能",
+        "总结成技能",
+        "总结成一个技能",
+        "整理为技能",
+        "整理成技能",
+        "整理成一个技能",
+    ]
+    .iter()
+    .any(|p| lower.contains(p) || trimmed.contains(p));
+    if has_transform_phrase {
+        return true;
+    }
+
+    let trimmed_end = trimmed.trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '。' | '！' | '!' | '.' | '？' | '?' | '吧' | '呢' | '啊' | '呀'
+            )
+    });
+    let has_explicit_skill_object = [
+        "create a skill",
+        "write a skill",
+        "author a skill",
+        "new skill",
+        "build a skill",
+        "draft a skill",
+        "save a skill",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+        || (["写一个", "写个", "编写一个", "创建一个", "新建一个", "新建"]
+            .iter()
+            .any(|v| trimmed.contains(v))
+            && trimmed_end.ends_with("技能"));
+
+    const OTHER_RESOURCE_EXCLUDED: &[&str] = &[
         "install extension",
         "create extension",
         "build extension",
@@ -89,18 +158,11 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
         "ai agent",
         "定时agent",
         "定时代理",
-        "列出技能",
-        "list skills",
-        "删除技能",
-        "delete skill",
-        "remove skill",
-        "查看技能",
-        "load skill",
-        "加载技能",
     ];
-    if EXCLUDED
-        .iter()
-        .any(|ex| lower.contains(ex) || trimmed.contains(ex))
+    if !has_explicit_skill_object
+        && OTHER_RESOURCE_EXCLUDED
+            .iter()
+            .any(|ex| lower.contains(ex) || trimmed.contains(ex))
     {
         return false;
     }
@@ -130,29 +192,11 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
         || ["按照", "使用", "用你刚才", "用刚才", "根据"]
             .iter()
             .any(|p| head_zh.starts_with(p));
-    let has_transform_phrase = [
-        "distill",
-        "turn this into",
-        "turn it into",
-        "save as a skill",
-        "save as skill",
-        "into a skill",
-        "into a custom skill",
-        "into a reusable",
-        "提炼",
-        "沉淀",
-        "保存为",
-        "保存成",
-        "总结为",
-        "总结成",
-        "整理成",
-    ]
-    .iter()
-    .any(|p| lower.contains(p) || trimmed.contains(p));
-    if is_replay && !has_transform_phrase {
+    if is_replay {
         return false;
     }
-    if has_transform_phrase {
+
+    if has_explicit_skill_object {
         return true;
     }
 
@@ -634,6 +678,21 @@ mod tests {
         ));
         assert!(is_skill_authoring_request("帮我把这次排查沉淀成一个技能"));
         assert!(is_skill_authoring_request("帮我编写一个规则调试技能"));
+        assert!(is_skill_authoring_request(
+            "帮我把安装扩展的流程沉淀成一个技能"
+        ));
+        assert!(is_skill_authoring_request("帮我写一个用于安装扩展的技能"));
+        assert!(is_skill_authoring_request("帮我写一个用于安装扩展的技能。"));
+        assert!(is_skill_authoring_request("帮我写一个用于安装扩展的技能吧"));
+        assert!(is_skill_authoring_request(
+            "write a skill for ai agent debugging"
+        ));
+        assert!(!is_skill_authoring_request(
+            "按照刚才的技能把这批设备数据总结成报告"
+        ));
+        assert!(!is_skill_authoring_request(
+            "使用天气技能查询后保存为 JSON 文件"
+        ));
         assert!(!is_skill_authoring_request("列出所有技能"));
         assert!(!is_skill_authoring_request("list skills"));
         assert!(!is_skill_authoring_request("删除技能 old-guide"));

@@ -3,11 +3,22 @@
  * After GATT + CT-Prov session open, shared wizard: info → caps → edit → apply.
  */
 
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Bluetooth, ChevronRight, Loader2, Signal } from 'lucide-react'
+import {
+  Bluetooth,
+  ChevronRight,
+  Loader2,
+  Search,
+  SignalHigh,
+  SignalLow,
+  SignalMedium,
+  X,
+} from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 import { useCtProvision } from '@/hooks/useCtProvision'
 import {
   formatProvUserMessage,
@@ -31,6 +42,16 @@ interface BleProvisionTabProps {
 
 type Phase = 'scan' | 'connecting' | 'wizard' | 'failed'
 
+function rssiSignalStyle(rssi: number) {
+  if (rssi >= -60) {
+    return { Icon: SignalHigh, className: 'bg-success-light text-success' }
+  }
+  if (rssi >= -80) {
+    return { Icon: SignalMedium, className: 'bg-warning-light text-warning' }
+  }
+  return { Icon: SignalLow, className: 'bg-error-light text-error' }
+}
+
 function bleErrorCopy(
   t: (key: string, opts?: Record<string, string>) => string,
   err: unknown,
@@ -48,6 +69,7 @@ function bleErrorCopy(
   if (code === 'not_connected') return t('devices:ctProv.errorNotConnected')
   if (code === 'internal_error') return t('devices:ctProv.errorInternal')
   if (code === 'ble_pairing_removed') return t('devices:ctProv.errorBlePairingRemoved')
+  if (code === 'ble_char_unavailable') return t('devices:ctProv.errorBleCharUnavailable')
   return code
 }
 
@@ -57,6 +79,7 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
   const deviceTypes = useStore((s) => s.deviceTypes)
 
   const [phase, setPhase] = useState<Phase>('scan')
+  const [searchQuery, setSearchQuery] = useState('')
   const disconnectRef = useRef(ct.disconnect)
   disconnectRef.current = ct.disconnect
   const selectGenRef = useRef(0)
@@ -75,11 +98,13 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
     if (dismissSignal > 0) {
       selectGenRef.current += 1
       disconnectRef.current()
+      setSearchQuery('')
       setPhase('scan')
     }
   }, [dismissSignal])
 
   const handleScan = useCallback(async () => {
+    setSearchQuery('')
     await ct.scan()
   }, [ct])
 
@@ -97,8 +122,48 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
   const reset = useCallback(() => {
     selectGenRef.current += 1
     ct.disconnect()
+    setSearchQuery('')
     setPhase('scan')
   }, [ct])
+
+  const deviceRows = useMemo(() => {
+    return ct.scannedDevices.map((dev) => {
+      const busy = !!dev.discovered?.busy
+      const nameModel = modelNameFromBleName(
+        dev.discovered?.advertisedName || dev.name,
+        deviceTypes,
+      )
+      const codeName =
+        dev.discovered?.modelCode != null
+          ? modelNameFromCode(dev.discovered.modelCode, deviceTypes) ||
+            dev.discovered.modelCodeName
+          : dev.discovered?.modelCodeName
+      const modelLabel = nameModel || codeName
+      const label =
+        dev.discovered?.advertisedName ||
+        dev.name ||
+        dev.discovered?.displayName ||
+        modelLabel ||
+        dev.id
+      const searchHaystack = [
+        label,
+        modelLabel,
+        dev.discovered?.macSuffix,
+        dev.name,
+        dev.id,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return { dev, busy, modelLabel, label, searchHaystack }
+    })
+  }, [ct.scannedDevices, deviceTypes])
+
+  const trimmedQuery = searchQuery.trim().toLowerCase()
+  const filteredRows = useMemo(() => {
+    if (!trimmedQuery) return deviceRows
+    return deviceRows.filter((row) => row.searchHaystack.includes(trimmedQuery))
+  }, [deviceRows, trimmedQuery])
 
   const bleSupported = isTauriEnv() || (typeof navigator !== 'undefined' && !!navigator.bluetooth)
 
@@ -165,12 +230,13 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
     )
   }
 
-  // One or more devices — list while scanning continues so late advertisers appear.
+  // One or more devices — compact responsive grid while scanning continues so late advertisers appear.
   if (ct.scannedDevices.length > 0) {
+    const showFilter = ct.scannedDevices.length >= 4 || searchQuery.length > 0
     return (
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-1 flex-col self-center py-6">
-        <div className="mb-4 flex shrink-0 items-center justify-between gap-3 border-b border-border pb-4">
-          <div className="flex items-center gap-3 min-w-0">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-1 flex-col self-center py-4 md:py-5">
+        <div className="mb-3 flex shrink-0 items-center justify-between gap-3 border-b border-border pb-3">
+          <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-light">
               <Bluetooth className="h-5 w-5 text-primary" />
             </div>
@@ -190,55 +256,82 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
             </span>
           )}
         </div>
-        <div className="min-h-0 w-full flex-1 space-y-2.5 overflow-y-auto pb-2">
-          {ct.scannedDevices.map((dev) => {
-            const busy = dev.discovered?.busy
-            const nameModel = modelNameFromBleName(
-              dev.discovered?.advertisedName || dev.name,
-              deviceTypes,
-            )
-            const codeName =
-              dev.discovered?.modelCode != null
-                ? modelNameFromCode(dev.discovered.modelCode, deviceTypes) ||
-                  dev.discovered.modelCodeName
-                : dev.discovered?.modelCodeName
-            const modelLabel = nameModel || codeName
-            const label =
-              dev.discovered?.advertisedName ||
-              dev.name ||
-              dev.discovered?.displayName ||
-              modelLabel ||
-              dev.id
-            return (
-              <button
-                key={dev.id}
-                type="button"
-                onClick={() => !busy && !ct.connecting && handleSelectDevice(dev)}
-                disabled={!!busy || ct.connecting}
-                className="group flex w-full items-center gap-3.5 rounded-xl border border-border bg-card px-4 py-3.5 text-left transition-all hover:border-border-hover hover:bg-muted-30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-              >
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-light">
-                  <Bluetooth className="h-4 w-4 text-primary" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground">{label}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {busy
-                      ? t('devices:ble.busy')
-                      : modelLabel || t('devices:ble.tabTitle')}
-                    {dev.discovered?.macSuffix ? ` · ${dev.discovered.macSuffix}` : ''}
-                  </p>
-                </div>
-                {dev.rssi != null && (
-                  <div className="flex shrink-0 items-center gap-1 rounded-md bg-muted-30 px-2 py-1 text-xs tabular-nums text-muted-foreground">
-                    <Signal className="h-3 w-3" />
-                    {dev.rssi} dBm
-                  </div>
-                )}
-                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
-              </button>
-            )
-          })}
+        {showFilter && (
+          <div className="mb-3 shrink-0">
+            <div className="relative w-full">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('devices:ble.filterPlaceholder')}
+                aria-label={t('devices:ble.filterPlaceholder')}
+                className="h-9 pl-9 pr-8 text-sm"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label={t('common:clear')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <div className="min-h-0 w-full flex-1 overflow-y-auto pr-1 pb-2">
+          {filteredRows.length === 0 ? (
+            <div className="flex h-full min-h-[160px] flex-col items-center justify-center gap-2.5 text-center">
+              <p className="text-sm text-muted-foreground">
+                {t('devices:ble.noFilterMatches', { query: searchQuery.trim() })}
+              </p>
+              <Button variant="outline" size="sm" onClick={() => setSearchQuery('')}>
+                {t('common:clear')}
+              </Button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredRows.map(({ dev, busy, modelLabel, label }) => {
+                const signal = dev.rssi != null ? rssiSignalStyle(dev.rssi) : null
+                return (
+                  <button
+                    key={dev.id}
+                    type="button"
+                    onClick={() => !busy && !ct.connecting && handleSelectDevice(dev)}
+                    disabled={busy || ct.connecting}
+                    className="group flex w-full items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5 text-left transition-all hover:border-border-hover hover:bg-muted-30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+                  >
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-light">
+                      <Bluetooth className="h-4 w-4 text-primary" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-foreground">{label}</p>
+                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                        {busy
+                          ? t('devices:ble.busy')
+                          : modelLabel || t('devices:ble.tabTitle')}
+                        {dev.discovered?.macSuffix ? ` · ${dev.discovered.macSuffix}` : ''}
+                      </p>
+                    </div>
+                    {dev.rssi != null && signal && (
+                      <div
+                        className={cn(
+                          'flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium tabular-nums',
+                          signal.className,
+                        )}
+                      >
+                        <signal.Icon className="h-3.5 w-3.5" />
+                        {dev.rssi} dBm
+                      </div>
+                    )}
+                    <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </div>
         <div className="mt-auto flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border pt-3.5">
           <div className="min-w-0 flex-1">

@@ -53,6 +53,7 @@ async fn main() -> Result<()> {
         } else {
             None
         },
+        caller_origin: Some("cli".to_string()),
     };
 
     // Initialize logging

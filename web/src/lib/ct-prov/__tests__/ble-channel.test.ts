@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { CT_PROV_D2C_UUID, CT_PROV_SERVICE_UUID } from '../constants'
+import {
+  CT_PROV_D2C_UUID,
+  CT_PROV_SERVICE_UUID,
+  CT_PROV_UUID_SETS,
+} from '../constants'
 
 const blecMock = vi.hoisted(() => ({
   startScan: vi.fn(),
@@ -15,7 +19,12 @@ const blecMock = vi.hoisted(() => ({
 
 vi.mock('@mnlphlp/plugin-blec', () => blecMock)
 
-import { openCtGattChannel, scanCtDevices, stopBleScan } from '../ble-channel'
+import {
+  openCtGattChannel,
+  rediscoverBleDevice,
+  scanCtDevices,
+  stopBleScan,
+} from '../ble-channel'
 
 describe('Tauri BLE channel lifecycle coordination', () => {
   beforeEach(() => {
@@ -151,5 +160,254 @@ describe('Tauri BLE channel lifecycle coordination', () => {
     blecMock.disconnect.mockResolvedValue(undefined)
     await ch2.disconnect()
     expect(blecMock.unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('reconnects once and retries subscribe when D2C characteristic is unavailable', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const events: string[] = []
+    let capturedOnDisconnect: (() => void) | null = null
+    const callerOnDisconnect = vi.fn()
+
+    blecMock.connect.mockImplementation(async (_id: string, onDisconnect: (() => void) | null) => {
+      events.push('connect')
+      capturedOnDisconnect = onDisconnect
+    })
+    blecMock.disconnect.mockImplementation(async () => {
+      events.push('disconnect')
+      capturedOnDisconnect?.()
+    })
+    blecMock.startScan.mockImplementation(async (cb: (found: unknown[]) => void) => {
+      events.push('startScan')
+      cb([{ address: 'DEV-RETRY', name: 'NE301-A1B2C3', rssi: -55, services: [CT_PROV_SERVICE_UUID] }])
+    })
+    blecMock.stopScan.mockImplementation(async () => {
+      events.push('stopScan')
+    })
+    let subCalls = 0
+    blecMock.subscribe.mockImplementation(async (uuid: string) => {
+      subCalls += 1
+      events.push(`subscribe:${subCalls}`)
+      if (subCalls <= CT_PROV_UUID_SETS.length) {
+        throw new Error(`Characteristic ${uuid} not available`)
+      }
+    })
+
+    const ch = await openCtGattChannel('DEV-RETRY', callerOnDisconnect)
+    const subPromise = ch.subscribeD2c(() => {})
+    await vi.advanceTimersByTimeAsync(300)
+    await subPromise
+
+    expect(events).toEqual([
+      'connect',
+      'subscribe:1',
+      'subscribe:2',
+      'subscribe:3',
+      'disconnect',
+      'startScan',
+      'stopScan',
+      'connect',
+      'subscribe:4',
+    ])
+    expect(callerOnDisconnect).not.toHaveBeenCalled()
+    warnSpy.mockRestore()
+    await ch.disconnect()
+  })
+
+  it('retries subscribe only once and rejects when D2C characteristic remains unavailable', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    blecMock.subscribe.mockImplementation(async (uuid: string) => {
+      throw new Error(`Characteristic ${uuid} not available`)
+    })
+    blecMock.startScan.mockImplementation(async (cb: (found: unknown[]) => void) => {
+      cb([{ address: 'DEV-FAIL', name: 'NE301-A1B2C3', rssi: -55, services: [CT_PROV_SERVICE_UUID] }])
+    })
+
+    const ch = await openCtGattChannel('DEV-FAIL')
+    const subPromise = ch.subscribeD2c(() => {})
+    const expectation = expect(subPromise).rejects.toThrow(`Characteristic ${CT_PROV_D2C_UUID} not available`)
+    await vi.advanceTimersByTimeAsync(300)
+    await expectation
+
+    expect(blecMock.connect).toHaveBeenCalledTimes(2)
+    expect(blecMock.disconnect).toHaveBeenCalledTimes(1)
+    expect(blecMock.startScan).toHaveBeenCalledTimes(1)
+    expect(blecMock.stopScan).toHaveBeenCalledTimes(1)
+    expect(blecMock.subscribe).toHaveBeenCalledTimes(CT_PROV_UUID_SETS.length * 2)
+    warnSpy.mockRestore()
+  })
+
+  it('aborts reconnect recovery when disconnect is called during the delay', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let markDisconnectCalled!: () => void
+    const disconnectCalled = new Promise<void>((r) => {
+      markDisconnectCalled = r
+    })
+    blecMock.subscribe.mockImplementation(async (uuid: string) => {
+      throw new Error(`Characteristic ${uuid} not available`)
+    })
+    blecMock.disconnect.mockImplementationOnce(async () => {
+      markDisconnectCalled()
+    })
+
+    const ch = await openCtGattChannel('DEV-ABORT')
+    const subPromise = ch.subscribeD2c(() => {})
+    const expectation = expect(subPromise).rejects.toThrow('Disconnected while reconnecting')
+    await disconnectCalled
+    void ch.disconnect()
+    await vi.advanceTimersByTimeAsync(300)
+    await expectation
+
+    expect(blecMock.connect).toHaveBeenCalledTimes(1)
+    expect(blecMock.startScan).not.toHaveBeenCalled()
+    expect(blecMock.subscribe).toHaveBeenCalledTimes(CT_PROV_UUID_SETS.length)
+    warnSpy.mockRestore()
+  })
+
+  it('rejects with the original error without reconnecting when rediscovery times out', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    blecMock.subscribe.mockImplementation(async (uuid: string) => {
+      throw new Error(`Characteristic ${uuid} not available`)
+    })
+    blecMock.startScan.mockImplementation(async () => {
+      // Simulate target device not re-advertising during the rediscovery window
+    })
+
+    const ch = await openCtGattChannel('DEV-MISSING')
+    const subPromise = ch.subscribeD2c(() => {})
+    const expectation = expect(subPromise).rejects.toThrow(`Characteristic ${CT_PROV_D2C_UUID} not available`)
+    await vi.advanceTimersByTimeAsync(300)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expectation
+
+    expect(blecMock.disconnect).toHaveBeenCalledTimes(1)
+    expect(blecMock.startScan).toHaveBeenCalledTimes(1)
+    expect(blecMock.stopScan).toHaveBeenCalledTimes(1)
+    expect(blecMock.connect).toHaveBeenCalledTimes(1)
+    expect(blecMock.subscribe).toHaveBeenCalledTimes(CT_PROV_UUID_SETS.length)
+    warnSpy.mockRestore()
+  })
+
+  it('discovers and parses Service Data under GUID-swapped NE301/NE302 UUID', async () => {
+    vi.useFakeTimers()
+    const guidSet = CT_PROV_UUID_SETS[1]!
+    blecMock.startScan.mockImplementation(async (cb: (found: unknown[]) => void) => {
+      cb([
+        {
+          address: 'NE302-ADDR',
+          name: 'NE302-2681D1',
+          rssi: -48,
+          services: [],
+          serviceData: {
+            [guidSet.service.toUpperCase()]: [0x01, 0x05, 0x26, 0x81, 0xd1, 0x02],
+          },
+        },
+      ])
+    })
+
+    const scanPromise = scanCtDevices({ durationMs: 500 })
+    await vi.advanceTimersByTimeAsync(500)
+    const found = await scanPromise
+
+    expect(found).toHaveLength(1)
+    expect(found[0]).toMatchObject({
+      id: 'NE302-ADDR',
+      name: 'NE302-2681D1',
+      hasCtService: true,
+      discovered: {
+        modelCode: 5,
+        modelCodeName: 'NE302',
+        macSuffix: '2681D1',
+        provisionable: true,
+      },
+    })
+  })
+
+  it('falls back to GUID-swapped UUIDs without reconnecting and reuses them for write and unsubscribe', async () => {
+    const guidSet = CT_PROV_UUID_SETS[1]!
+    blecMock.subscribe.mockImplementation(async (uuid: string) => {
+      if (uuid !== guidSet.d2c) {
+        throw new Error(`Characteristic ${uuid} not available`)
+      }
+    })
+    blecMock.send.mockResolvedValue(undefined)
+
+    const ch = await openCtGattChannel('DEV-NE301')
+    await ch.subscribeD2c(() => {})
+    expect(blecMock.connect).toHaveBeenCalledTimes(1)
+    expect(blecMock.disconnect).not.toHaveBeenCalled()
+    expect(blecMock.subscribe).toHaveBeenCalledWith(
+      guidSet.d2c,
+      guidSet.service,
+      expect.any(Function),
+    )
+
+    await ch.writeC2d(new Uint8Array([0xc1, 0x01, 0x00, 0x00, 0x01]))
+    expect(blecMock.send).toHaveBeenCalledWith(
+      guidSet.c2d,
+      [0xc1, 0x01, 0x00, 0x00, 0x01],
+      'withResponse',
+      guidSet.service,
+    )
+
+    await ch.disconnect()
+    expect(blecMock.unsubscribe).toHaveBeenCalledWith(guidSet.d2c, guidSet.service)
+  })
+
+  it('retries C2D write with backoff when link encryption is still pending', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    blecMock.send
+      .mockRejectedValueOnce(new Error('Insufficient Authentication'))
+      .mockRejectedValueOnce(new Error('Insufficient Encryption'))
+      .mockResolvedValueOnce(undefined)
+
+    const ch = await openCtGattChannel('DEV-ENC')
+    const writePromise = ch.writeC2d(new Uint8Array([1, 2, 3]))
+    await vi.advanceTimersByTimeAsync(250)
+    await vi.advanceTimersByTimeAsync(500)
+    await writePromise
+
+    expect(blecMock.send).toHaveBeenCalledTimes(3)
+    warnSpy.mockRestore()
+    await ch.disconnect()
+  })
+
+  it('rediscoverBleDevice resolves true when device appears and false on timeout', async () => {
+    vi.useFakeTimers()
+    blecMock.startScan.mockImplementationOnce(async (cb: (found: unknown[]) => void) => {
+      cb([{ address: 'DEV-REDISCOVER', name: 'NE301-2A1D59', rssi: -52, services: [] }])
+    })
+    const found = await rediscoverBleDevice('DEV-REDISCOVER', 3_000)
+    expect(found).toBe(true)
+    expect(blecMock.stopScan).toHaveBeenCalledTimes(1)
+
+    blecMock.startScan.mockImplementationOnce(async () => {})
+    const missingPromise = rediscoverBleDevice('DEV-GONE', 3_000)
+    await vi.advanceTimersByTimeAsync(3_000)
+    const missing = await missingPromise
+    expect(missing).toBe(false)
+    expect(blecMock.stopScan).toHaveBeenCalledTimes(2)
+  })
+
+  it('stopBleScan aborts an in-flight rediscoverBleDevice immediately', async () => {
+    vi.useFakeTimers()
+    let markStarted!: () => void
+    const started = new Promise<void>((r) => {
+      markStarted = r
+    })
+    blecMock.startScan.mockImplementationOnce(async () => {
+      markStarted()
+    })
+
+    const rediscoverPromise = rediscoverBleDevice('DEV-CANCEL', 6_000)
+    await started
+    await stopBleScan()
+    const found = await rediscoverPromise
+    expect(found).toBe(false)
+    expect(blecMock.stopScan).toHaveBeenCalledTimes(1)
   })
 })

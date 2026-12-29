@@ -87,6 +87,9 @@ pub struct AutomationMetadata {
     pub created_at: i64,
     /// Last update timestamp (Unix timestamp)
     pub updated_at: i64,
+    /// Creation origin (e.g. "user", "agent", "cli", "extension:vision-hub").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 fn default_enabled() -> bool {
@@ -106,12 +109,19 @@ impl AutomationMetadata {
             last_executed: None,
             created_at: now,
             updated_at: now,
+            origin: None,
         }
     }
 
     /// Set description
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
+        self
+    }
+
+    /// Set creation origin
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = Some(origin.into());
         self
     }
 
@@ -815,6 +825,95 @@ impl TransformAutomation {
             TransformScope::Device(d) => d == device_id,
         }
     }
+
+    /// Whether this transform depends on incoming image data (`__imageData`).
+    /// Used by `TransformEventService` so non-image telemetry heartbeats
+    /// (battery, RSSI, temperature) do not repeatedly re-run expensive vision
+    /// pipelines against a stale cached image.
+    pub fn requires_image_trigger(&self) -> bool {
+        self.js_code
+            .as_deref()
+            .is_some_and(js_references_image_data)
+    }
+}
+
+/// Returns `true` when JS code contains `__imageData` as a standalone
+/// identifier outside `//` line comments and `/* ... */` block comments.
+/// String literals are preserved during comment scanning so `http://...`
+/// does not swallow the rest of the line.
+fn js_references_image_data(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut stripped = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut in_quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            let preserve_body = q == b'`';
+            if b == b'\\' && i + 1 < bytes.len() {
+                if preserve_body {
+                    stripped.push(b);
+                    stripped.push(bytes[i + 1]);
+                } else {
+                    stripped.push(b' ');
+                }
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+                stripped.push(b);
+            } else if preserve_body {
+                stripped.push(b);
+            } else {
+                stripped.push(b' ');
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            in_quote = Some(b);
+            stripped.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            stripped.push(b' ');
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            stripped.push(b' ');
+            continue;
+        }
+        stripped.push(b);
+        i += 1;
+    }
+
+    const NEEDLE: &[u8] = b"__imageData";
+    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+    let mut pos = 0;
+    while pos + NEEDLE.len() <= stripped.len() {
+        if &stripped[pos..pos + NEEDLE.len()] == NEEDLE {
+            let before_ok = pos == 0 || !is_ident(stripped[pos - 1]);
+            let after_pos = pos + NEEDLE.len();
+            let after_ok = after_pos >= stripped.len() || !is_ident(stripped[after_pos]);
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        pos += 1;
+    }
+    false
 }
 
 /// Intent analysis result
@@ -951,6 +1050,9 @@ pub struct AutomationFilter {
     /// Filter by category
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Filter by creation origin
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// Pagination offset
     #[serde(default)]
     pub offset: usize,

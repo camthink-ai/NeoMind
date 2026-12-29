@@ -33,6 +33,7 @@ mod syntax_gate_tests {
             description: String::new(),
             r#type: None,
             enabled: true,
+            origin: None,
             definition: json!({
                 "scope": "global",
                 "js_code": js,
@@ -103,6 +104,7 @@ mod syntax_gate_tests {
                 description: None,
                 definition: None,
                 enabled: None,
+                origin: None,
             }),
         )
         .await;
@@ -146,6 +148,7 @@ mod syntax_gate_tests {
                 description: None,
                 definition: Some(json!({"js_code": "return {{{"})),
                 enabled: None,
+                origin: None,
             }),
         )
         .await;
@@ -174,6 +177,148 @@ mod syntax_gate_tests {
         .await;
         assert!(resp.is_ok(), "{resp:?}");
         let _ = HashSet::<String>::new(); // silence unused import variance
+    }
+
+    #[tokio::test]
+    async fn create_rejects_empty_js_and_saves_nothing() {
+        let state = create_test_server_state().await;
+        for bad in ["", "   \n\t "] {
+            let resp =
+                create_automation_handler(State(state.clone()), create_req("empty-js", bad)).await;
+            let err = resp.unwrap_err();
+            assert_eq!(err.status.as_u16(), 400);
+            assert!(err.message.contains("cannot be empty"), "{err:?}");
+        }
+        let all = state
+            .automation
+            .automation_store
+            .as_ref()
+            .unwrap()
+            .list_automations()
+            .await
+            .unwrap_or_default();
+        assert!(
+            all.iter().all(|a| a.metadata.name != "empty-js"),
+            "empty transform must not be persisted"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_rejects_wiping_js_to_empty() {
+        let state = create_test_server_state().await;
+        let mut t = TransformAutomation::new("tx-empty-u", "tx-empty-u", TransformScope::Global);
+        t.js_code = Some("return input;".to_string());
+        state
+            .automation
+            .automation_store
+            .as_ref()
+            .unwrap()
+            .save_automation(&t)
+            .await
+            .unwrap();
+
+        let resp = update_automation_handler(
+            Path("tx-empty-u".into()),
+            State(state.clone()),
+            Json(UpdateAutomationRequest {
+                name: None,
+                description: None,
+                definition: Some(json!({"js_code": "   "})),
+                enabled: None,
+                origin: None,
+            }),
+        )
+        .await;
+        let err = resp.unwrap_err();
+        assert_eq!(err.status.as_u16(), 400);
+        let stored = state
+            .automation
+            .automation_store
+            .as_ref()
+            .unwrap()
+            .get_automation("tx-empty-u")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.js_code.as_deref(), Some("return input;"));
+    }
+
+    #[tokio::test]
+    async fn list_origin_filter_classifies_legacy_vision_hub_as_extension() {
+        let state = create_test_server_state().await;
+        let store = state.automation.automation_store.as_ref().unwrap();
+
+        let mut legacy_vh =
+            TransformAutomation::new("tx-legacy-vh", "Legacy VH", TransformScope::Global);
+        legacy_vh.metadata.description = "[vision-hub] detect -> device:9999".to_string();
+        legacy_vh.js_code = Some("return input;".to_string());
+        store.save_automation(&legacy_vh).await.unwrap();
+
+        let mut plain_user =
+            TransformAutomation::new("tx-plain-user", "Plain User", TransformScope::Global);
+        plain_user.metadata.description = "Manual conversion".to_string();
+        plain_user.js_code = Some("return input;".to_string());
+        store.save_automation(&plain_user).await.unwrap();
+
+        let ext_res = list_automations_handler(
+            axum::extract::Query(AutomationFilter {
+                r#type: None,
+                enabled: None,
+                search: None,
+                origin: Some("extension".to_string()),
+                limit: Some(50),
+                offset: Some(0),
+            }),
+            State(state.clone()),
+        )
+        .await
+        .expect("list extension origin succeeds");
+        let ext_ids: Vec<String> = ext_res
+            .0
+            .data
+            .unwrap()
+            .automations
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert!(
+            ext_ids.iter().any(|id| id == "tx-legacy-vh"),
+            "got {ext_ids:?}"
+        );
+        assert!(
+            !ext_ids.iter().any(|id| id == "tx-plain-user"),
+            "got {ext_ids:?}"
+        );
+
+        let user_res = list_automations_handler(
+            axum::extract::Query(AutomationFilter {
+                r#type: None,
+                enabled: None,
+                search: None,
+                origin: Some("user".to_string()),
+                limit: Some(50),
+                offset: Some(0),
+            }),
+            State(state.clone()),
+        )
+        .await
+        .expect("list user origin succeeds");
+        let user_ids: Vec<String> = user_res
+            .0
+            .data
+            .unwrap()
+            .automations
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert!(
+            user_ids.iter().any(|id| id == "tx-plain-user"),
+            "got {user_ids:?}"
+        );
+        assert!(
+            !user_ids.iter().any(|id| id == "tx-legacy-vh"),
+            "got {user_ids:?}"
+        );
     }
 }
 

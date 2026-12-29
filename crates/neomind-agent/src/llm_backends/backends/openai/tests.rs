@@ -1493,3 +1493,133 @@ fn openai_defaults_and_max_completion_tokens_routing() {
     assert!(anthropic_json["max_tokens"].as_u64().unwrap() > 0);
     assert!(anthropic_json.get("max_completion_tokens").is_none());
 }
+
+#[test]
+fn test_openai_response_format_json_mode_and_schema() {
+    use neomind_core::llm::backend::GenerationParams;
+
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": { "has_cat": { "type": "boolean" } },
+        "required": ["has_cat"],
+        "additionalProperties": false
+    });
+
+    // OpenAI emits strict json_schema
+    let oai_rt = CloudRuntime::new(CloudConfig::openai("sk-test")).unwrap();
+    let req_schema = oai_rt.build_chat_request(
+        LlmInput::new("inspect").with_params(GenerationParams {
+            json_mode: Some(true),
+            json_schema: Some(schema.clone()),
+            ..Default::default()
+        }),
+        false,
+    );
+    assert_eq!(
+        req_schema.response_format,
+        Some(serde_json::json!({
+            "type": "json_schema",
+            "json_schema": {
+                "name": "response",
+                "strict": true,
+                "schema": schema
+            }
+        }))
+    );
+
+    // json_mode without schema emits json_object
+    let req_obj = oai_rt.build_chat_request(
+        LlmInput::new("inspect").with_params(GenerationParams {
+            json_mode: Some(true),
+            ..Default::default()
+        }),
+        false,
+    );
+    assert_eq!(
+        req_obj.response_format,
+        Some(serde_json::json!({ "type": "json_object" }))
+    );
+
+    // DeepSeek and GLM fall back from json_schema to json_object
+    let ds_rt = CloudRuntime::new(CloudConfig::deepseek("sk-test")).unwrap();
+    let req_ds = ds_rt.build_chat_request(
+        LlmInput::new("inspect").with_params(GenerationParams {
+            json_schema: Some(schema.clone()),
+            ..Default::default()
+        }),
+        false,
+    );
+    assert_eq!(
+        req_ds.response_format,
+        Some(serde_json::json!({ "type": "json_object" }))
+    );
+
+    let glm_rt = CloudRuntime::new(CloudConfig::glm("sk-test")).unwrap();
+    let req_glm = glm_rt.build_chat_request(
+        LlmInput::new("inspect").with_params(GenerationParams {
+            json_schema: Some(schema.clone()),
+            ..Default::default()
+        }),
+        false,
+    );
+    assert_eq!(
+        req_glm.response_format,
+        Some(serde_json::json!({ "type": "json_object" }))
+    );
+
+    // Non-strict schema (missing additionalProperties: false / optional field) emits strict: false
+    let non_strict_no_ap = serde_json::json!({
+        "type": "object",
+        "properties": { "a": { "type": "string" } },
+        "required": ["a"]
+    });
+    let req_non_strict_1 = oai_rt.build_chat_request(
+        LlmInput::new("inspect").with_params(GenerationParams {
+            json_schema: Some(non_strict_no_ap),
+            ..Default::default()
+        }),
+        false,
+    );
+    assert_eq!(
+        req_non_strict_1.response_format.as_ref().unwrap()["json_schema"]["strict"],
+        false
+    );
+
+    let non_strict_opt_prop = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "a": { "type": "string" },
+            "b": { "type": "number" }
+        },
+        "required": ["a"],
+        "additionalProperties": false
+    });
+    let req_non_strict_2 = oai_rt.build_chat_request(
+        LlmInput::new("inspect").with_params(GenerationParams {
+            json_schema: Some(non_strict_opt_prop),
+            ..Default::default()
+        }),
+        false,
+    );
+    assert_eq!(
+        req_non_strict_2.response_format.as_ref().unwrap()["json_schema"]["strict"],
+        false
+    );
+
+    // Tools suppress response_format
+    let req_tools = oai_rt.build_chat_request(
+        LlmInput::new("inspect")
+            .with_params(GenerationParams {
+                json_mode: Some(true),
+                json_schema: Some(schema),
+                ..Default::default()
+            })
+            .with_tools(vec![neomind_core::llm::backend::ToolDefinition {
+                name: "shell".into(),
+                description: "run".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }]),
+        false,
+    );
+    assert!(req_tools.response_format.is_none());
+}

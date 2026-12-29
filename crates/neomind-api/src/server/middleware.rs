@@ -254,6 +254,23 @@ pub async fn data_change_publisher(
     response
 }
 
+fn is_extension_data_plane_path(path: &str) -> bool {
+    let Some(after_prefix) = path.strip_prefix("/api/extensions/") else {
+        return false;
+    };
+    let Some((ext_id, sub)) = after_prefix.split_once('/') else {
+        return false;
+    };
+    if ext_id.is_empty() {
+        return false;
+    }
+    let sub = sub.trim_end_matches('/');
+    matches!(sub, "command" | "invoke" | "push-metrics" | "stream")
+        || sub.starts_with("command/")
+        || sub.starts_with("invoke/")
+        || sub.starts_with("stream/")
+}
+
 /// Resolve the data domain for a mutating path, or None if the path should
 /// not emit change events.
 fn data_change_domain(path: &str) -> Option<String> {
@@ -264,6 +281,12 @@ fn data_change_domain(path: &str) -> Option<String> {
     }
     match domain {
         "devices" if path.contains("/webhook") => None, // telemetry ingestion
+        // Extension business RPCs emit targeted `extension-data` events only when mutating
+        // (never package-level `extensions`, which triggers UMD hot-reload in the host).
+        "extensions" if is_extension_data_plane_path(path) => None,
+        // Preview/dry-run endpoints never persist data or mutate automations/rules.
+        "automations" if path.ends_with("/test") || path.ends_with("/test-code") => None,
+        "rules" if path.ends_with("/test") => None,
         "devices"
         | "device-types"
         | "automations"
@@ -303,6 +326,26 @@ mod data_change_tests {
             data_change_domain("/api/extensions/pkg-1/enable"),
             Some("extensions".to_string())
         );
+        assert_eq!(
+            data_change_domain("/api/extensions/pkg-1/reload"),
+            Some("extensions".to_string())
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/upload/file"),
+            Some("extensions".to_string())
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/stream-analytics/reload"),
+            Some("extensions".to_string())
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/stream/enable"),
+            Some("extensions".to_string())
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/command"),
+            Some("extensions".to_string())
+        );
     }
 
     #[test]
@@ -310,6 +353,40 @@ mod data_change_tests {
         // device data-plane webhook → no event storm
         assert_eq!(data_change_domain("/api/devices/dev-1/webhook"), None);
         assert_eq!(data_change_domain("/api/devices/webhook"), None);
+        // extension RPC/stream & preview/test endpoints → no UMD reload / spurious refetch
+        assert_eq!(
+            data_change_domain("/api/extensions/vision-hub/command"),
+            None
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/vision-hub/invoke"),
+            None
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/vision-hub/push-metrics"),
+            None
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/vision-hub/stream"),
+            None
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/vision-hub/stream/sessions"),
+            None
+        );
+        assert_eq!(
+            data_change_domain("/api/extensions/vision-hub/stream/sessions/s1"),
+            None
+        );
+        assert_eq!(
+            data_change_domain("/api/automations/transforms/abc/test"),
+            None
+        );
+        assert_eq!(
+            data_change_domain("/api/automations/transforms/test-code"),
+            None
+        );
+        assert_eq!(data_change_domain("/api/rules/r1/test"), None);
         // auth / events / telemetry / chat-ws never emit
         assert_eq!(data_change_domain("/api/auth/login"), None);
         assert_eq!(data_change_domain("/api/events/publish"), None);

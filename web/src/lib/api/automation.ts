@@ -93,6 +93,7 @@ export const automationApi = {
     type?: 'transform' | 'all'
     enabled?: boolean
     search?: string
+    origin?: string
   }) =>
     fetchAPI<{ automations: Array<import('@/types').Automation>; count: number }>(
       `/automations${params ? `?${new URLSearchParams(
@@ -112,6 +113,7 @@ export const automationApi = {
     description?: string
     type?: 'transform'
     enabled?: boolean
+    origin?: string
     definition: unknown
   }) =>
     fetchAPI<{ automation: import('@/types').Automation; message: string }>('/automations', {
@@ -123,6 +125,7 @@ export const automationApi = {
     description?: string
     definition?: unknown
     enabled?: boolean
+    origin?: string
   }) =>
     fetchAPI<{ automation: import('@/types').Automation; message: string }>(`/automations/${id}`, {
       method: 'PUT',
@@ -143,9 +146,11 @@ export const automationApi = {
       body: JSON.stringify({ description }),
     }),
   getAutomationExecutions: (id: string, limit?: number) =>
-    fetchAPI<{ automation_id: string; executions: unknown[]; count: number }>(
-      `/automations/${id}/executions${limit ? `?limit=${limit}` : ''}`
-    ),
+    fetchAPI<{
+      automation_id: string
+      executions: import('@/types').TransformExecutionRecord[]
+      count: number
+    }>(`/automations/${id}/executions${limit ? `?limit=${limit}` : ''}`),
   listAutomationTemplates: () =>
     fetchAPI<{ templates: unknown[]; count: number }>('/automations/templates'),
 

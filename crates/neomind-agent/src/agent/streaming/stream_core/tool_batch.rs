@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use super::loop_guards::{
     FAMILY_LOOP_BREAK_AFTER_FAILURES, LOOP_BREAK_AFTER_FAILURES, UNKNOWN_TOOL_FAILURE_KEY,
-    loop_break_message, loop_break_message_with_limit, unknown_tool_loop_break_message,
+    loop_break_message, loop_break_message_with_limit, unknown_tool_immediate_message,
+    unknown_tool_loop_break_message,
 };
 use super::state::*;
 use super::*;
@@ -1150,39 +1151,45 @@ pub(super) fn run_tool_batch<'a>(
                                 ));
                             })
                         };
-                        let exec_fut = crate::toolkit::shell::with_live_output_sink(
-                            live_sink,
-                            crate::toolkit::skill_tool::with_turn_loaded_skills(
-                                turn_loaded_skills,
-                                execute_tool_with_retry(
-                                    &tools_clone,
-                                    &cache_clone,
-                                    &name,
-                                    exec_args,
+                        let result = if is_unregistered_tool {
+                            Err(crate::toolkit::error::ToolError::Execution(
+                                unknown_tool_immediate_message(&name, &tools_clone.list()),
+                            ))
+                        } else {
+                            let exec_fut = crate::toolkit::shell::with_live_output_sink(
+                                live_sink,
+                                crate::toolkit::skill_tool::with_turn_loaded_skills(
+                                    turn_loaded_skills,
+                                    execute_tool_with_retry(
+                                        &tools_clone,
+                                        &cache_clone,
+                                        &name,
+                                        exec_args,
+                                    ),
                                 ),
-                            ),
-                        );
-                        let result = if let Some(ref mut rx) = tool_interrupt_rx {
-                            tokio::select! {
-                                biased;
-                                _ = async {
-                                    if *rx.borrow() {
-                                        return;
-                                    }
-                                    while rx.changed().await.is_ok() {
+                            );
+                            if let Some(ref mut rx) = tool_interrupt_rx {
+                                tokio::select! {
+                                    biased;
+                                    _ = async {
                                         if *rx.borrow() {
                                             return;
                                         }
+                                        while rx.changed().await.is_ok() {
+                                            if *rx.borrow() {
+                                                return;
+                                            }
+                                        }
+                                        std::future::pending::<()>().await;
+                                    } => {
+                                        tracing::info!(tool = %name, "Tool execution aborted due to interrupt signal");
+                                        Err(crate::toolkit::error::ToolError::Execution("Interrupted".to_string()))
                                     }
-                                    std::future::pending::<()>().await;
-                                } => {
-                                    tracing::info!(tool = %name, "Tool execution aborted due to interrupt signal");
-                                    Err(crate::toolkit::error::ToolError::Execution("Interrupted".to_string()))
+                                    res = exec_fut => res,
                                 }
-                                res = exec_fut => res,
+                            } else {
+                                exec_fut.await
                             }
-                        } else {
-                            exec_fut.await
                         };
 
                         // Strike bookkeeping on failure-circuit fingerprint:

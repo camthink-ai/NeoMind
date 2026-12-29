@@ -213,6 +213,26 @@ pub(super) fn run_no_tool_reply<'a>(
                 } else {
                     Vec::new()
                 };
+                let unexecuted_cli_command = if rt.tool_iteration_count > 0
+                    && rt.successful_mutations.is_empty()
+                    && !rt.has_unrecovered_tool_failure
+                    && !is_clarifying_q
+                    && !super::super::turn_policy::user_requests_plan_only_or_no_exec(
+                        &rt.user_message,
+                    )
+                    && !super::super::turn_policy::user_requests_howto_or_example(
+                        &rt.user_message,
+                    )
+                {
+                    let shell_cmds: Vec<String> =
+                        rt.recently_executed_commands.iter().cloned().collect();
+                    super::super::turn_policy::extract_unexecuted_mutating_neomind_command(
+                        &raw_response,
+                        &shell_cmds,
+                    )
+                } else {
+                    None
+                };
                 let is_degenerate = is_degenerate_final_output(&raw_response);
                 let is_repetitive = rt.stream_loop_aborted
                     || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
@@ -248,6 +268,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     && !task_view.has_active_unfinished_op
                     && !has_same_turn_pending_confirm
                     && unread_requested_files.is_empty()
+                    && unexecuted_cli_command.is_none()
                     && (((turn_budget.foreshadow_continues < turn_budget.max_foreshadow_continues
                         || soft_nudge_escalatable)
                         && turn_budget.shared_continue_budget_left()
@@ -324,6 +345,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     soft_nudge_escalatable,
                     search_breaker_tripped,
                     unread_requested_files,
+                    unexecuted_cli_command,
                 };
                 let decision = super::super::turn_policy::decide_no_tool(
                     &no_tool_obs,

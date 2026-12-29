@@ -545,6 +545,7 @@ pub fn attach_chat_prepared_invoke(
 
 pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) -> ToolCapability {
     crate::toolkit::shell::normalize_extension_invoke_dot_params(arguments);
+    crate::toolkit::shell::unwrap_double_wrapped_shell_params(arguments);
     let cmd = arguments
         .get("command")
         .and_then(|v| v.as_str())

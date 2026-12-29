@@ -182,7 +182,7 @@
   "maxTelemetryQuota": "Telemetry Storage Quota",
   "maxTelemetryQuotaDesc": "Drops oldest closed weekly shards in O(1) when exceeded (current active week and legacy DB are preserved)",
   "minFreeDiskWatermark": "Minimum Free Disk Watermark",
-  "minFreeDiskWatermarkDesc": "Triggers automatic eviction of oldest unreferenced images and closed weekly shards whenever partition free space falls below this threshold",
+  "minFreeDiskWatermarkDesc": "Triggers automatic eviction of oldest unreferenced images and closed weekly shards when partition free space falls below this threshold (capped at 10 GiB free on large disks; always preserves each device metric's latest snapshot)",
   "quotaUnlimited": "Unlimited",
   "watermarkDisabled": "Disabled",
   "imagesStorage": "Image Storage",
