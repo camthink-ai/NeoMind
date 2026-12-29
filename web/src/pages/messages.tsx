@@ -1024,7 +1024,10 @@ export default function MessagesPage() {
                 messages.map((message) => {
                   const severityConfig = SEVERITY_CONFIG[message.severity] || SEVERITY_CONFIG.info
                   const statusConfig = STATUS_CONFIG[message.status] || STATUS_CONFIG.active
-                  const isDimmed = message.status === 'resolved' || message.status === 'archived'
+                  const isDimmed =
+                    message.status === 'resolved' ||
+                    message.status === 'archived' ||
+                    message.status === 'false_positive'
 
                   return (
                     <button
@@ -1156,7 +1159,11 @@ export default function MessagesPage() {
               }}
               getRowClassName={(rowData) => {
                 const message = rowData
-                return (message.status === 'resolved' || message.status === 'archived') ? 'opacity-60' : ''
+                return message.status === 'resolved' ||
+                  message.status === 'archived' ||
+                  message.status === 'false_positive'
+                  ? 'opacity-60'
+                  : ''
               }}
               onRowClick={(rowData) => {
                 // Quick-open detail dialog on row click — same as "View Details"
@@ -1186,7 +1193,11 @@ export default function MessagesPage() {
                   icon: <CheckCircle2 className="h-4 w-4" />,
                   show: (rowData) => {
                     const status = rowData.status
-                    return status !== 'resolved' && status !== 'archived'
+                    return (
+                      status !== 'resolved' &&
+                      status !== 'archived' &&
+                      status !== 'false_positive'
+                    )
                   },
                   onClick: (rowData) => {
                     const message = rowData
@@ -1568,7 +1579,9 @@ export default function MessagesPage() {
                   {t('messages.markFalsePositive', 'Not a real alert')}
                 </Button>
               )}
-            {selectedMessage?.status !== 'resolved' && selectedMessage?.status !== 'archived' && (
+            {selectedMessage?.status !== 'resolved' &&
+              selectedMessage?.status !== 'archived' &&
+              selectedMessage?.status !== 'false_positive' && (
               <Button
                 variant="outline"
                 size="sm"

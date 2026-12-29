@@ -398,6 +398,24 @@ pub fn structured_system_addon_with_alert(fields: &[OutputField], alert_enabled:
     });
     for f in fields {
         lines.push_str(&format!("- \"{}\"", f.name));
+        if let Some(ft) = &f.field_type {
+            match ft {
+                crate::model::OutputFieldType::Boolean => {
+                    lines.push_str(" (boolean: true or false)")
+                }
+                crate::model::OutputFieldType::Number => lines.push_str(" (number)"),
+                crate::model::OutputFieldType::Text => lines.push_str(" (string)"),
+                crate::model::OutputFieldType::Enum(vals) if !vals.is_empty() => {
+                    let joined = vals
+                        .iter()
+                        .map(|v| format!("\"{v}\""))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    lines.push_str(&format!(" (enum: one of {joined})"));
+                }
+                crate::model::OutputFieldType::Enum(_) => lines.push_str(" (string)"),
+            }
+        }
         if let Some(d) = &f.description {
             lines.push_str(&format!(" — {d}"));
         }
@@ -435,6 +453,7 @@ mod tests {
                 name: "temp".into(),
                 depends_on: vec![],
                 description: None,
+                field_type: None,
                 write_targets: vec![],
             }],
         );
@@ -467,12 +486,14 @@ mod tests {
                 name: "status".into(),
                 depends_on: vec![],
                 description: None,
+                field_type: None,
                 write_targets: vec![],
             },
             OutputField {
                 name: "summary".into(),
                 depends_on: vec![],
                 description: None,
+                field_type: None,
                 write_targets: vec![],
             },
         ];
@@ -498,6 +519,7 @@ mod tests {
             name: "peak_kw".into(),
             depends_on: vec![],
             description: Some("Peak power".into()),
+            field_type: None,
             write_targets: vec![],
         }];
         let addon = structured_system_addon_with_alert(&fields, true);
@@ -507,6 +529,7 @@ mod tests {
             name: "alert".into(),
             depends_on: vec![],
             description: None,
+            field_type: None,
             write_targets: vec![],
         }];
         let addon_with_alert = structured_system_addon_with_alert(&fields_with_alert, true);

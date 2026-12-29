@@ -1124,6 +1124,14 @@ impl ServerState {
         rule_engine
             .set_message_manager(core.message_manager.clone())
             .await;
+        rule_engine.set_decision_resolver(Arc::new(
+            neomind_agent::llm_backends::resolve_shared_decision_runtime,
+        ));
+        core.message_manager
+            .set_decision_resolver(Arc::new(
+                neomind_agent::llm_backends::resolve_shared_decision_runtime,
+            ))
+            .await;
 
         // Wire rule engine to device service
         let device_service_for_action = devices.service.clone();
@@ -1437,8 +1445,32 @@ impl ServerState {
         }
 
         let web_search_config = {
-            let cfg = neomind_storage::SettingsStore::open(data_dir.join("settings.redb"))
-                .ok()
+            let store_opt =
+                neomind_storage::SettingsStore::open(data_dir.join("settings.redb")).ok();
+            if let Some(ref store) = store_opt
+                && let Ok(Some(val)) = store.load_systemone_policy()
+            {
+                match serde_json::from_value::<neomind_core::decision::PolicyRegistrySnapshot>(val)
+                {
+                    Ok(snapshot) => {
+                        neomind_core::decision::restore_global_policy_from_storage(&snapshot);
+                        tracing::info!(
+                            global_enabled =
+                                neomind_core::decision::is_systemone_globally_enabled(),
+                            runtime_detached = snapshot.runtime_detached,
+                            pillar_overrides = snapshot.pillars.len(),
+                            "Restored persisted System One runtime policy from settings.redb"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "Ignoring invalid persisted System One policy in settings.redb"
+                        );
+                    }
+                }
+            }
+            let cfg = store_opt
                 .and_then(|s| s.load_web_search_config().ok().flatten())
                 .unwrap_or_else(neomind_storage::WebSearchConfig::from_env_or_default);
             Arc::new(std::sync::RwLock::new(cfg))
@@ -1629,6 +1661,14 @@ impl ServerState {
             Arc::new(RuleEngine::new(value_provider.clone()).with_event_bus(event_bus.clone()));
         rule_engine
             .set_message_manager(core.message_manager.clone())
+            .await;
+        rule_engine.set_decision_resolver(Arc::new(
+            neomind_agent::llm_backends::resolve_shared_decision_runtime,
+        ));
+        core.message_manager
+            .set_decision_resolver(Arc::new(
+                neomind_agent::llm_backends::resolve_shared_decision_runtime,
+            ))
             .await;
 
         let device_service_for_action = devices.service.clone();
@@ -3849,6 +3889,46 @@ impl ServerState {
             .into_iter()
             .collect();
 
+        let clean_slate_for_routing = self.agents.clean_slate.clone();
+        let specialist_agents_resolver: neomind_messages::im_bridge::router::SpecialistAgentsResolver =
+            Arc::new(move || {
+                let clean_slate = clean_slate_for_routing.clone();
+                Box::pin(async move {
+                    let guard = clean_slate.read().await;
+                    let Some(rt) = guard.as_ref() else {
+                        return Vec::new();
+                    };
+                    rt.list()
+                        .into_iter()
+                        .filter(|(spec, _)| {
+                            matches!(
+                                rt.runtime_status(&spec.id),
+                                Some(
+                                    neomind_ai_agent::AgentStatus::Active
+                                        | neomind_ai_agent::AgentStatus::Completed
+                                )
+                            )
+                        })
+                        .map(|(spec, _)| {
+                            let description = spec
+                                .description
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(&spec.user_prompt)
+                                .to_string();
+                            neomind_messages::im_bridge::sysone_agent_router::SpecialistAgentCandidate {
+                                id: spec.id,
+                                name: spec.name,
+                                description,
+                                role_prompt: spec.user_prompt,
+                            }
+                        })
+                        .collect()
+                })
+            });
+        let decision_runtime_resolver: neomind_messages::im_bridge::router::DecisionRuntimeResolver =
+            Arc::new(neomind_agent::llm_backends::resolve_shared_decision_runtime);
+
         let inbound_semaphore = Arc::new(tokio::sync::Semaphore::new(32));
         let router = Arc::new(
             neomind_messages::im_bridge::router::ImRouter::new(
@@ -3857,6 +3937,7 @@ impl ServerState {
                 default_agent_resolver,
                 Some(initial_allowlist),
             )
+            .with_specialist_routing(specialist_agents_resolver, decision_runtime_resolver)
             .with_inbound_semaphore(inbound_semaphore),
         );
 
@@ -4252,13 +4333,24 @@ impl SessionManagerAgentRunner {
 #[async_trait::async_trait]
 impl neomind_messages::im_bridge::AgentRunner for SessionManagerAgentRunner {
     async fn create_session(&self) -> anyhow::Result<String> {
-        // CreateSessionOptions::default() leaves every override as None, so the
-        // new session inherits the manager's default_config (model / system
-        // prompt / tools). The configured "default IM agent" binding happens
-        // in Task 9's start_im_router, not here.
-        let opts = neomind_agent::CreateSessionOptions::default();
+        self.create_session_for_agent(None, None).await
+    }
+
+    async fn create_session_for_agent(
+        &self,
+        agent_id: Option<&str>,
+        role_prompt: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let mut opts = neomind_agent::CreateSessionOptions::default();
+        if let Some(suffix) = role_prompt.filter(|s| !s.trim().is_empty()) {
+            opts.system_prompt_suffix = Some(suffix.to_string());
+        }
         let session_id = self.sm.create_session_with_options(opts).await?;
-        self.sm.set_session_owner(&session_id, "system:im");
+        let owner = agent_id
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| format!("system:im:{id}"))
+            .unwrap_or_else(|| "system:im".to_string());
+        self.sm.set_session_owner(&session_id, &owner);
         Ok(session_id)
     }
 

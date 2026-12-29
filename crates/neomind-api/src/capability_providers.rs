@@ -2997,6 +2997,53 @@ impl LlmCompleteCapabilityProvider {
     }
 
     async fn handle_decision(&self, params: &Value) -> Result<Value, CapabilityError> {
+        if params
+            .get("action")
+            .and_then(|v| v.as_str())
+            .is_some_and(|a| a.eq_ignore_ascii_case("status"))
+        {
+            let globally_enabled = neomind_core::decision::is_systemone_globally_enabled();
+            let detached = neomind_core::decision::is_decision_runtime_detached();
+            let runtime = if globally_enabled && !detached {
+                neomind_agent::llm_backends::get_instance_manager()
+                    .ok()
+                    .and_then(|m| m.resolve_decision_runtime(None))
+                    .or_else(neomind_agent::llm_backends::resolve_shared_decision_runtime)
+            } else {
+                None
+            };
+            return Ok(if let Some(rt) = runtime {
+                let caps = rt.capabilities();
+                let model =
+                    neomind_core::decision::sanitize_decision_model_name(rt.model_name(), None);
+                json!({
+                    "available": true,
+                    "globally_enabled": globally_enabled,
+                    "detached": detached,
+                    "model": model,
+                    "decision_only": caps.decision_only,
+                    "supports_vision": caps.supports_vision,
+                    "max_ctx": caps.max_ctx,
+                    "primitives": caps.primitives,
+                })
+            } else {
+                let reason = if !globally_enabled {
+                    "globally_disabled"
+                } else if detached {
+                    "runtime_detached"
+                } else {
+                    "no_decision_backend"
+                };
+                json!({
+                    "available": false,
+                    "reason": reason,
+                    "globally_enabled": globally_enabled,
+                    "detached": detached,
+                    "primitives": [],
+                })
+            });
+        }
+
         let mut images = decision_images_from_param(params.get("images")).await?;
         if let Some(files_val) = params.get("files") {
             let mut from_files = decision_images_from_param(Some(files_val)).await?;
@@ -3099,20 +3146,27 @@ impl LlmCompleteCapabilityProvider {
             abstain_below,
             set_size,
             timeout_ms: Some(timeout_secs * 1000),
+            meta: neomind_core::decision::DecisionRequestMeta::default(),
         };
         neomind_core::decision::validate_decision_request(&dec_req)
             .map_err(CapabilityError::InvalidParameters)?;
 
-        let manager = neomind_agent::llm_backends::get_instance_manager().map_err(|e| {
-            CapabilityError::ProviderError(format!("LLM instance manager unavailable: {e}"))
-        })?;
-        let runtime = manager
-            .resolve_decision_runtime(backend_id.as_deref())
-            .ok_or_else(|| {
-                CapabilityError::ProviderError(
-                    "No /v1/systemone decision backend configured or running".to_string(),
-                )
+        let runtime = if let Some(pid) = backend_id.as_deref() {
+            let manager = neomind_agent::llm_backends::get_instance_manager().map_err(|e| {
+                CapabilityError::ProviderError(format!("LLM instance manager unavailable: {e}"))
             })?;
+            manager.resolve_decision_runtime(Some(pid))
+        } else {
+            neomind_agent::llm_backends::get_instance_manager()
+                .ok()
+                .and_then(|m| m.resolve_decision_runtime(None))
+                .or_else(neomind_agent::llm_backends::resolve_shared_decision_runtime)
+        }
+        .ok_or_else(|| {
+            CapabilityError::ProviderError(
+                "No /v1/systemone decision backend configured or running".to_string(),
+            )
+        })?;
 
         let runtime_model = runtime.model_name().to_string();
         tracing::info!(
@@ -3292,7 +3346,9 @@ async fn downscale_base64_image(
 async fn decision_images_from_param(
     value: Option<&Value>,
 ) -> Result<Vec<neomind_core::decision::DecisionImage>, CapabilityError> {
-    use neomind_core::decision::DecisionImage;
+    use neomind_core::decision::{
+        DecisionImage, DecisionImageInput, MAX_DECISION_IMAGE_DECODED_BYTES, MAX_DECISION_IMAGES,
+    };
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -3302,6 +3358,11 @@ async fn decision_images_from_param(
                 .into(),
         )
     })?;
+    if items.len() > MAX_DECISION_IMAGES {
+        return Err(CapabilityError::InvalidParameters(format!(
+            "'images' exceeds maximum of {MAX_DECISION_IMAGES} items"
+        )));
+    }
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         if let Some(src) = item.as_str() {
@@ -3311,20 +3372,11 @@ async fn decision_images_from_param(
                     "image entry is empty".into(),
                 ));
             }
-            if let Some(rest) = src.strip_prefix("data:") {
-                let (meta, data) = rest.split_once(',').ok_or_else(|| {
-                    CapabilityError::InvalidParameters("image data URL is missing a comma".into())
-                })?;
-                let mime = meta.strip_suffix(";base64").unwrap_or(meta).trim();
-                if data.trim().is_empty() || mime.is_empty() {
-                    return Err(CapabilityError::InvalidParameters(
-                        "image data URL is incomplete".into(),
-                    ));
-                }
-                out.push(DecisionImage {
-                    data: data.trim().to_string(),
-                    mime_type: mime.to_string(),
-                });
+            if src.starts_with("data:") {
+                let img = DecisionImageInput::Url(src.to_string())
+                    .into_decision_image()
+                    .map_err(CapabilityError::InvalidParameters)?;
+                out.push(img);
             } else if src.starts_with("/api/images/") || src.starts_with("api/images/") {
                 let src_owned = if src.starts_with('/') {
                     src.to_string()
@@ -3338,16 +3390,24 @@ async fn decision_images_from_param(
                         &src_owned, &data_dir,
                     )
                     .map_err(|e| e.to_string())?;
+                    if bytes.len() > MAX_DECISION_IMAGE_DECODED_BYTES {
+                        return Err(format!(
+                            "image exceeds maximum size ({MAX_DECISION_IMAGE_DECODED_BYTES} bytes)"
+                        ));
+                    }
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
                     Ok::<_, String>((b64, mime))
                 })
                 .await
                 .map_err(|e| CapabilityError::ProviderError(format!("image read join error: {e}")))?
                 .map_err(CapabilityError::InvalidParameters)?;
-                out.push(DecisionImage {
+                let img = DecisionImageInput::Object(DecisionImage {
                     data: b64,
                     mime_type: mime.to_string(),
-                });
+                })
+                .into_decision_image()
+                .map_err(CapabilityError::InvalidParameters)?;
+                out.push(img);
             } else {
                 return Err(CapabilityError::InvalidParameters(
                     "decision image string must be a data URL or /api/images/ path".into(),
@@ -3374,18 +3434,13 @@ async fn decision_images_from_param(
                         "decision image object is missing non-empty 'mime_type'".into(),
                     )
                 })?;
-            let data = if let Some(rest) = raw_data.strip_prefix("data:") {
-                let (_, b64) = rest.split_once(',').ok_or_else(|| {
-                    CapabilityError::InvalidParameters("image data URL is missing a comma".into())
-                })?;
-                b64.trim().to_string()
-            } else {
-                raw_data.to_string()
-            };
-            out.push(DecisionImage {
-                data,
+            let img = DecisionImageInput::Object(DecisionImage {
+                data: raw_data.to_string(),
                 mime_type: mime_type.to_string(),
-            });
+            })
+            .into_decision_image()
+            .map_err(CapabilityError::InvalidParameters)?;
+            out.push(img);
         } else {
             return Err(CapabilityError::InvalidParameters(
                 "each image must be a string or {data, mime_type} object".into(),
@@ -5284,5 +5339,16 @@ mod tests {
             .unwrap();
         assert_eq!(imgs.len(), 1);
         assert_eq!(imgs[0].mime_type, "image/jpeg");
+    }
+
+    #[tokio::test]
+    async fn handle_decision_status_probe_succeeds_without_error() {
+        let provider = LlmCompleteCapabilityProvider::new();
+        let res = provider
+            .handle_decision(&json!({ "action": "status" }))
+            .await
+            .expect("status probe must succeed whether or not a decision model is installed");
+        assert!(res.get("available").and_then(Value::as_bool).is_some());
+        assert!(res.get("primitives").and_then(Value::as_array).is_some());
     }
 }

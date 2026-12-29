@@ -305,6 +305,8 @@ pub struct BuiltinModelDef {
     /// picked up by the vision tool / image delegation through
     /// `supports_multimodal`.
     pub role: Option<&'static str>,
+    /// Minimum llama.cpp runtime tag required to run this model (e.g. `Some("b13377")`).
+    pub min_runtime: Option<&'static str>,
 }
 
 /// The builtin model registry. LFM2.5-2.6B is the default (2026-10-10,
@@ -312,7 +314,7 @@ pub struct BuiltinModelDef {
 /// performers; the 2026-09 harness eval preferred MiniCPM and that data
 /// stays on record in the notes); Qwen3.5-4B is the strongest alternative;
 /// MiniCPM5-2B remains the harness-eval pick; Gemma4-E2B adds a QAT +
-/// vision-friendly option.
+/// vision-friendly option; LiquidAI d1-2B is the recommended decision companion.
 pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
     vec![
         BuiltinModelDef {
@@ -355,6 +357,7 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
             min_ram_mb: 3_072,
             mmproj: None,
             role: None,
+            min_runtime: None,
         },
         BuiltinModelDef {
             manifest: ModelManifest {
@@ -389,6 +392,7 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
             min_ram_mb: 6_144,
             mmproj: None,
             role: None,
+            min_runtime: None,
         },
         BuiltinModelDef {
             manifest: ModelManifest {
@@ -423,6 +427,7 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
             min_ram_mb: 3_072,
             mmproj: None,
             role: None,
+            min_runtime: None,
         },
         BuiltinModelDef {
             manifest: ModelManifest {
@@ -473,6 +478,7 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 size_bytes: 672_423_616,
             }),
             role: None,
+            min_runtime: None,
         },
         BuiltinModelDef {
             manifest: ModelManifest {
@@ -529,6 +535,7 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 size_bytes: 901_033_888,
             }),
             role: Some("vlm"),
+            min_runtime: None,
         },
         BuiltinModelDef {
             manifest: ModelManifest {
@@ -570,6 +577,49 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 size_bytes: 203_031_872,
             }),
             role: Some("vlm"),
+            min_runtime: None,
+        },
+        BuiltinModelDef {
+            manifest: ModelManifest {
+                id: "d1-2b".to_string(),
+                version: "1.0".to_string(),
+                file_name: "d1-2b-q8_0.gguf".to_string(),
+                sha256: "21ae6d9eb6cbb9f5817786b95f3b08f9ea307abef91acc7726ce852c4d7fa687"
+                    .to_string(),
+                quant: "q8_0".to_string(),
+                format: MODEL_FORMAT_GGUF.to_string(),
+                mmproj: None,
+                files: None,
+                device_id: None,
+            },
+            display_name: "LiquidAI d1-2B (2B Decision)",
+            temperature: Some(0.0),
+            top_p: Some(1.0),
+            top_k: Some(1),
+            min_p: None,
+            repeat_penalty: Some(1.0),
+            hf_repo: "LiquidAI/d1-2B-GGUF",
+            hf_file: "d1-2B-Q8_0.gguf",
+            size_bytes: 1_846_242_048,
+            default_ctx: 8_192,
+            max_ctx: 65_536,
+            kv_bytes_per_token: None,
+            kv_const_bytes: None,
+            notes: "LFM Open License v1.0 · Multimodal System One decision companion (noul/choice/score/number/box/boxes) · ~2.05GB · >= b13377",
+            recommended: true,
+            default_thinking: false,
+            thinking_is_integral: false,
+            min_ram_mb: 4_096,
+            mmproj: Some(MmprojSource {
+                file_name: "mmproj-d1-2b-q8_0.gguf".to_string(),
+                sha256: "577bf3ff355e0d68c3c6e06897e4aa3554b371114e063aabc8c8839fc2f3eecc"
+                    .to_string(),
+                hf_repo: "LiquidAI/d1-2B-GGUF".to_string(),
+                hf_file: "mmproj-d1-2B-Q8_0.gguf".to_string(),
+                size_bytes: 203_031_872,
+            }),
+            role: Some("decision"),
+            min_runtime: Some("b13377"),
         },
     ]
 });
@@ -647,7 +697,7 @@ mod tests {
                 .find(|d| d.manifest.id == id)
                 .unwrap_or_else(|| panic!("{id} missing from registry"))
         };
-        assert_eq!(BUILTIN_MODELS.len(), 6);
+        assert_eq!(BUILTIN_MODELS.len(), 7);
         let spark1 = by_id("sparkx2.6-1.7b");
         assert_eq!(
             (spark1.temperature, spark1.top_p, spark1.top_k),
@@ -677,6 +727,15 @@ mod tests {
             (lfm3_vl.temperature, lfm3_vl.top_p, lfm3_vl.top_k),
             (Some(0.1), Some(1.0), Some(50))
         );
+        let d1 = by_id("d1-2b");
+        assert_eq!(
+            (d1.temperature, d1.top_p, d1.top_k),
+            (Some(0.0), Some(1.0), Some(1))
+        );
+        assert_eq!(d1.repeat_penalty, Some(1.0));
+        assert_eq!(d1.role, Some("decision"));
+        assert_eq!(d1.min_runtime, Some("b13377"));
+        assert!(d1.recommended);
     }
 
     #[test]
@@ -814,18 +873,42 @@ mod tests {
         let lvmm = lfm_vlm.mmproj.as_ref().expect("lfm3-vl-2b mmproj");
         assert_eq!(lvmm.file_name, "mmproj-lfm3-vl-2b-q8_0.gguf");
         assert_eq!(lvmm.size_bytes, 203_031_872);
+        let d1 = by_id("d1-2b");
+        assert_eq!(
+            d1.role,
+            Some("decision"),
+            "d1-2b entry must carry the decision role"
+        );
+        assert_eq!(
+            d1.manifest.sha256,
+            "21ae6d9eb6cbb9f5817786b95f3b08f9ea307abef91acc7726ce852c4d7fa687"
+        );
+        let dmm = d1.mmproj.as_ref().expect("d1-2b mmproj");
+        assert_eq!(dmm.file_name, "mmproj-d1-2b-q8_0.gguf");
+        assert_eq!(
+            dmm.sha256,
+            "577bf3ff355e0d68c3c6e06897e4aa3554b371114e063aabc8c8839fc2f3eecc"
+        );
+        assert_eq!(dmm.size_bytes, 203_031_872);
         // Text-only entries stay text-only.
         for id in ["sparkx2.6-1.7b", "sparkx2.6-4b", "lfm3-1.7b"] {
             assert!(by_id(id).mmproj.is_none(), "{id} must stay text-only");
         }
         // Role discipline: two vlm companions (minicpm-v-4.7-1b, lfm3-vl-2b),
-        // everything else is a main model.
+        // one decision companion (d1-2b), everything else is a main model.
         assert_eq!(
             BUILTIN_MODELS
                 .iter()
                 .filter(|d| d.role == Some("vlm"))
                 .count(),
             2
+        );
+        assert_eq!(
+            BUILTIN_MODELS
+                .iter()
+                .filter(|d| d.role == Some("decision"))
+                .count(),
+            1
         );
         // Vision entries' RAM floor must include the projector — a floor that
         // ignores ~1 GB of resident weights green-lights OOM installs.

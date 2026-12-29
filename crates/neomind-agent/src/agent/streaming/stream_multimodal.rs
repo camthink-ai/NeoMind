@@ -218,7 +218,7 @@ pub async fn process_multimodal_stream_events_with_safeguards(
             .accept_user_message(user_msg, authorization, content_nodes)
             .call_site_turn
     };
-    let (turn_context, continuation_note) = {
+    let (mut turn_context, continuation_note) = {
         llm_interface.pin_turn_timestamp().await;
         build_turn_context_and_sync_task_state(
             &llm_interface,
@@ -227,6 +227,7 @@ pub async fn process_multimodal_stream_events_with_safeguards(
             conversation_summary.clone(),
             summary_up_to_index,
             call_site_turn,
+            false,
         )
         .await
     };
@@ -241,8 +242,9 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         &user_message,
         conversation_summary.as_deref(),
         summary_up_to_index,
-        &turn_context,
+        &mut turn_context,
         continuation_note.as_deref(),
+        false,
     )
     .await
     {

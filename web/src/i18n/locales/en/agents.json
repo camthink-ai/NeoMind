@@ -321,6 +321,7 @@
       "insufficient_evidence": "Insufficient evidence"
     },
     "skipPrefix": "Skipped",
+    "sysoneFastPass": "System One Fast-Pass",
     "visionPrefix": "Vision",
     "imageAttachedYes": "Image attached",
     "imageAttachedNo": "No image"
@@ -860,6 +861,7 @@
     "matchExcludedTitle": "Excluded by Anti-Trigger ({{count}})",
     "matchScore": "Score {{score}}",
     "matchBm25": "BM25 {{score}}",
+    "matchSysoneReranked": "System One Rerank",
     "matchInBudget": "Selected",
     "matchOverBudget": "Over Budget",
     "matchKeywords": "Matched keywords",

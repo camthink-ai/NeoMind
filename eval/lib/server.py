@@ -423,6 +423,46 @@ class TestServer:
             if not rv.ok:
                 raise RuntimeError(f"create vlm companion -> {rv.status_code}: {rv.text}")
 
+        decision_endpoint = os.environ.get("AGENT_DECISION_ENDPOINT", "").strip()
+        if decision_endpoint:
+            decision_model = os.environ.get("AGENT_DECISION_MODEL", "d1-2b").strip() or "d1-2b"
+            model_lower = decision_model.lower()
+            is_d1 = any(tok in model_lower for tok in ("d1-2b", "d1_2b", "lfm3-d1", "lfm3_d1"))
+            primitives = (
+                ["noul", "choice", "score", "number", "box", "boxes"]
+                if is_d1
+                else ["noul", "choice", "score"]
+            )
+            dec_body = {
+                "name": "eval-decision-companion",
+                "backend_type": os.environ.get("AGENT_DECISION_BACKEND_TYPE", "llamacpp"),
+                "endpoint": decision_endpoint,
+                "model": decision_model,
+                "api_key": os.environ.get("AGENT_DECISION_API_KEY", "none"),
+                "thinking_enabled": False,
+                "capabilities": {
+                    "supports_streaming": False,
+                    "supports_multimodal": False,
+                    "supports_thinking": False,
+                    "supports_tools": False,
+                    "max_context": int(os.environ.get("AGENT_DECISION_MAX_CONTEXT", "4096")),
+                    "decision": {
+                        "decision_only": True,
+                        "supports_vision": (
+                            os.environ.get("AGENT_DECISION_VISION", "1").lower() in ("1", "true")
+                            and is_d1
+                        ),
+                        "max_ctx": int(os.environ.get("AGENT_DECISION_MAX_CONTEXT", "4096")),
+                        "primitives": primitives,
+                    },
+                },
+            }
+            rd = self.post("/llm-backends", dec_body)
+            if not rd.ok:
+                raise RuntimeError(
+                    f"create decision companion -> {rd.status_code}: {rd.text}"
+                )
+
         self._llm_configured = True
 
     def create_chat_session(self) -> str:

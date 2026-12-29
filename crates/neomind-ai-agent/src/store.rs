@@ -60,6 +60,15 @@ impl InMemoryAgentStore {
         self.inner.lock().expect("store lock").execution_persist = Some(persist);
     }
 
+    /// True when `save_execution` already mirrors synchronously to durable storage.
+    pub fn has_execution_persist(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("store lock")
+            .execution_persist
+            .is_some()
+    }
+
     pub fn save_spec(&self, spec: AgentSpec, now_ms: i64) -> Result<AgentSpec> {
         let mut g = self.inner.lock().expect("store lock");
         let id = spec.id.clone();
@@ -93,6 +102,19 @@ impl InMemoryAgentStore {
             .expect("store lock")
             .specs
             .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Return only specs with `TriggerSpec::Event` so hot-path metric listeners
+    /// do not clone unrelated Cron/Interval/Manual specs on every telemetry tick.
+    pub fn list_event_specs(&self) -> Vec<AgentSpec> {
+        self.inner
+            .lock()
+            .expect("store lock")
+            .specs
+            .values()
+            .filter(|s| matches!(s.trigger, crate::model::TriggerSpec::Event { .. }))
             .cloned()
             .collect()
     }

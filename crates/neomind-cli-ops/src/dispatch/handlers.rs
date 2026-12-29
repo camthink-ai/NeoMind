@@ -228,6 +228,40 @@ pub async fn run_llm_cmd_with_context(
         LlmCommand::Delete { id } => delete_backend(&client, &id).await?,
         LlmCommand::Activate { id } => activate_backend(&client, &id).await?,
         LlmCommand::Test { id } => test_backend(&client, &id).await?,
+        LlmCommand::DecisionStatus {} => decision_status(&client).await?,
+        LlmCommand::Decide {
+            state,
+            noul,
+            choice,
+            options,
+            score,
+            min,
+            max,
+            questions,
+            batch,
+            concurrency,
+            images,
+            backend,
+        } => {
+            decide(
+                &client,
+                DecideArgs {
+                    state,
+                    noul,
+                    choice,
+                    options,
+                    score,
+                    min,
+                    max,
+                    questions,
+                    batch,
+                    concurrency,
+                    images,
+                    backend,
+                },
+            )
+            .await?
+        }
     };
 
     Ok((response, output_format))

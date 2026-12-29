@@ -372,7 +372,9 @@ impl PendingBulkDelete {
 
     fn is_confirm_message_impl(msg: &str, allow_bulk_phrases: bool) -> bool {
         let trimmed = msg.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty()
+            || crate::toolkit::policy::contains_prompt_injection_signature(trimmed)
+        {
             return false;
         }
         let lower = trimmed.to_ascii_lowercase();
@@ -511,35 +513,65 @@ impl PendingBulkDelete {
     }
 }
 
+const BULK_DELETE_DOMAIN_HINTS: &[(&str, &[&str])] = &[
+    (
+        "device",
+        &[
+            "device",
+            "devices",
+            "sensor",
+            "sensors",
+            "camera",
+            "cameras",
+            "设备",
+            "传感器",
+            "摄像头",
+            "冷柜",
+        ],
+    ),
+    ("rule", &["rule", "rules", "规则"]),
+    ("agent", &["agent", "agents", "智能体"]),
+    (
+        "dashboard",
+        &["dashboard", "dashboards", "仪表板", "仪表盘", "看板"],
+    ),
+    ("transform", &["transform", "transforms", "转换"]),
+    ("connector", &["connector", "connectors", "连接器"]),
+    ("push", &["push", "pushes", "推送"]),
+    (
+        "message",
+        &[
+            "message", "messages", "channel", "channels", "消息", "通道", "通知",
+        ],
+    ),
+    (
+        "llm",
+        &["llm", "backend", "backends", "model", "models", "模型"],
+    ),
+    ("api-key", &["api-key", "api key", "apikey", "密钥"]),
+    ("widget", &["widget", "widgets", "组件", "微件"]),
+    ("extension", &["extension", "extensions", "扩展", "插件"]),
+];
+
+/// Return `Some(domain)` when `msg` mentions keywords belonging to exactly one domain.
+pub fn infer_unique_bulk_delete_domain(msg: &str) -> Option<String> {
+    let lower = msg.to_ascii_lowercase();
+    let mut matched: Option<&str> = None;
+    for (domain, kws) in BULK_DELETE_DOMAIN_HINTS {
+        if kws.iter().any(|k| lower.contains(k)) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(*domain);
+        }
+    }
+    matched.map(str::to_string)
+}
+
 /// Check that a confirmation or Turn-1 bulk-delete message does not explicitly name a different domain.
 pub fn bulk_delete_message_matches_domain(msg: &str, domain: &str) -> bool {
-    const DOMAIN_HINTS: &[(&str, &[&str])] = &[
-        ("device", &["device", "devices", "设备"]),
-        ("rule", &["rule", "rules", "规则"]),
-        ("agent", &["agent", "agents", "智能体"]),
-        (
-            "dashboard",
-            &["dashboard", "dashboards", "仪表板", "仪表盘", "看板"],
-        ),
-        ("transform", &["transform", "transforms", "转换"]),
-        ("connector", &["connector", "connectors", "连接器"]),
-        ("push", &["push", "pushes", "推送"]),
-        (
-            "message",
-            &[
-                "message", "messages", "channel", "channels", "消息", "通道", "通知",
-            ],
-        ),
-        (
-            "llm",
-            &["llm", "backend", "backends", "model", "models", "模型"],
-        ),
-        ("api-key", &["api-key", "api key", "apikey", "密钥"]),
-        ("widget", &["widget", "widgets", "组件", "微件"]),
-        ("extension", &["extension", "extensions", "扩展", "插件"]),
-    ];
     let lower = msg.to_ascii_lowercase();
-    let domain_tokens = DOMAIN_HINTS
+    let domain_tokens = BULK_DELETE_DOMAIN_HINTS
         .iter()
         .find(|(d, _)| *d == domain)
         .map(|(_, kws)| *kws)
@@ -547,7 +579,7 @@ pub fn bulk_delete_message_matches_domain(msg: &str, domain: &str) -> bool {
     if domain_tokens.iter().any(|k| lower.contains(k)) {
         return true;
     }
-    !DOMAIN_HINTS
+    !BULK_DELETE_DOMAIN_HINTS
         .iter()
         .any(|(d, kws)| *d != domain && kws.iter().any(|k| lower.contains(k)))
 }
@@ -602,6 +634,12 @@ impl TaskState {
         current_turn: u64,
         latest_user_msg: &str,
     ) -> bool {
+        if let Some((turn, ref confirmed_domain)) = self.semantic_bulk_confirm_turn
+            && turn == current_turn
+            && confirmed_domain == domain
+        {
+            return true;
+        }
         let Some(p) = self.pending_bulk_delete.as_ref() else {
             return false;
         };

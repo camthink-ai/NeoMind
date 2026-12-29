@@ -2613,6 +2613,26 @@ Assistant: {ar}\n"
                 .unwrap_or(default_idle_secs);
             let max_defer_secs: u64 = if is_rknn3 { 300 } else { 120 };
 
+            // Pre-LLM System One gate: skip idle wait and 2,000-token main-LLM
+            // extraction on transient live queries/commands/greetings.
+            if let crate::memory::extract_gate_sysone::MemoryGateOutcome::SkipLlm {
+                p_worth,
+                category,
+                latency_ms,
+                model,
+            } = crate::memory::extract_gate_sysone::evaluate_memory_extract_gate(&um, &ar).await
+            {
+                tracing::info!(
+                    session_id,
+                    p_worth,
+                    category = %category,
+                    latency_ms,
+                    model = %model,
+                    "memory extraction: skipped by System One gate"
+                );
+                return;
+            }
+
             tokio::time::sleep(std::time::Duration::from_secs(idle_wait_secs)).await;
             let deadline =
                 tokio::time::Instant::now() + std::time::Duration::from_secs(max_defer_secs);

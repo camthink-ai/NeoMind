@@ -288,7 +288,9 @@ impl DurableAgentStore {
 
     pub fn mirror_execution(&self, exec: &AgentExecutionRecord) -> Result<()> {
         self.mem.save_execution(exec.clone())?;
-        if let Some(store) = &self.store {
+        if !self.mem.has_execution_persist()
+            && let Some(store) = &self.store
+        {
             persist_execution(store, exec)?;
         }
         Ok(())

@@ -526,6 +526,12 @@ pub struct TaskState {
     /// One-turn-TTL pending bulk-delete confirmation (behavior-based guardrail).
     #[serde(skip)]
     pub pending_bulk_delete: Option<PendingBulkDelete>,
+    /// Turn-bound semantic confirmation unlock minted by Pillar J (`confirm_sysone`).
+    #[serde(skip)]
+    pub semantic_bulk_confirm_turn: Option<(u64, String)>,
+    /// Cleared bulk-delete events queued by Pillar J to emit as `BulkDeleteConfirmCleared`.
+    #[serde(skip)]
+    pub pending_cleared_bulk_events: Vec<(String, String)>,
 }
 
 impl Default for TaskState {
@@ -543,6 +549,8 @@ impl Default for TaskState {
             confirm_lifecycle_notices: Vec::new(),
             pending_system_notes: Vec::new(),
             pending_bulk_delete: None,
+            semantic_bulk_confirm_turn: None,
+            pending_cleared_bulk_events: Vec::new(),
         }
     }
 }

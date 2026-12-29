@@ -3,7 +3,7 @@
 //! Provides a unified interface for creating, tracking, and managing messages
 //! with persistent storage using redb.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -25,6 +25,14 @@ use super::{Message, MessageId, MessageSeverity, MessageStatus};
 /// Minimum interval (in seconds) between duplicate messages with the same
 /// title + source + severity key. Prevents message bombing from rules engine.
 const DEDUP_INTERVAL_SECS: i64 = 60;
+/// Maximum deferred Pillar M digest entries held in memory (oldest evicted on overflow).
+const MAX_DIGEST_QUEUE: usize = 256;
+/// Maximum body length per flushed digest message (safe under Telegram's 4096-char limit).
+const MAX_DIGEST_BODY_CHARS: usize = 3400;
+
+/// Resolver callback injected by host layer to provide a shared System One `DecisionRuntime`.
+pub type MessageDecisionResolver =
+    Arc<dyn Fn() -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> + Send + Sync>;
 
 /// Persistent message manager with storage backend.
 #[derive(Clone)]
@@ -39,6 +47,12 @@ pub struct MessageManager {
     event_bus: Arc<RwLock<Option<Arc<neomind_core::EventBus>>>>,
     /// Deduplication cache: (title, source, severity) -> last send timestamp
     dedup_cache: Arc<RwLock<HashMap<String, chrono::DateTime<chrono::Utc>>>>,
+    /// Optional System One resolver for Pillar M (`im_outreach_gate`).
+    decision_resolver: Arc<RwLock<Option<MessageDecisionResolver>>>,
+    /// Bounded ring of recently delivered external messages for redundancy suppression.
+    recent_pushed: Arc<RwLock<crate::im_outreach_sysone::RecentPushedRing>>,
+    /// Bounded queue of low-priority/quiet-hours deferred messages awaiting digest flush.
+    digest_queue: Arc<RwLock<VecDeque<crate::im_outreach_sysone::DigestEntry>>>,
 }
 
 impl Default for MessageManager {
@@ -62,6 +76,9 @@ pub struct DeliveryReport {
     pub delivered_any: bool,
     /// Per-channel failure reasons, "name: error" — empty on success.
     pub failures: Vec<String>,
+    /// Set when Pillar M (`im_outreach_gate`) intentionally deferred/suppressed
+    /// external channel push (`"in_app_only"`, `"batch_digest"`, `"suppress_redundant"`).
+    pub suppressed_by_policy: Option<String>,
 }
 
 impl MessageManager {
@@ -73,6 +90,11 @@ impl MessageManager {
             channels: Arc::new(RwLock::new(ChannelRegistry::new())),
             event_bus: Arc::new(RwLock::new(None)),
             dedup_cache: Arc::new(RwLock::new(HashMap::new())),
+            decision_resolver: Arc::new(RwLock::new(None)),
+            recent_pushed: Arc::new(RwLock::new(
+                crate::im_outreach_sysone::RecentPushedRing::default(),
+            )),
+            digest_queue: Arc::new(RwLock::new(VecDeque::new())),
         }
     }
 
@@ -132,7 +154,121 @@ impl MessageManager {
             channels: Arc::new(RwLock::new(channels)),
             event_bus: Arc::new(RwLock::new(None)),
             dedup_cache: Arc::new(RwLock::new(HashMap::new())),
+            decision_resolver: Arc::new(RwLock::new(None)),
+            recent_pushed: Arc::new(RwLock::new(
+                crate::im_outreach_sysone::RecentPushedRing::default(),
+            )),
+            digest_queue: Arc::new(RwLock::new(VecDeque::new())),
         })
+    }
+
+    /// Inject a System One decision resolver for Pillar M (`im_outreach_gate`).
+    pub async fn set_decision_resolver(&self, resolver: MessageDecisionResolver) {
+        *self.decision_resolver.write().await = Some(resolver);
+    }
+
+    /// Number of low-priority/quiet-hours deferred messages awaiting digest flush.
+    pub async fn pending_digest_count(&self) -> usize {
+        self.digest_queue.read().await.len()
+    }
+
+    fn parse_severity_label(raw: &str) -> MessageSeverity {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "emergency" => MessageSeverity::Emergency,
+            "critical" => MessageSeverity::Critical,
+            "warning" => MessageSeverity::Warning,
+            _ => MessageSeverity::Info,
+        }
+    }
+
+    /// Flush all queued Pillar M digest entries as consolidated outbound notification(s),
+    /// preserving the highest severity among deferred items, scoping delivery strictly to
+    /// the IM channels that deferred them, truncating safely under IM message limits,
+    /// and re-queueing entries if every attempted channel fails.
+    pub async fn flush_outreach_digest(&self) -> Result<Option<(Message, DeliveryReport)>> {
+        let entries: Vec<_> = {
+            let mut q = self.digest_queue.write().await;
+            if q.is_empty() {
+                return Ok(None);
+            }
+            q.drain(..).collect()
+        };
+        let count = entries.len();
+        let max_severity = entries
+            .iter()
+            .map(|e| Self::parse_severity_label(&e.severity))
+            .max()
+            .unwrap_or(MessageSeverity::Info);
+        let scoped_channels: Vec<String> = entries
+            .iter()
+            .flat_map(|e| e.target_channels.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let mut body = format!("Consolidated {count} deferred alert(s)/update(s):");
+        let mut omitted = 0usize;
+        for (idx, e) in entries.iter().enumerate() {
+            let line = format!(
+                "\n{}. [{}] {} ({}) — {}",
+                idx + 1,
+                e.severity.to_ascii_uppercase(),
+                e.title,
+                e.source,
+                e.summary
+            );
+            if body.chars().count() + line.chars().count() > MAX_DIGEST_BODY_CHARS {
+                omitted = count - idx;
+                break;
+            }
+            body.push_str(&line);
+        }
+        if omitted > 0 {
+            body.push_str(&format!("\n… (+{omitted} more items in dashboard)"));
+        }
+
+        let mut digest = Message::rule(
+            max_severity,
+            format!("[运维摘要 / Digest] {count} 条合并消息"),
+            body,
+            "system:digest".to_string(),
+        );
+        if !scoped_channels.is_empty() {
+            digest.target_channels = Some(scoped_channels);
+        }
+        digest.tags.push("sysone:digest_flush".to_string());
+        let unique_dedup = format!(
+            "digest:{}:{}",
+            chrono::Utc::now().timestamp_millis(),
+            uuid::Uuid::new_v4()
+        );
+        digest.metadata = Some(serde_json::json!({
+            "direct_reply": true,
+            "digest_count": count,
+            "dedup_key": unique_dedup,
+        }));
+        match self.try_create_message(digest).await {
+            Ok((msg, report)) => {
+                if report.attempted && !report.delivered_any {
+                    let mut q = self.digest_queue.write().await;
+                    for entry in entries.into_iter().rev() {
+                        if q.len() < MAX_DIGEST_QUEUE {
+                            q.push_front(entry);
+                        }
+                    }
+                }
+                Ok(Some((msg, report)))
+            }
+            Err(e) => {
+                let mut q = self.digest_queue.write().await;
+                for entry in entries.into_iter().rev() {
+                    if q.len() < MAX_DIGEST_QUEUE {
+                        q.push_front(entry);
+                    }
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Load persisted channel configurations.
@@ -363,22 +499,33 @@ impl MessageManager {
             }
             _ => String::new(),
         };
-        let dedup_key = match alert_identity(&message) {
-            Some(identity) => {
-                format!(
-                    "{}|{}{}",
-                    identity,
+        let dedup_key = if let Some(explicit) = message
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("dedup_key"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            explicit.to_string()
+        } else {
+            match alert_identity(&message) {
+                Some(identity) => {
+                    format!(
+                        "{}|{}{}",
+                        identity,
+                        message.severity.as_str(),
+                        targets_suffix
+                    )
+                }
+                None => format!(
+                    "{}|{}|{}{}",
+                    message.title,
+                    message.source,
                     message.severity.as_str(),
                     targets_suffix
-                )
+                ),
             }
-            None => format!(
-                "{}|{}|{}{}",
-                message.title,
-                message.source,
-                message.severity.as_str(),
-                targets_suffix
-            ),
         };
         let is_duplicate = {
             // Atomic check-and-mark in ONE write lock scope to prevent TOCTOU
@@ -421,10 +568,12 @@ impl MessageManager {
                     attempted: false,
                     delivered_any: false,
                     failures: Vec::new(),
+                    suppressed_by_policy: None,
                 },
             ));
         }
 
+        let mut message = message;
         // Store in memory for all message types (Notification and DataPush)
         self.messages
             .write()
@@ -440,48 +589,215 @@ impl MessageManager {
                 .map_err(|e| Error::Storage(format!("Failed to persist message: {}", e)))?;
         }
 
+        // System One triage (or explicit caller) marked this alert as a false
+        // positive: keep it persisted in-app for audit/feedback, release dedup so
+        // a genuine alert on the same key is not blocked, and notify UI subscribers.
+        if message.status == MessageStatus::FalsePositive {
+            self.dedup_cache.write().await.remove(&dedup_key);
+            if let Some(event_bus) = self.event_bus.read().await.as_ref() {
+                use neomind_core::NeoMindEvent;
+                let _ = event_bus
+                    .publish(NeoMindEvent::MessageCreated {
+                        message_id: id.to_string(),
+                        title: message.title.clone(),
+                        severity: format!("{:?}", severity).to_lowercase(),
+                        message: message.message.clone(),
+                        timestamp: message.timestamp.timestamp(),
+                    })
+                    .await;
+            }
+            tracing::info!(
+                id = %message.id,
+                title = %message.title,
+                "Persisted false-positive message in-app only; skipping external channel push"
+            );
+            return Ok((
+                message,
+                DeliveryReport {
+                    attempted: false,
+                    delivered_any: false,
+                    failures: Vec::new(),
+                    suppressed_by_policy: Some("false_positive".to_string()),
+                },
+            ));
+        }
+
+        // Collect matching enabled channels before running Pillar M so in-app-only
+        // installs pay 0ms overhead and the channels lock is never held across HTTP `.await`.
+        let (channel_names, matching_channels) = {
+            let channels = self.channels.read().await;
+            let channel_names = channels.list_names().await;
+            let mut matched = Vec::new();
+            for channel_name in &channel_names {
+                let Some(channel) = channels.get(channel_name).await else {
+                    continue;
+                };
+                if !channels.is_enabled_effective(channel_name).await {
+                    continue;
+                }
+                if let Some(targets) = &message.target_channels
+                    && !targets.iter().any(|t| t == channel_name)
+                {
+                    tracing::debug!(
+                        "Channel '{}' not in target_channels, skipping",
+                        channel_name
+                    );
+                    continue;
+                }
+                let filter = channels.get_filter(channel_name).await;
+                if !filter.matches(&message) {
+                    tracing::debug!(
+                        "Channel '{}' filter rejected message '{}'",
+                        channel_name,
+                        message.title
+                    );
+                    continue;
+                }
+                matched.push((channel_name.clone(), channel));
+            }
+            (channel_names, matched)
+        };
+
+        // Surface misconfigured explicit target_channels instead of silently dropping delivery.
+        if let Some(targets) = &message.target_channels
+            && !targets.is_empty()
+            && matching_channels.is_empty()
+            && !channel_names.is_empty()
+        {
+            tracing::warn!(
+                targets = ?targets,
+                available = ?channel_names,
+                title = %message.title,
+                "Message target_channels matched no enabled channel; persisted in-app only"
+            );
+        }
+
+        // Pillar M (`im_outreach_gate`): gate human-facing IM/messaging channel push ONLY;
+        // machine-to-machine channels (`webhook`, `console`, `memory`) always deliver immediately
+        // so explicit automation webhooks and ops hooks are never silently swallowed.
+        let (im_channels, mut delivery_channels): (Vec<_>, Vec<_>) = matching_channels
+            .into_iter()
+            .partition(|(_, ch)| !matches!(ch.channel_type(), "webhook" | "console" | "memory"));
+
+        let mut im_suppressed_policy: Option<String> = None;
+        let mut im_delivery_names: BTreeSet<String> = BTreeSet::new();
+        if !im_channels.is_empty() {
+            let im_target_names: Vec<String> = im_channels.iter().map(|(n, _)| n.clone()).collect();
+            let resolver = self.decision_resolver.read().await.clone();
+            let runtime = resolver.and_then(|f| f());
+            let has_fused_meta = crate::im_outreach_sysone::FusedOutreachMetadata::present_in(
+                message.metadata.as_ref(),
+            );
+            let mut allow_im_push = true;
+            if runtime.is_some() || has_fused_meta {
+                let outreach_cfg = crate::im_outreach_sysone::ImOutreachConfig::from_env();
+                let recent_similar = self
+                    .recent_pushed
+                    .read()
+                    .await
+                    .recent_similar_count_for_severity(
+                        &message.source,
+                        &message.title,
+                        message.severity,
+                        1800,
+                    );
+                let verdict = crate::im_outreach_sysone::evaluate_im_outreach(
+                    &message,
+                    recent_similar,
+                    runtime,
+                    &outreach_cfg,
+                )
+                .await;
+                if verdict.action != crate::im_outreach_sysone::OutreachAction::PushNow {
+                    allow_im_push = false;
+                    im_suppressed_policy = Some(verdict.action.as_str().to_string());
+                    let tag = format!("sysone:{}", verdict.action.as_str());
+                    if !message.tags.contains(&tag) {
+                        message.tags.push(tag.clone());
+                    }
+                    if verdict.action == crate::im_outreach_sysone::OutreachAction::BatchDigest {
+                        let mut q = self.digest_queue.write().await;
+                        if q.len() >= MAX_DIGEST_QUEUE {
+                            q.pop_front();
+                        }
+                        q.push_back(crate::im_outreach_sysone::DigestEntry {
+                            timestamp: message.timestamp,
+                            severity: message.severity.as_str().to_string(),
+                            source: message.source.clone(),
+                            title: message.title.clone(),
+                            summary: message.message.chars().take(160).collect(),
+                            target_channels: im_target_names.clone(),
+                        });
+                    }
+                    // Update tags in place so concurrent acknowledge/resolve/delete transitions
+                    // during the HTTP await are never clobbered.
+                    let updated_msg = {
+                        let mut msgs = self.messages.write().await;
+                        if let Some(existing) = msgs.get_mut(&id) {
+                            if !existing.tags.contains(&tag) {
+                                existing.tags.push(tag);
+                            }
+                            Some(existing.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(ref persisted) = updated_msg
+                        && let Some(store) = self.storage.read().await.as_ref()
+                    {
+                        let stored = Self::message_to_stored(persisted);
+                        let _ = store.insert_async(stored).await;
+                    }
+                    tracing::info!(
+                        id = %message.id,
+                        action = verdict.action.as_str(),
+                        reason = %verdict.reason,
+                        fused_reused = verdict.fused_reused,
+                        bypass_channels = delivery_channels.len(),
+                        "Pillar M handled IM channel message in-app/digest; skipping immediate IM push"
+                    );
+                }
+            }
+            if allow_im_push {
+                for (name, _) in &im_channels {
+                    im_delivery_names.insert(name.clone());
+                }
+                delivery_channels.extend(im_channels);
+            }
+        }
+
+        if delivery_channels.is_empty()
+            && let Some(policy) = im_suppressed_policy
+        {
+            // Release dedup key so a later escalation is never blocked by this deferred copy.
+            self.dedup_cache.write().await.remove(&dedup_key);
+            if let Some(event_bus) = self.event_bus.read().await.as_ref() {
+                use neomind_core::NeoMindEvent;
+                let _ = event_bus
+                    .publish(NeoMindEvent::MessageCreated {
+                        message_id: id.to_string(),
+                        title: message.title.clone(),
+                        severity: format!("{:?}", severity).to_lowercase(),
+                        message: message.message.clone(),
+                        timestamp: message.timestamp.timestamp(),
+                    })
+                    .await;
+            }
+            return Ok((
+                message,
+                DeliveryReport {
+                    attempted: false,
+                    delivered_any: false,
+                    failures: Vec::new(),
+                    suppressed_by_policy: Some(policy),
+                },
+            ));
+        }
+
         // Send through channels (don't fail if channels fail - message is already stored)
-        let channels = self.channels.read().await;
-        let channel_names = channels.list_names().await;
         let mut send_results: Vec<(String, std::result::Result<(), String>)> = Vec::new();
-
-        // Fan out concurrently. Sends used to be awaited sequentially, so one
-        // slow channel (a webhook eating its full 30s timeout) delayed alert
-        // delivery to every channel behind it — and a hung SMTP server, which
-        // has no timeout of its own, stalled the rule engine's notify action.
         let mut tasks: Vec<(String, tokio::task::JoinHandle<Result<()>>)> = Vec::new();
-        for channel_name in &channel_names {
-            let Some(channel) = channels.get(channel_name).await else {
-                continue;
-            };
-            // Use the registry's effective enabled state — this honors
-            // the `set_enabled` override (`PUT /channels/:name/enabled`).
-            // Calling `channel.is_enabled()` directly would bypass the
-            // override and keep delivering to "disabled" channels.
-            if !channels.is_enabled_effective(channel_name).await {
-                continue;
-            }
-            // Explicit routing narrows delivery; None broadcasts.
-            if let Some(targets) = &message.target_channels
-                && !targets.iter().any(|t| t == channel_name)
-            {
-                tracing::debug!(
-                    "Channel '{}' not in target_channels, skipping",
-                    channel_name
-                );
-                continue;
-            }
-            // Apply filter before sending
-            let filter = channels.get_filter(channel_name).await;
-            if !filter.matches(&message) {
-                tracing::debug!(
-                    "Channel '{}' filter rejected message '{}'",
-                    channel_name,
-                    message.title
-                );
-                continue;
-            }
-
+        for (channel_name, channel) in delivery_channels {
             tracing::info!(
                 "Sending message through channel '{}' (type: {})",
                 channel_name,
@@ -492,12 +808,6 @@ impl MessageManager {
             tasks.push((
                 channel_name.clone(),
                 tokio::spawn(async move {
-                    // [bounded retry] a single transient failure (429, a
-                    // 5s network blip) used to permanently drop the alert
-                    // on that channel — notifications were at-most-once
-                    // while the sibling data-push subsystem retries with
-                    // backoff. Three attempts, short backoffs; a channel
-                    // that still fails is reported to the aggregate below.
                     let mut last_err = None;
                     for attempt in 1..=3 {
                         match channel.send(&msg).await {
@@ -525,22 +835,6 @@ impl MessageManager {
                 }),
             ));
         }
-        // Surface misconfigured explicit target_channels instead of silently dropping delivery.
-        if let Some(targets) = &message.target_channels
-            && !targets.is_empty()
-            && tasks.is_empty()
-            && !channel_names.is_empty()
-        {
-            tracing::warn!(
-                targets = ?targets,
-                available = ?channel_names,
-                title = %message.title,
-                "Message target_channels matched no enabled channel; persisted in-app only"
-            );
-        }
-        // Release the channels read lock immediately after spawning delivery
-        // tasks so channel CRUD operations are not blocked across 90s+ retries.
-        drop(channels);
 
         for (channel_name, handle) in tasks {
             match handle.await {
@@ -552,9 +846,6 @@ impl MessageManager {
                     send_results.push((channel_name, Ok(())));
                 }
                 Ok(Err(e)) => {
-                    // Log channel failure but don't fail the entire
-                    // operation. Scrub first: reqwest errors embed the
-                    // request URL, and channel tokens live in URLs.
                     let scrubbed = scrub_credentials(&e.to_string());
                     tracing::warn!(
                         "Failed to send message through channel '{}': {}",
@@ -577,6 +868,9 @@ impl MessageManager {
 
         // Delivery outcome for the caller (see DeliveryReport): computed
         // once here, reused by the all-failed log below and the return.
+        let delivered_im = send_results
+            .iter()
+            .any(|(name, r)| r.is_ok() && im_delivery_names.contains(name));
         let report = DeliveryReport {
             attempted: !send_results.is_empty(),
             delivered_any: send_results.iter().any(|r| r.1.is_ok()),
@@ -584,7 +878,11 @@ impl MessageManager {
                 .iter()
                 .filter_map(|(name, r)| r.as_ref().err().map(|e| format!("{name}: {e}")))
                 .collect(),
+            suppressed_by_policy: im_suppressed_policy,
         };
+        if delivered_im {
+            self.recent_pushed.write().await.record(&message);
+        }
 
         // Release the dedup key when nothing was attempted (e.g. no enabled
         // channel matched) or when every attempted channel failed.
@@ -2873,5 +3171,268 @@ mod retry_and_dedup_regression_tests {
         t_ba.target_channels = Some(vec!["ch_b".into(), "ch_a".into()]);
         assert!(manager.try_create_message(t_ab).await.unwrap().1.attempted);
         assert!(!manager.try_create_message(t_ba).await.unwrap().1.attempted);
+    }
+
+    #[tokio::test]
+    async fn false_positive_persists_without_external_channel_send() {
+        struct SuppressCheckChannel(Arc<AtomicUsize>);
+
+        #[async_trait::async_trait]
+        impl MessageChannel for SuppressCheckChannel {
+            fn name(&self) -> &str {
+                "ops_push"
+            }
+            fn channel_type(&self) -> &str {
+                "counting"
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            async fn send(&self, _message: &Message) -> Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let manager = MessageManager::new();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let registry = manager.channels().await;
+        registry
+            .write()
+            .await
+            .register(Arc::new(SuppressCheckChannel(sends.clone())))
+            .await;
+        drop(registry);
+
+        let mut fp = Message::rule(
+            MessageSeverity::Info,
+            "Rule: FreezerDefrost".into(),
+            "Scheduled defrost spike".into(),
+            "device:temp-defrost".into(),
+        );
+        fp.status = MessageStatus::FalsePositive;
+        let fp_id = fp.id.clone();
+
+        let (stored, report) = manager.try_create_message(fp).await.unwrap();
+        assert_eq!(stored.status, MessageStatus::FalsePositive);
+        assert!(!report.attempted);
+        assert!(!report.delivered_any);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        assert!(manager.get_message(&fp_id).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn pillar_m_gates_external_channels_and_flushes_digest() {
+        use neomind_core::decision::{
+            DecisionAnswer, DecisionCapabilities, DecisionError, DecisionRequest, DecisionResponse,
+            DecisionRuntime, IndexMap,
+        };
+        use std::sync::Mutex;
+
+        struct CaptureChannel {
+            name: &'static str,
+            channel_type: &'static str,
+            sends: Arc<AtomicUsize>,
+            titles: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl MessageChannel for CaptureChannel {
+            fn name(&self) -> &str {
+                self.name
+            }
+            fn channel_type(&self) -> &str {
+                self.channel_type
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            async fn send(&self, message: &Message) -> Result<()> {
+                self.sends.fetch_add(1, Ordering::SeqCst);
+                self.titles.lock().unwrap().push(message.title.clone());
+                Ok(())
+            }
+        }
+
+        struct ScriptedOutreachRt {
+            calls: Arc<AtomicUsize>,
+            action: &'static str,
+        }
+
+        #[async_trait::async_trait]
+        impl DecisionRuntime for ScriptedOutreachRt {
+            async fn decide(
+                &self,
+                _req: DecisionRequest,
+            ) -> std::result::Result<DecisionResponse, DecisionError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let mut probs = IndexMap::new();
+                probs.insert(self.action.to_string(), 0.92);
+                let mut answers = IndexMap::new();
+                answers.insert(
+                    "outreach_action".to_string(),
+                    DecisionAnswer::Choice {
+                        choice: self.action.to_string(),
+                        choices: Some(vec![self.action.to_string()]),
+                        probabilities: probs,
+                        confidence: Some(0.92),
+                    },
+                );
+                answers.insert(
+                    "break_quiet_hours".to_string(),
+                    DecisionAnswer::Noul { noul: 0.1 },
+                );
+                answers.insert(
+                    "requires_human_ack".to_string(),
+                    DecisionAnswer::Noul { noul: 0.2 },
+                );
+                Ok(DecisionResponse {
+                    id: None,
+                    model: "d1-2b".into(),
+                    answers,
+                    latency_ms: 12,
+                    usage: None,
+                })
+            }
+
+            fn capabilities(&self) -> DecisionCapabilities {
+                DecisionCapabilities::default()
+            }
+
+            fn model_name(&self) -> &str {
+                "d1-2b"
+            }
+        }
+
+        let manager = MessageManager::new();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let titles = Arc::new(Mutex::new(Vec::new()));
+        let webhook_sends = Arc::new(AtomicUsize::new(0));
+        let webhook_titles = Arc::new(Mutex::new(Vec::new()));
+        let registry = manager.channels().await;
+        {
+            let w = registry.write().await;
+            w.register(Arc::new(CaptureChannel {
+                name: "ops_telegram",
+                channel_type: "telegram",
+                sends: sends.clone(),
+                titles: titles.clone(),
+            }))
+            .await;
+            w.register(Arc::new(CaptureChannel {
+                name: "ops_webhook",
+                channel_type: "webhook",
+                sends: webhook_sends.clone(),
+                titles: webhook_titles.clone(),
+            }))
+            .await;
+        }
+        drop(registry);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c1 = calls.clone();
+        manager
+            .set_decision_resolver(Arc::new(move || {
+                Some(Arc::new(ScriptedOutreachRt {
+                    calls: c1.clone(),
+                    action: "in_app_only",
+                }))
+            }))
+            .await;
+
+        // 1. in_app_only suppresses human IM push when targeting IM channel only.
+        let mut routine = Message::alert(
+            MessageSeverity::Info,
+            "Routine patrol OK".into(),
+            "All nominal".into(),
+            "agent:patrol-1".into(),
+        );
+        routine.target_channels = Some(vec!["ops_telegram".to_string()]);
+        let routine_id = routine.id.clone();
+        let (_, r1) = manager.try_create_message(routine).await.unwrap();
+        assert_eq!(r1.suppressed_by_policy.as_deref(), Some("in_app_only"));
+        assert!(!r1.delivered_any);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(manager.get_message(&routine_id).await.is_some());
+
+        // 1b. Machine-to-machine webhook channel bypasses Pillar M with 0 extra decide calls.
+        let mut wh_msg = Message::alert(
+            MessageSeverity::Info,
+            "Scheduled daily brief".into(),
+            "Coldroom nominal 2.4C".into(),
+            "agent:daily-brief".into(),
+        );
+        wh_msg.target_channels = Some(vec!["ops_webhook".to_string()]);
+        let (_, r_wh) = manager.try_create_message(wh_msg).await.unwrap();
+        assert!(r_wh.suppressed_by_policy.is_none());
+        assert!(r_wh.delivered_any);
+        assert_eq!(webhook_sends.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 1c. Explicit security_alert / bypass_outreach_gate bypass Pillar M even on Telegram.
+        let mut sec_msg = Message::alert(
+            MessageSeverity::Critical,
+            "Agent guard alert".into(),
+            "[SECURITY ALERT] injection_guard blocked action".into(),
+            "agent:guard".into(),
+        );
+        sec_msg.target_channels = Some(vec!["ops_telegram".to_string()]);
+        sec_msg.metadata = Some(serde_json::json!({"security_alert": true}));
+        let (_, r_sec) = manager.try_create_message(sec_msg).await.unwrap();
+        assert!(r_sec.suppressed_by_policy.is_none());
+        assert!(r_sec.delivered_any);
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 2. Emergency bypasses Pillar M with 0 extra decide calls and pushes immediately.
+        let mut emerg = Message::alert(
+            MessageSeverity::Emergency,
+            "E-Stop triggered".into(),
+            "Line 1 halted".into(),
+            "sensor:estop-1".into(),
+        );
+        emerg.target_channels = Some(vec!["ops_telegram".to_string()]);
+        let (_, r2) = manager.try_create_message(emerg).await.unwrap();
+        assert!(r2.suppressed_by_policy.is_none());
+        assert!(r2.delivered_any);
+        assert_eq!(sends.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 3. batch_digest queues without immediate push, then flush_outreach_digest sends 1 consolidated message.
+        let c2 = calls.clone();
+        manager
+            .set_decision_resolver(Arc::new(move || {
+                Some(Arc::new(ScriptedOutreachRt {
+                    calls: c2.clone(),
+                    action: "batch_digest",
+                }))
+            }))
+            .await;
+        let mut d1 = Message::alert(
+            MessageSeverity::Warning,
+            "Battery 22%".into(),
+            "Door sensor battery trending low".into(),
+            "sensor:door-1".into(),
+        );
+        d1.target_channels = Some(vec!["ops_telegram".to_string()]);
+        let (_, r3) = manager.try_create_message(d1).await.unwrap();
+        assert_eq!(r3.suppressed_by_policy.as_deref(), Some("batch_digest"));
+        assert_eq!(sends.load(Ordering::SeqCst), 2);
+        assert_eq!(manager.pending_digest_count().await, 1);
+
+        let flushed = manager.flush_outreach_digest().await.unwrap();
+        assert!(flushed.is_some());
+        assert_eq!(manager.pending_digest_count().await, 0);
+        assert_eq!(sends.load(Ordering::SeqCst), 3);
+        assert!(
+            titles
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .to_lowercase()
+                .contains("digest")
+        );
     }
 }

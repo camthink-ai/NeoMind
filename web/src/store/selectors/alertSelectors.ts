@@ -49,10 +49,17 @@ export const selectAcknowledgedAlerts = (state: NeoMindStore): Alert[] =>
   state.alerts.filter((a) => a.acknowledged)
 
 /**
- * Get active (unresolved) alerts
+ * True when an alert status represents an actionable/active item (excludes
+ * resolved, false_positive, and archived verdicts).
+ */
+export const isActiveAlertStatus = (status?: string): boolean =>
+  status !== 'resolved' && status !== 'false_positive' && status !== 'archived'
+
+/**
+ * Get active (unresolved, non-dismissed, non-archived) alerts
  */
 export const selectActiveAlerts = (state: NeoMindStore): Alert[] =>
-  state.alerts.filter((a) => a.status !== 'resolved')
+  state.alerts.filter((a) => isActiveAlertStatus(a.status))
 
 /**
  * Get resolved alerts
@@ -108,7 +115,7 @@ export const selectUnacknowledgedBySeverity = (state: NeoMindStore, severity: st
  * Get active alerts by severity
  */
 export const selectActiveBySeverity = (state: NeoMindStore, severity: string): Alert[] =>
-  state.alerts.filter((a) => a.status !== 'resolved' && a.severity === severity)
+  state.alerts.filter((a) => isActiveAlertStatus(a.status) && a.severity === severity)
 
 // ============================================================================
 // Alert Summary Selectors
@@ -130,7 +137,7 @@ export const selectCriticalAlertCount = (state: NeoMindStore): number =>
  * Get count of active alerts
  */
 export const selectActiveAlertCount = (state: NeoMindStore): number =>
-  state.alerts.filter((a) => a.status !== 'resolved').length
+  state.alerts.filter((a) => isActiveAlertStatus(a.status)).length
 
 /**
  * Get total alert count
@@ -193,8 +200,8 @@ export const selectAlertFullSummary = (state: NeoMindStore) => {
       }
     }
 
-    // Count active (not resolved)
-    if (alert.status !== 'resolved') {
+    // Count active (excludes resolved, false_positive, archived)
+    if (isActiveAlertStatus(alert.status)) {
       active.total++
       if (alert.severity === 'critical') {
         active.critical++

@@ -91,4 +91,17 @@ mod tests {
         let mut matcher = DataSourceMatcher::new(filter);
         assert!(!matcher.should_push("device:s2:temp", "25.0"));
     }
+
+    #[test]
+    fn test_bare_device_id_matches_namespaced_metrics_without_sibling_collision() {
+        let filter = DataSourceFilter {
+            source_patterns: vec!["cold-b2".to_string()],
+            only_changes: false,
+        };
+        let mut matcher = DataSourceMatcher::new(filter);
+        assert!(matcher.should_push("device:cold-b2:temperature", "-1.0"));
+        assert!(matcher.should_push("device:cold-b2:door_open", "true"));
+        assert!(!matcher.should_push("device:cold-b20:temperature", "-1.0"));
+        assert!(!matcher.should_push("device:cold-a1:temperature", "-16.5"));
+    }
 }

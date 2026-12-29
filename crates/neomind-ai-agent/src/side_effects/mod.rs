@@ -92,6 +92,17 @@ impl SideEffectBoundary {
             let fp = format!("on_alert:{}", exec.id);
             let subject = format!("Agent {} alert", spec.name);
             let deps = spec.notify.alert_depends_on.clone();
+            let effective_alert_body = if exec
+                .tool_calls
+                .iter()
+                .any(|tc| tc.name == "injection_guard" && !tc.success)
+            {
+                format!(
+                    "[SECURITY ALERT: injection_guard detected suspected prompt injection and blocked controlled actions]\n{alert_body}"
+                )
+            } else {
+                alert_body.clone()
+            };
             if self
                 .settle_notify_channels(
                     spec,
@@ -99,7 +110,7 @@ impl SideEffectBoundary {
                     cancel,
                     &fp,
                     &subject,
-                    &alert_body,
+                    &effective_alert_body,
                     deps,
                     true,
                 )
@@ -160,6 +171,29 @@ impl SideEffectBoundary {
                     idempotent: action.idempotent,
                     state: DeliveryState::Rejected {
                         reason: "alert criteria not met".into(),
+                    },
+                });
+            }
+            return Ok(exec);
+        }
+
+        // Defense-in-depth: if System One `injection_guard` flagged suspected prompt
+        // injection in untrusted evidence or tool output, still deliver human alerts
+        // above, but reject all physical/extension controlled actions for this run.
+        if exec
+            .tool_calls
+            .iter()
+            .any(|tc| tc.name == "injection_guard" && !tc.success)
+        {
+            for action in &spec.controlled_actions {
+                exec.deliveries.push(ActionDeliveryRecord {
+                    execution_id: exec.id.clone(),
+                    destination: action.destination.clone(),
+                    action_fingerprint: format!("{}:injection_blocked", action.name),
+                    depends_on: action.depends_on.clone(),
+                    idempotent: action.idempotent,
+                    state: DeliveryState::Rejected {
+                        reason: "blocked by injection_guard: untrusted input contained suspected prompt injection".into(),
                     },
                 });
             }
@@ -621,5 +655,54 @@ mod tests {
         let settled2 = boundary.settle(&spec, exec_distinct, false).await.unwrap();
         assert_eq!(fake_notify.calls().len(), 4);
         assert_eq!(settled2.deliveries.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn injection_guard_blocks_controlled_actions_while_delivering_alert() {
+        let (store, mut spec) = make_spec_and_store(vec!["ops-ch"], false, true);
+        spec.controlled_actions = vec![crate::model::ControlledAction {
+            name: "unlock_door".into(),
+            destination: "device:door-1".into(),
+            params: serde_json::json!({}),
+            depends_on: vec![],
+            idempotent: false,
+        }];
+        store.save_spec(spec.clone(), 1_000).unwrap();
+
+        let fake_notify = Arc::new(FakeNotifyPort::new());
+        let fake_se = Arc::new(FakeSideEffectPort::new());
+        let boundary = SideEffectBoundary {
+            store: store.clone(),
+            notifier: Notifier::new(fake_notify.clone()),
+            side_effects: fake_se.clone(),
+            clock: Arc::new(FixedClock::new(2_000)),
+        };
+
+        let mut exec = make_exec(
+            &spec,
+            "exec_inj",
+            ExecutionStatus::Completed,
+            Some("Alert"),
+            Some("Alert"),
+            Some(AlertVerdict::CriteriaMet),
+        );
+        exec.tool_calls.push(crate::model::ToolCallTrace {
+            round: 0,
+            name: "injection_guard".into(),
+            arguments: serde_json::json!({ "source": "agent_evidence" }),
+            success: false,
+            result_preview: String::new(),
+            error: Some("Suspected prompt injection".into()),
+            duration_ms: 0,
+        });
+
+        let settled = boundary.settle(&spec, exec, false).await.unwrap();
+        // Human alert still delivered, physical controlled action strictly blocked.
+        assert_eq!(fake_notify.calls().len(), 1);
+        assert_eq!(fake_se.call_count(), 0);
+        assert!(settled.deliveries.iter().any(|d| {
+            d.action_fingerprint == "unlock_door:injection_blocked"
+                && matches!(d.state, DeliveryState::Rejected { .. })
+        }));
     }
 }

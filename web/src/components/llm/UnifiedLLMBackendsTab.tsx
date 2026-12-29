@@ -1,12 +1,17 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { LoadingState } from '@/components/shared'
 import { BuiltinModelWizard } from '@/components/llm/BuiltinModelWizard'
 import { CloudAiAddDialog } from '@/components/llm/CloudAiAddDialog'
 import { RuntimeUpgradeDialog } from '@/components/llm/RuntimeUpgradeDialog'
+import { useStore } from '@/store'
+import type { LlmBackendInstance } from '@/types'
 import { BuiltinEngineDialogs } from './backends/BuiltinEngineDialogs'
 import { BuiltinLlmSection } from './backends/BuiltinLlmSection'
 import { BackendDetailView } from './backends/BackendDetailView'
+import { DecisionCompanionDialog } from './backends/DecisionCompanionDialog'
 import { EmptyBackendsState, ProviderCardsGrid } from './backends/ProviderCardsGrid'
+import { toUnifiedPluginType } from './backends/providerConfig'
 import type { UnifiedLLMBackendsTabProps } from './backends/types'
 import { useLLMBackendsState } from './backends/useLLMBackendsState'
 
@@ -15,9 +20,41 @@ export type { UnifiedLLMBackendsTabProps }
 export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
   const { t } = useTranslation(['common'])
   const state = useLLMBackendsState(props)
+  const [selectedDecisionInstance, setSelectedDecisionInstance] =
+    useState<LlmBackendInstance | null>(null)
 
   if (state.loading) {
     return <LoadingState variant="page" text={t('common:loading')} />
+  }
+
+  const externalDecisionInstance =
+    selectedDecisionInstance ??
+    state.instances.find(
+      (i) => !i.is_builtin && (i.role === 'decision' || Boolean(i.capabilities?.decision))
+    ) ??
+    null
+
+  const handleDecisionOpenChange = (open: boolean) => {
+    state.setDecisionDialogOpen(open)
+    if (!open) setSelectedDecisionInstance(null)
+  }
+
+  const openWizard = (startInPicker: boolean) => {
+    state.setWizardStartInPicker(startInPicker)
+    state.setWizardOpen(true)
+  }
+
+  const openExternalDecisionSetup = () => {
+    const llamacppType = state.backendTypes.find((b) => b.id === 'llamacpp')
+    if (!llamacppType) {
+      state.setView('list')
+      openWizard(true)
+      return
+    }
+    state.setSelectedType(toUnifiedPluginType(llamacppType, t))
+    state.setEditingInstance(null)
+    state.setView('detail')
+    state.setConfigDialogOpen(true)
   }
 
   if (state.view === 'list') {
@@ -25,11 +62,6 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
       (i) => i.is_builtin && i.role !== 'vlm' && i.role !== 'decision'
     )
     const builtinIsActive = !!builtinInstance && builtinInstance.id === state.activeBackendId
-
-    const openWizard = (startInPicker: boolean) => {
-      state.setWizardStartInPicker(startInPicker)
-      state.setWizardOpen(true)
-    }
 
     const runtimeDialogElement = (
       <RuntimeUpgradeDialog
@@ -83,6 +115,7 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
       state.builtinStatus != null &&
       !state.builtinStatus.installed &&
       !state.builtinStatus.decision &&
+      !externalDecisionInstance &&
       state.instances.length === 0 &&
       state.builtinStatus.server_state !== 'downloading'
     const showBuiltinCard = state.builtinStatus != null && !isFirstRunIdle
@@ -92,6 +125,7 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
         {showBuiltinCard && state.builtinStatus && (
           <BuiltinLlmSection
             builtinStatus={state.builtinStatus}
+            externalDecisionInstance={externalDecisionInstance}
             builtinIsActive={builtinIsActive}
             isAdmin={state.isAdmin}
             builtinBusyAction={state.builtinBusyAction}
@@ -100,7 +134,10 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
             onOpenWizardProgress={() => openWizard(false)}
             onOpenMainEngineSettings={() => state.setCtxDialogOpen(true)}
             onOpenCompanionSettings={() => state.setVlmDialogOpen(true)}
-            onOpenDecisionSettings={() => state.setDecisionDialogOpen(true)}
+            onOpenDecisionSettings={() => {
+              setSelectedDecisionInstance(null)
+              state.setDecisionDialogOpen(true)
+            }}
             onOpenRuntimeDialog={() => state.setRuntimeDialogOpen(true)}
           />
         )}
@@ -122,13 +159,15 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
 
         <BuiltinEngineDialogs
           builtinStatus={state.builtinStatus}
+          externalDecisionInstance={externalDecisionInstance}
           ctxOpen={state.ctxDialogOpen}
           onCtxOpenChange={state.setCtxDialogOpen}
           vlmOpen={state.vlmDialogOpen}
           onVlmOpenChange={state.setVlmDialogOpen}
           decisionOpen={state.decisionDialogOpen}
-          onDecisionOpenChange={state.setDecisionDialogOpen}
+          onDecisionOpenChange={handleDecisionOpenChange}
           onOpenWizardPicker={() => openWizard(true)}
+          onConnectExternalDecision={openExternalDecisionSetup}
           onRefreshBuiltinStatus={state.refreshBuiltinStatus}
           onReloadBackends={state.loadData}
         />
@@ -141,34 +180,59 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
 
   if (state.view === 'detail' && state.selectedType) {
     return (
-      <BackendDetailView
-        selectedType={state.selectedType}
-        backendTypes={state.backendTypes}
-        instances={state.instances}
-        activeBackendId={state.activeBackendId}
-        isAdmin={state.isAdmin}
-        refreshing={state.refreshing}
-        testingId={state.testingId}
-        testResults={state.testResults}
-        setTestResults={state.setTestResults}
-        configDialogOpen={state.configDialogOpen}
-        setConfigDialogOpen={state.setConfigDialogOpen}
-        editingInstance={state.editingInstance}
-        setEditingInstance={state.setEditingInstance}
-        cloudAddOpen={state.cloudAddOpen}
-        setCloudAddOpen={state.setCloudAddOpen}
-        cloudEditTarget={state.cloudEditTarget}
-        setCloudEditTarget={state.setCloudEditTarget}
-        getInstancesForType={state.getInstancesForType}
-        onBack={() => state.setView('list')}
-        onRefresh={state.refreshDetail}
-        onReloadData={state.loadData}
-        onCloudAiSubmit={state.handleCloudAiSubmit}
-        onCreate={state.handleCreate}
-        onUpdate={state.handleUpdate}
-        onDelete={state.handleDelete}
-        onTest={state.handleTest}
-      />
+      <>
+        <BackendDetailView
+          selectedType={state.selectedType}
+          backendTypes={state.backendTypes}
+          instances={state.instances}
+          activeBackendId={state.activeBackendId}
+          isAdmin={state.isAdmin}
+          refreshing={state.refreshing}
+          testingId={state.testingId}
+          testResults={state.testResults}
+          setTestResults={state.setTestResults}
+          configDialogOpen={state.configDialogOpen}
+          setConfigDialogOpen={state.setConfigDialogOpen}
+          editingInstance={state.editingInstance}
+          setEditingInstance={state.setEditingInstance}
+          cloudAddOpen={state.cloudAddOpen}
+          setCloudAddOpen={state.setCloudAddOpen}
+          cloudEditTarget={state.cloudEditTarget}
+          setCloudEditTarget={state.setCloudEditTarget}
+          getInstancesForType={state.getInstancesForType}
+          onBack={() => state.setView('list')}
+          onRefresh={state.refreshDetail}
+          onReloadData={state.loadData}
+          onCloudAiSubmit={state.handleCloudAiSubmit}
+          onCreate={state.handleCreate}
+          onUpdate={state.handleUpdate}
+          onDelete={state.handleDelete}
+          onTest={state.handleTest}
+          onOpenDecisionSettings={(inst) => {
+            setSelectedDecisionInstance(inst)
+            state.setDecisionDialogOpen(true)
+          }}
+        />
+        <DecisionCompanionDialog
+          open={state.decisionDialogOpen}
+          onOpenChange={handleDecisionOpenChange}
+          builtinStatus={state.builtinStatus}
+          externalDecisionInstance={externalDecisionInstance}
+          focusExternal={Boolean(selectedDecisionInstance && !selectedDecisionInstance.is_builtin)}
+          invalidateAndSyncStore={async () => {
+            await state.refreshBuiltinStatus()
+            await state.loadData(true)
+            const { fetchCache } = await import('@/lib/utils/async')
+            fetchCache.invalidate('llmBackends')
+            await useStore.getState().loadBackends()
+          }}
+          onOpenWizardPicker={() => {
+            state.setView('list')
+            openWizard(true)
+          }}
+          onConnectExternalDecision={openExternalDecisionSetup}
+        />
+      </>
     )
   }
 

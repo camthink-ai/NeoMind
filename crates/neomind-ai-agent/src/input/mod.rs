@@ -37,15 +37,28 @@ impl InputPipeline {
         &self,
         requirements: &[InputRequirement],
     ) -> Result<(EvidenceReport, ExternalReadCounts)> {
-        let mut items = Vec::new();
-        let mut missing = Vec::new();
         let mut counts = ExternalReadCounts::default();
-
         for req in requirements {
             match &req.source {
                 InputSourceRef::ExtensionInstance { id } => {
                     let op = req.operation.as_deref().unwrap_or("default");
                     bump_ext_count(&mut counts, id, op);
+                }
+                InputSourceRef::DeviceMetric { .. }
+                | InputSourceRef::WholeDevice { .. }
+                | InputSourceRef::UpstreamAi { .. } => {
+                    counts.other += 1;
+                }
+                InputSourceRef::CallerPayload => {}
+            }
+        }
+
+        // Execute all independent source reads concurrently while preserving
+        // deterministic requirement ordering in the final EvidenceReport.
+        let read_futs = requirements.iter().map(|req| async move {
+            match &req.source {
+                InputSourceRef::ExtensionInstance { id } => {
+                    let op = req.operation.as_deref().unwrap_or("default");
                     let params = params_with_freshness(req);
                     match self
                         .sources
@@ -55,39 +68,14 @@ impl InputPipeline {
                         Ok(r) => {
                             let (item, is_missing) =
                                 evidence_from_read(req, r, self.clock.now_ms(), None);
-                            if is_missing {
-                                missing.push(req.key.clone());
-                            }
-                            items.push(item);
-                            if is_missing && matches!(req.on_missing, MissingPolicy::Skip) {
-                                return Ok((
-                                    EvidenceReport {
-                                        items,
-                                        missing_keys: missing,
-                                        skip_reason: Some(format!("missing {}", req.key)),
-                                    },
-                                    counts,
-                                ));
-                            }
+                            Some((item, is_missing))
                         }
                         Err(e) => {
-                            missing.push(req.key.clone());
-                            items.push(missing_item(req, e.to_string(), self.clock.now_ms()));
-                            if matches!(req.on_missing, MissingPolicy::Skip) {
-                                return Ok((
-                                    EvidenceReport {
-                                        items,
-                                        missing_keys: missing,
-                                        skip_reason: Some(format!("missing {}", req.key)),
-                                    },
-                                    counts,
-                                ));
-                            }
+                            Some((missing_item(req, e.to_string(), self.clock.now_ms()), true))
                         }
                     }
                 }
                 InputSourceRef::DeviceMetric { device_id, field } => {
-                    counts.other += 1;
                     let params = params_with_freshness(req);
                     match self
                         .sources
@@ -97,39 +85,14 @@ impl InputPipeline {
                         Ok(r) => {
                             let (item, is_missing) =
                                 evidence_from_device_read(req, field, r, self.clock.now_ms());
-                            if is_missing {
-                                missing.push(req.key.clone());
-                            }
-                            items.push(item);
-                            if is_missing && matches!(req.on_missing, MissingPolicy::Skip) {
-                                return Ok((
-                                    EvidenceReport {
-                                        items,
-                                        missing_keys: missing,
-                                        skip_reason: Some(format!("missing {}", req.key)),
-                                    },
-                                    counts,
-                                ));
-                            }
+                            Some((item, is_missing))
                         }
                         Err(e) => {
-                            missing.push(req.key.clone());
-                            items.push(missing_item(req, e.to_string(), self.clock.now_ms()));
-                            if matches!(req.on_missing, MissingPolicy::Skip) {
-                                return Ok((
-                                    EvidenceReport {
-                                        items,
-                                        missing_keys: missing,
-                                        skip_reason: Some(format!("missing {}", req.key)),
-                                    },
-                                    counts,
-                                ));
-                            }
+                            Some((missing_item(req, e.to_string(), self.clock.now_ms()), true))
                         }
                     }
                 }
                 InputSourceRef::WholeDevice { device_id } => {
-                    counts.other += 1;
                     let params = params_with_freshness(req);
                     match self
                         .sources
@@ -144,39 +107,14 @@ impl InputPipeline {
                                 .unwrap_or("image_data");
                             let (item, is_missing) =
                                 evidence_from_device_read(req, field, r, self.clock.now_ms());
-                            if is_missing {
-                                missing.push(req.key.clone());
-                            }
-                            items.push(item);
-                            if is_missing && matches!(req.on_missing, MissingPolicy::Skip) {
-                                return Ok((
-                                    EvidenceReport {
-                                        items,
-                                        missing_keys: missing,
-                                        skip_reason: Some(format!("missing {}", req.key)),
-                                    },
-                                    counts,
-                                ));
-                            }
+                            Some((item, is_missing))
                         }
                         Err(e) => {
-                            missing.push(req.key.clone());
-                            items.push(missing_item(req, e.to_string(), self.clock.now_ms()));
-                            if matches!(req.on_missing, MissingPolicy::Skip) {
-                                return Ok((
-                                    EvidenceReport {
-                                        items,
-                                        missing_keys: missing,
-                                        skip_reason: Some(format!("missing {}", req.key)),
-                                    },
-                                    counts,
-                                ));
-                            }
+                            Some((missing_item(req, e.to_string(), self.clock.now_ms()), true))
                         }
                     }
                 }
                 InputSourceRef::UpstreamAi { agent_id, field } => {
-                    counts.other += 1;
                     let params = params_with_freshness(req);
                     match self
                         .sources
@@ -186,48 +124,55 @@ impl InputPipeline {
                         Ok(r) => {
                             let (item, is_missing) =
                                 evidence_from_read(req, r, self.clock.now_ms(), None);
-                            if is_missing {
-                                missing.push(req.key.clone());
-                            }
-                            items.push(item);
-                            if is_missing && matches!(req.on_missing, MissingPolicy::Skip) {
-                                return Ok((
-                                    EvidenceReport {
-                                        items,
-                                        missing_keys: missing,
-                                        skip_reason: Some(format!("missing {}", req.key)),
-                                    },
-                                    counts,
-                                ));
-                            }
+                            Some((item, is_missing))
                         }
                         Err(e) => {
-                            missing.push(req.key.clone());
-                            items.push(missing_item(req, e.to_string(), self.clock.now_ms()));
-                            if matches!(req.on_missing, MissingPolicy::Skip) {
-                                return Ok((
-                                    EvidenceReport {
-                                        items,
-                                        missing_keys: missing,
-                                        skip_reason: Some(format!("missing {}", req.key)),
-                                    },
-                                    counts,
-                                ));
-                            }
+                            Some((missing_item(req, e.to_string(), self.clock.now_ms()), true))
                         }
                     }
                 }
                 InputSourceRef::CallerPayload => {
                     // Populated by `merge_caller_into_evidence` when caller input is provided.
-                    if !matches!(req.on_missing, MissingPolicy::Ignore) {
-                        missing.push(req.key.clone());
-                        items.push(missing_item(
-                            req,
-                            "no caller payload provided".into(),
-                            self.clock.now_ms(),
-                        ));
+                    if matches!(req.on_missing, MissingPolicy::Ignore) {
+                        None
+                    } else {
+                        Some((
+                            missing_item(
+                                req,
+                                "no caller payload provided".into(),
+                                self.clock.now_ms(),
+                            ),
+                            true,
+                        ))
                     }
                 }
+            }
+        });
+
+        let results = futures::future::join_all(read_futs).await;
+        let mut items = Vec::with_capacity(requirements.len());
+        let mut missing = Vec::new();
+
+        for (req, outcome) in requirements.iter().zip(results) {
+            let Some((item, is_missing)) = outcome else {
+                continue;
+            };
+            if is_missing {
+                missing.push(req.key.clone());
+            }
+            items.push(item);
+            if is_missing
+                && !matches!(req.source, InputSourceRef::CallerPayload)
+                && matches!(req.on_missing, MissingPolicy::Skip)
+            {
+                return Ok((
+                    EvidenceReport {
+                        items,
+                        missing_keys: missing,
+                        skip_reason: Some(format!("missing {}", req.key)),
+                    },
+                    counts,
+                ));
             }
         }
 
@@ -807,5 +752,95 @@ fn missing_item(req: &InputRequirement, reason: String, now: i64) -> EvidenceIte
         quality,
         binding_proof: format!("missing:{reason}"),
         detail: None,
+    }
+}
+
+#[cfg(test)]
+mod parallel_collect_tests {
+    use super::*;
+    use crate::ports::FixedClock;
+    use async_trait::async_trait;
+    use std::time::{Duration, Instant};
+
+    struct SlowSourcePort(Duration);
+
+    #[async_trait]
+    impl SourceReadPort for SlowSourcePort {
+        async fn read_extension(
+            &self,
+            extension_id: &str,
+            operation: &str,
+            _params: &serde_json::Value,
+            _timeout_secs: u32,
+        ) -> Result<SourceReadResult> {
+            tokio::time::sleep(self.0).await;
+            Ok(SourceReadResult {
+                source_id: format!("extension:{extension_id}:{operation}"),
+                binding_proof: "ok".into(),
+                observed_at: Some(1000),
+                valid_window: None,
+                value: serde_json::json!({ "ext": extension_id }),
+            })
+        }
+
+        async fn read_device_metric(
+            &self,
+            device_id: &str,
+            field: &str,
+            _params: &serde_json::Value,
+            _timeout_secs: u32,
+        ) -> Result<SourceReadResult> {
+            tokio::time::sleep(self.0).await;
+            Ok(SourceReadResult {
+                source_id: format!("device:{device_id}:{field}"),
+                binding_proof: "ok".into(),
+                observed_at: Some(1000),
+                valid_window: None,
+                value: serde_json::json!({ "dev": device_id }),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn collect_runs_independent_sources_in_parallel_preserving_order() {
+        let pipeline = InputPipeline::new(
+            Arc::new(SlowSourcePort(Duration::from_millis(60))),
+            Arc::new(FixedClock::new(1000)),
+        );
+        let reqs: Vec<InputRequirement> = (0..4)
+            .map(|i| InputRequirement {
+                key: format!("k{i}"),
+                source: InputSourceRef::DeviceMetric {
+                    device_id: format!("dev-{i}"),
+                    field: "temp".into(),
+                },
+                operation: None,
+                params: serde_json::Value::Null,
+                auth_scope: None,
+                timeout_secs: 5,
+                result_type: InputModality::Metric,
+                freshness: FreshnessPolicy::Any,
+                on_missing: MissingPolicy::Undetermined,
+            })
+            .collect();
+
+        let started = Instant::now();
+        let (report, counts) = pipeline.collect(&reqs).await.unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(counts.other, 4);
+        assert_eq!(
+            report
+                .items
+                .iter()
+                .map(|i| i.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["k0", "k1", "k2", "k3"]
+        );
+        // 4 x 60ms serial would take >= 240ms; concurrent join_all finishes near ~60ms.
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "expected concurrent collect < 200ms, got {elapsed:?}"
+        );
     }
 }

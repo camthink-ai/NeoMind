@@ -377,6 +377,10 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             get(data::list_all_data_sources_handler),
         )
         .route("/api/stats/system", get(stats::get_system_stats_handler))
+        .route(
+            "/api/stats/systemone",
+            get(stats::get_systemone_stats_handler),
+        )
         // Data-directory footprint — recomputed only on explicit request
         // (the walk is too expensive for the polling path).
         .route(
@@ -759,9 +763,17 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/messages/channels/:name/enabled",
             put(message_channels::toggle_enabled_handler),
         )
-        // LLM Generation API (one-shot, no session)
+        // LLM Generation & System One Decision APIs (one-shot, no session)
         .route("/api/llm/generate", post(settings::llm_generate_handler))
         .route("/api/llm/decision", post(llm_backends::decision_handler))
+        .route(
+            "/api/llm/decision/status",
+            get(llm_backends::decision_status_handler),
+        )
+        .route(
+            "/api/llm/decision/batch",
+            post(llm_backends::decision_batch_handler),
+        )
         // Global Timezone Settings API (read-only; mutations require Admin below)
         .route("/api/settings/timezone", get(settings::get_timezone))
         .route("/api/settings/timezones", get(settings::list_timezones))
@@ -1364,6 +1376,11 @@ pub fn create_router_with_state(state: ServerState) -> Router {
                 .route(
                     "/api/settings/device",
                     put(settings::update_device_defaults),
+                )
+                // System One runtime policy mutations (admin-only; GET /api/stats/systemone remains accessible)
+                .route(
+                    "/api/stats/systemone",
+                    put(stats::update_systemone_policy_handler),
                 )
                 .route_layer(middleware::from_fn(require_admin_middleware)),
         )

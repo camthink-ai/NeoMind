@@ -78,7 +78,10 @@ pub use sessions::{
 };
 pub use settings::llm_generate_handler;
 // Stats API
-pub use stats::{get_device_stats_handler, get_rule_stats_handler, get_system_stats_handler};
+pub use stats::{
+    get_device_stats_handler, get_rule_stats_handler, get_system_stats_handler,
+    get_systemone_stats_handler,
+};
 // Extensions API
 pub use extensions::{
     clear_extension_logs_handler,
@@ -100,10 +103,10 @@ pub use extensions::{
 };
 // LLM Backends API
 pub use llm_backends::{
-    activate_backend_handler, create_backend_handler, decision_handler, delete_backend_handler,
-    get_backend_handler, get_backend_schema_handler, get_backend_stats_handler,
-    list_backend_types_handler, list_backends_handler, test_backend_handler,
-    update_backend_handler,
+    activate_backend_handler, create_backend_handler, decision_batch_handler, decision_handler,
+    decision_status_handler, delete_backend_handler, get_backend_handler,
+    get_backend_schema_handler, get_backend_stats_handler, list_backend_types_handler,
+    list_backends_handler, test_backend_handler, update_backend_handler,
 };
 // Instances API
 pub use instances::{

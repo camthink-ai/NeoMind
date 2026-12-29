@@ -102,6 +102,20 @@ pub struct DeviceMetricTarget {
     pub unit: Option<String>,
 }
 
+/// Optional value type constraint for [`OutputField`].
+///
+/// Mirrors `neomind_storage::OperatorFieldType` (`{"type":"boolean"}`,
+/// `{"type":"enum","values":[...]}`, `{"type":"number"}`, `{"type":"text"}`)
+/// so specs round-trip losslessly across REST, CLI, and storage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", tag = "type", content = "values")]
+pub enum OutputFieldType {
+    Number,
+    Text,
+    Boolean,
+    Enum(Vec<String>),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OutputField {
     pub name: String,
@@ -109,6 +123,8 @@ pub struct OutputField {
     pub depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_type: Option<OutputFieldType>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write_targets: Vec<DeviceMetricTarget>,
 }

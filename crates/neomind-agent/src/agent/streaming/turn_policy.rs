@@ -668,14 +668,14 @@ pub(crate) fn format_semantic_stop_gate_input_with_outcome(
 
 fn post_mutation_nudge_prompt(native_tools: bool) -> String {
     let call_way = if native_tools {
-        "invoke ONLY that remaining tool via tool calling now"
+        "invoke ONLY that remaining tool via tool calling immediately now (do NOT narrate or announce it in plain text)"
     } else {
-        "invoke ONLY that remaining tool now (via tool calling or JSON array [{\"name\":\"...\",\"arguments\":{...}}])"
+        "invoke ONLY that remaining tool immediately now (via tool calling or JSON array [{\"name\":\"...\",\"arguments\":{...}}], do NOT narrate it in plain text)"
     };
     format!(
-        "One or more mutating actions already succeeded earlier in this turn. Decide carefully:\n\
+        "One or more mutating actions already succeeded earlier in this turn, and your previous draft announced another step without calling any tool. Decide carefully:\n\
          1. Do NOT repeat or re-send any command, device control, or write that already succeeded (including commands already dispatched/accepted by an adapter before physical device confirmation).\n\
-         2. If a DIFFERENT remaining step requested by the user still requires a tool call, {call_way}.\n\
+         2. If a DIFFERENT remaining step requested by the user still needs execution (for example, registering devices after creating a device type, or adding remaining items), {call_way}.\n\
          3. If all requested actions are already done, do NOT call any tool — provide the final summary in plain text now.\n\
          Reply in the same language as the user; never quote internal rules."
     )

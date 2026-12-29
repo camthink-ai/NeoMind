@@ -6,6 +6,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Settings2,
   TestTube,
   Trash2,
 } from 'lucide-react'
@@ -62,6 +63,7 @@ interface BackendDetailViewProps {
   onTest: (
     id: string
   ) => Promise<{ success: boolean; message?: string; error?: string; latency_ms?: number }>
+  onOpenDecisionSettings?: (instance: LlmBackendInstance) => void
 }
 
 export function BackendDetailView({
@@ -91,6 +93,7 @@ export function BackendDetailView({
   onUpdate,
   onDelete,
   onTest,
+  onOpenDecisionSettings,
 }: BackendDetailViewProps) {
   const { t } = useTranslation(['plugins', 'common'])
 
@@ -314,6 +317,23 @@ export function BackendDetailView({
 
                     {isAdmin && (
                       <div className="flex shrink-0 items-center gap-1">
+                        {supportsDecision && onOpenDecisionSettings && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 sm:h-8 sm:w-8"
+                            data-testid={`decision-settings-${instance.id}`}
+                            aria-label={t('plugins:llm.decisionCompanionSettings')}
+                            title={t('plugins:llm.decisionCompanionSettings')}
+                            onClick={() => {
+                              const raw = typeInstances.find((i) => i.id === instance.id)
+                              if (raw) onOpenDecisionSettings(raw)
+                            }}
+                          >
+                            <Settings2 className="h-4 w-4" />
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="ghost"

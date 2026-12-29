@@ -280,4 +280,36 @@ describe("Skills workflow dialogs", () => {
     )
     expect(screen.getByText("—")).toBeInTheDocument()
   })
+
+  it("shows System One rerank badge and hides BM25 0.00 for semantically rescued matches", async () => {
+    mockMatchSkills.mockResolvedValueOnce({
+      query: "刚买了个温湿度探头帮我接入",
+      matches: [
+        {
+          skill_id: "device-onboarding",
+          skill_name: "Device Onboarding",
+          origin: "builtin",
+          score: 0.78,
+          bm25_score: 0,
+          matched_keywords: [],
+          matched_phrases: [],
+          anti_triggered_keywords: [],
+          included_in_budget: true,
+          body_preview: "Discover and onboard devices",
+          reranked_by_sysone: true,
+        },
+      ],
+      excluded_by_anti_trigger: [],
+    })
+
+    render(<SkillMatchTesterDialog open={true} onOpenChange={vi.fn()} />)
+
+    const input = screen.getByPlaceholderText("agents:skills.matchQueryPlaceholder")
+    fireEvent.change(input, { target: { value: "刚买了个温湿度探头帮我接入" } })
+    fireEvent.submit(input.closest("form")!)
+
+    expect(await screen.findByText("Device Onboarding")).toBeInTheDocument()
+    expect(screen.getByText("agents:skills.matchSysoneReranked")).toBeInTheDocument()
+    expect(screen.queryByText(/agents:skills\.matchBm25/)).not.toBeInTheDocument()
+  })
 })

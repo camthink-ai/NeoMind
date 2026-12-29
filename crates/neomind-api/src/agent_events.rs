@@ -16,12 +16,16 @@ const WRITEBACK_DEFAULT_COOLDOWN_SECS: i64 = 15;
 /// Hard floor (seconds) for device writeback loops and upstream→downstream AI chains.
 const FEEDBACK_MIN_COOLDOWN_SECS: i64 = 5;
 
-/// In-process listener state: cooldown stamps + `all`-filter windows.
+/// In-process listener state: cooldown stamps, `all`-filter windows, and
+/// version-keyed parsed `EventFilter` cache.
 pub struct AgentEventBridge {
     runtime: Arc<HostedAiAgentRuntime>,
     /// Last fire unix-secs per agent (burst merge / cooldown).
     last_fired: Mutex<HashMap<String, i64>>,
     windows: Mutex<HashMap<String, WindowState>>,
+    /// Cached `(config_version, parsed EventFilter)` per event agent so hot-path
+    /// telemetry ticks do not re-parse JSON filter specs on every message.
+    filter_cache: Mutex<HashMap<String, (u64, EventFilter)>>,
 }
 
 impl AgentEventBridge {
@@ -30,7 +34,32 @@ impl AgentEventBridge {
             runtime,
             last_fired: Mutex::new(HashMap::new()),
             windows: Mutex::new(HashMap::new()),
+            filter_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn resolve_cached_filter(
+        &self,
+        spec: &AgentSpec,
+        raw_filter: &serde_json::Value,
+    ) -> EventFilter {
+        {
+            let cache = self.filter_cache.lock().expect("filter_cache");
+            if let Some((ver, cached)) = cache.get(&spec.id)
+                && *ver == spec.config_version
+            {
+                return cached.clone();
+            }
+        }
+        let mut parsed = parse_event_filter(raw_filter);
+        if parsed.any.is_empty() && parsed.all.is_empty() {
+            parsed = fallback_filter_from_inputs(spec);
+        }
+        self.filter_cache
+            .lock()
+            .expect("filter_cache")
+            .insert(spec.id.clone(), (spec.config_version, parsed.clone()));
+        parsed
     }
 
     /// Match DeviceMetric / ExtensionOutput / UpstreamAi events against Active
@@ -43,10 +72,10 @@ impl AgentEventBridge {
         report_timestamp: i64,
     ) {
         let now = chrono::Utc::now().timestamp();
-        let specs = self.runtime.durable.mem.list_specs();
+        let specs = self.runtime.durable.mem.list_event_specs();
 
-        // Prune in-memory cooldown/window state for deleted agents so long-running
-        // processes do not accumulate unbounded entries.
+        // Prune in-memory cooldown/window/filter state for deleted or non-event agents
+        // so long-running processes do not accumulate unbounded entries.
         {
             let live_ids: HashSet<&str> = specs.iter().map(|s| s.id.as_str()).collect();
             let mut last = self.last_fired.lock().expect("last_fired");
@@ -57,6 +86,11 @@ impl AgentEventBridge {
             let mut windows = self.windows.lock().expect("windows");
             if !windows.is_empty() {
                 windows.retain(|id, _| live_ids.contains(id.as_str()));
+            }
+            drop(windows);
+            let mut cache = self.filter_cache.lock().expect("filter_cache");
+            if !cache.is_empty() {
+                cache.retain(|id, _| live_ids.contains(id.as_str()));
             }
         }
 
@@ -76,19 +110,24 @@ impl AgentEventBridge {
                 continue;
             };
 
-            let mut event_filter = parse_event_filter(filter);
-            if event_filter.any.is_empty() && event_filter.all.is_empty() {
-                event_filter = fallback_filter_from_inputs(&spec);
-            }
+            let event_filter = self.resolve_cached_filter(&spec, filter);
             if !self.event_fires(&spec.id, &event_filter, source_type, source_id, field, now) {
                 continue;
             }
 
             let cooldown = effective_event_cooldown(&spec, source_type, source_id);
+            let persisted_last_secs = runtime.stats.last_execution_at.map(|ts| {
+                if ts >= 1_000_000_000_000 {
+                    ts / 1000
+                } else {
+                    ts
+                }
+            });
             {
                 let mut last = self.last_fired.lock().expect("last_fired");
-                if let Some(prev) = last.get(&spec.id)
-                    && now - prev < cooldown
+                let effective_prev = last.get(&spec.id).copied().or(persisted_last_secs);
+                if let Some(prev) = effective_prev
+                    && now.saturating_sub(prev) < cooldown
                 {
                     continue;
                 }
@@ -369,5 +408,20 @@ mod tests {
             params: serde_json::json!({}),
         }];
         assert_eq!(effective_event_cooldown(&spec, "device", "extension"), 1);
+    }
+
+    #[test]
+    fn list_event_specs_skips_non_event_triggers() {
+        let store = neomind_ai_agent::InMemoryAgentStore::new();
+        let ev = sample_spec();
+        let mut sched = sample_spec();
+        sched.id = "agent-cron".into();
+        sched.trigger = TriggerSpec::Interval { every_secs: 60 };
+        store.save_spec(ev, 1000).unwrap();
+        store.save_spec(sched, 1000).unwrap();
+
+        let only_events = store.list_event_specs();
+        assert_eq!(only_events.len(), 1);
+        assert_eq!(only_events[0].id, "agent-b");
     }
 }

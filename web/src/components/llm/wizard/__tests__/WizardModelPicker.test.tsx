@@ -327,4 +327,41 @@ describe('WizardModelPicker companion gating', () => {
     fireEvent.click(switchButtons[0])
     expect(onSwitchDecisionCompanion).toHaveBeenCalledWith('d1-2b')
   })
+
+  it('sorts recommended decision models first and shows recommended badge', () => {
+    const olderModel: BuiltinModelDef = {
+      id: 'vllm-d3-lite',
+      name: 'vLLM-d3-Lite (0.8B Decision)',
+      file_name: 'vllm-d3-lite-q8_0.gguf',
+      size_bytes: 1_082_017_408,
+      quant: 'q8_0',
+      format: 'gguf',
+      default_ctx: 4096,
+      min_ram_mb: 2048,
+      memory_ok: true,
+      recommended: false,
+      vision: true,
+      role: 'decision',
+      notes: 'Fast 0.8B decision',
+      installed: false,
+      eligible: true,
+    }
+    const recommendedD1: BuiltinModelDef = {
+      ...olderModel,
+      id: 'd1-2b',
+      name: 'LiquidAI d1-2B (2B Decision)',
+      file_name: 'd1-2B-Q8_0.gguf',
+      size_bytes: 1_846_242_048,
+      default_ctx: 8192,
+      min_ram_mb: 4096,
+      recommended: true,
+    }
+    const props = baseProps([...makeModels(), olderModel, recommendedD1], 'lfm3-1.7b')
+    render(<WizardModelPicker {...props} />)
+
+    const d1El = screen.getByText('LiquidAI d1-2B (2B Decision)')
+    const d3El = screen.getByText('vLLM-d3-Lite (0.8B Decision)')
+    expect(d1El.compareDocumentPosition(d3El) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getAllByText('common:llmGuide.recommended').length).toBeGreaterThanOrEqual(2)
+  })
 })

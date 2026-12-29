@@ -60,6 +60,7 @@ Load widget/layout/binding reference sections before constructing complex config
    - Device KPI (`value-card` / `led-indicator`): `{"id":"temp","type":"value-card","title":"Temperature","data_source":{"type":"telemetry","source":"device","id":"<dev_id>","field":"<metric>","mode":"latest"}}`
    - System KPI: `{"id":"cpu","type":"value-card","title":"CPU","data_source":{"type":"system","source":"system","id":"host","field":"cpu_usage","mode":"latest"}}`
    - Timeseries chart (`line-chart` / `bar-chart`): `{"id":"trend","type":"line-chart","title":"Trend","data_source":[{"type":"telemetry","source":"device","id":"<dev_id>","field":"<metric>","mode":"timeseries","timeWindow":{"type":"last_24hours"}}],"display":{"showLegend":true}}`
+   - System alert/message list (`alert-feed`): `{"id":"alerts","type":"alert-feed","title":"Alerts","config":{"limit":20}}`
 3. Tweak ONE widget in place:
    - Structured `shell`: `command="neomind dashboard update-component <DASH_ID> --component-id <cid>"`, `params={"title":"New Title"}`
    - CLI flag form: `neomind dashboard update-component <DASH_ID> --component-id <cid> --set '{"title":"New Title"}'`

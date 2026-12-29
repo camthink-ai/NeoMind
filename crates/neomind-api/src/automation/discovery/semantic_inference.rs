@@ -654,6 +654,65 @@ impl SemanticInference {
             }
         }
 
+        // Stage 4b: System One batched rescue for heuristic-Unknown leaf fields.
+        // Heuristic-matched fields stay on the 0 ms fast path untouched.
+        let mut unknown_inputs: Vec<super::sysone_semantic::UnknownFieldInput> = metrics
+            .iter()
+            .filter(|m| {
+                m.semantic_type == SemanticType::Unknown
+                    && !matches!(m.data_type, DataType::Array | DataType::Object)
+            })
+            .map(|m| {
+                let lookup_key = format!("$.{}", m.path);
+                let samples_preview = path_values
+                    .get(&lookup_key)
+                    .or_else(|| path_values.get(&m.path))
+                    .map(|vals| {
+                        vals.iter()
+                            .take(4)
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let range_hint = m
+                    .value_range
+                    .as_ref()
+                    .map(|r| format!("min={:.2}, max={:.2}, avg={:.2}", r.min, r.max, r.avg));
+                super::sysone_semantic::UnknownFieldInput {
+                    field_name: Self::extract_field_name(&m.path),
+                    path: m.path.clone(),
+                    data_type: format!("{:?}", m.data_type).to_lowercase(),
+                    samples_preview,
+                    range_hint,
+                }
+            })
+            .collect();
+        unknown_inputs.sort_by(|a, b| a.path.cmp(&b.path));
+        if !unknown_inputs.is_empty() {
+            let sysone_cfg = super::sysone_semantic::DiscoverySysOneConfig::from_env();
+            let sample_preview = samples
+                .first()
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let rescued = super::sysone_semantic::classify_unknown_fields_with_sysone(
+                device_id,
+                &unknown_inputs,
+                &sample_preview,
+                &sysone_cfg,
+            )
+            .await;
+            for metric in &mut metrics {
+                if let Some(sem) = rescued.get(&metric.path) {
+                    metric.semantic_type = sem.semantic_type.clone();
+                    if metric.unit.is_none() {
+                        metric.unit = sem.recommended_unit.clone();
+                    }
+                    metric.description = sem.reasoning.clone();
+                }
+            }
+        }
+
         // Log summary
         tracing::info!(
             "Hybrid analysis for '{}' complete: {} metrics generated",

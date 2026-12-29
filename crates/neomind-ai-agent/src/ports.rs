@@ -141,40 +141,6 @@ pub trait ToolRegistryPort: Send + Sync {
     async fn execute(&self, call: ToolInvocation, ctx: &ToolExecContext) -> Result<ToolOutput>;
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VisionAnalyzeRequest {
-    pub image_bytes: Vec<u8>,
-    pub prompt: String,
-    pub backend_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VisionAnalysis {
-    pub text: String,
-}
-
-#[async_trait]
-pub trait VisionPort: Send + Sync {
-    async fn has_vision_backend(&self, backend_id: Option<&str>) -> bool;
-    async fn analyze_image(
-        &self,
-        req: VisionAnalyzeRequest,
-        cancel: CancellationToken,
-    ) -> Result<VisionAnalysis>;
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FetchedImage {
-    pub bytes: Vec<u8>,
-    pub content_type: String,
-    pub source: String,
-}
-
-#[async_trait]
-pub trait ImageFetchPort: Send + Sync {
-    async fn fetch_image(&self, image_ref: &str) -> Result<FetchedImage>;
-}
-
 /// Host adapter that reads authorized extension/device inputs for InputPipeline.
 #[async_trait]
 pub trait SourceReadPort: Send + Sync {
@@ -342,31 +308,5 @@ impl ToolRegistryPort for DisabledTools {
             "tools disabled; refused {}",
             call.name
         )))
-    }
-}
-
-pub struct NoVision;
-
-#[async_trait]
-impl VisionPort for NoVision {
-    async fn has_vision_backend(&self, _backend_id: Option<&str>) -> bool {
-        false
-    }
-
-    async fn analyze_image(
-        &self,
-        _req: VisionAnalyzeRequest,
-        _cancel: CancellationToken,
-    ) -> Result<VisionAnalysis> {
-        Err(AgentError::Other("vision unavailable".into()))
-    }
-}
-
-pub struct NoImageFetch;
-
-#[async_trait]
-impl ImageFetchPort for NoImageFetch {
-    async fn fetch_image(&self, _image_ref: &str) -> Result<FetchedImage> {
-        Err(AgentError::Other("image fetch unavailable".into()))
     }
 }

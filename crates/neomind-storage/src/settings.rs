@@ -24,6 +24,7 @@ pub const KEY_DEVICE_DEFAULTS: &str = "device_defaults";
 pub const KEY_BACKUP_CONFIG: &str = "backup_config";
 pub const KEY_WEB_SEARCH_CONFIG: &str = "web_search_config";
 pub const KEY_IMAGE_STORAGE_CONFIG: &str = "image_storage_config";
+pub const KEY_SYSTEMONE_POLICY: &str = "systemone_policy";
 
 /// Default global timezone (IANA format)
 pub const DEFAULT_GLOBAL_TIMEZONE: &str = "Asia/Shanghai";
@@ -1870,6 +1871,38 @@ impl SettingsStore {
         }
     }
 
+    // ========================================================================
+    // System One Runtime Policy Persistence
+    // ========================================================================
+
+    /// Save System One runtime policy snapshot (JSON value).
+    pub fn save_systemone_policy(&self, policy: &serde_json::Value) -> Result<(), Error> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(SETTINGS_TABLE)?;
+            let value =
+                serde_json::to_vec(policy).map_err(|e| Error::Serialization(e.to_string()))?;
+            table.insert(KEY_SYSTEMONE_POLICY, value.as_slice())?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Load System One runtime policy snapshot.
+    pub fn load_systemone_policy(&self) -> Result<Option<serde_json::Value>, Error> {
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(SETTINGS_TABLE)?;
+
+        match table.get(KEY_SYSTEMONE_POLICY)? {
+            Some(data) => {
+                let policy: serde_json::Value = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(policy))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Add an MQTT credential (username + bcrypt hash).
     pub fn add_mqtt_credential(&self, username: &str, password_hash: &str) -> Result<(), Error> {
         let write_txn = self.db.begin_write()?;
@@ -2327,5 +2360,30 @@ mod broker_security_tests {
         assert!(minimal.force_path_style);
         assert!(minimal.delete_local_after_upload);
         assert_eq!(minimal.local_grace_secs, 60);
+    }
+
+    #[test]
+    fn systemone_policy_roundtrip_in_settings_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path().join("settings.redb")).unwrap();
+        assert!(store.load_systemone_policy().unwrap().is_none());
+
+        let policy = serde_json::json!({
+            "global_enabled": true,
+            "runtime_detached": false,
+            "pillars": {
+                "patrol_gate": {
+                    "mode": "shadow",
+                    "threshold": 0.14,
+                    "timeout_ms": 2500
+                }
+            }
+        });
+        store.save_systemone_policy(&policy).unwrap();
+        let loaded = store
+            .load_systemone_policy()
+            .unwrap()
+            .expect("saved policy");
+        assert_eq!(loaded, policy);
     }
 }

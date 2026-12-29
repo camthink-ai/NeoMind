@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use neomind_agent::skills::parser::parse_skill;
 use neomind_agent::skills::types::SkillOrigin;
 use neomind_agent::skills::{
-    Skill, SkillCategory, SkillLintIssue, SkillMatchExplanation, SkillRegistry, TokenBudgetConfig,
-    match_skills_detailed, validate_user_skill,
+    Skill, SkillCandidate, SkillCategory, SkillLintIssue, SkillMatchExplanation, SkillRegistry,
+    TokenBudgetConfig, match_skills_detailed, rerank_skills_if_needed, validate_user_skill,
 };
 
 use super::ServerState;
@@ -239,6 +239,8 @@ pub struct MatchResult {
     pub anti_triggered_keywords: Vec<String>,
     pub included_in_budget: bool,
     pub body_preview: String,
+    #[serde(default)]
+    pub reranked_by_sysone: bool,
 }
 
 impl From<SkillMatchExplanation> for MatchResult {
@@ -254,6 +256,7 @@ impl From<SkillMatchExplanation> for MatchResult {
             anti_triggered_keywords: exp.anti_triggered_keywords,
             included_in_budget: exp.included_in_budget,
             body_preview: exp.body_preview,
+            reranked_by_sysone: false,
         }
     }
 }
@@ -655,13 +658,129 @@ pub async fn match_skills_handler(
     Json(req): Json<MatchTestRequest>,
 ) -> Response {
     let registry = state.agents.session_manager.skill_registry();
-    let guard = registry.read().await;
-
     let context_size = req.context_size.unwrap_or(8000);
     let budget = TokenBudgetConfig::for_context(context_size);
-    let report = match_skills_detailed(&guard, &req.query, budget);
 
-    let matches: Vec<MatchResult> = report.matches.into_iter().map(MatchResult::from).collect();
+    let (mut report, candidates, all_meta, token_costs, top1_exact, top1_score, top2_score) = {
+        let guard = registry.read().await;
+        let report = match_skills_detailed(&guard, &req.query, budget);
+        let excluded_ids: std::collections::HashSet<&str> = report
+            .excluded_by_anti_trigger
+            .iter()
+            .map(|e| e.skill_id.as_str())
+            .collect();
+        let score_by_id: std::collections::HashMap<&str, f32> = report
+            .matches
+            .iter()
+            .map(|m| (m.skill_id.as_str(), m.score))
+            .collect();
+        let q_lower = req.query.trim().to_ascii_lowercase();
+        let top1_exact = report.matches.first().is_some_and(|m| {
+            m.skill_id.eq_ignore_ascii_case(&q_lower)
+                || guard.get(&m.skill_id).is_some_and(|s| {
+                    s.metadata
+                        .aliases
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&q_lower))
+                })
+        });
+        let top1_score = report.matches.first().map(|m| m.score).unwrap_or(0.0);
+        let top2_score = report.matches.get(1).map(|m| m.score);
+
+        let mut candidates = Vec::new();
+        let mut all_meta: std::collections::HashMap<String, SkillMatchExplanation> =
+            std::collections::HashMap::new();
+        let mut token_costs: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for skill in guard.list() {
+            if excluded_ids.contains(skill.metadata.id.as_str()) {
+                continue;
+            }
+            let s1 = score_by_id
+                .get(skill.metadata.id.as_str())
+                .copied()
+                .unwrap_or(0.0);
+            candidates.push(SkillCandidate::from_skill(skill, s1));
+            token_costs.insert(
+                skill.metadata.id.clone(),
+                (skill.body_within_budget().len() / 4).max(1),
+            );
+            all_meta.insert(
+                skill.metadata.id.clone(),
+                SkillMatchExplanation {
+                    skill_id: skill.metadata.id.clone(),
+                    skill_name: skill.metadata.name.clone(),
+                    origin: skill.metadata.origin.as_str().to_string(),
+                    score: s1,
+                    bm25_score: 0.0,
+                    matched_keywords: Vec::new(),
+                    matched_phrases: Vec::new(),
+                    matched_tools: Vec::new(),
+                    anti_triggered_keywords: Vec::new(),
+                    included_in_budget: false,
+                    body_preview: skill.body.chars().take(200).collect(),
+                },
+            );
+        }
+        (
+            report,
+            candidates,
+            all_meta,
+            token_costs,
+            top1_exact,
+            top1_score,
+            top2_score,
+        )
+    };
+
+    let stage1_hits = report.matches.len();
+    let rerank = rerank_skills_if_needed(
+        &req.query,
+        &candidates,
+        top1_exact,
+        top1_score,
+        top2_score,
+        stage1_hits,
+    )
+    .await;
+
+    let sysone_applied = rerank.applied;
+    if sysone_applied {
+        let existing: std::collections::HashMap<String, SkillMatchExplanation> = report
+            .matches
+            .into_iter()
+            .map(|m| (m.skill_id.clone(), m))
+            .collect();
+        let mut merged = Vec::with_capacity(rerank.hits.len());
+        let mut used_tokens: usize = 0;
+        for hit in rerank.hits {
+            let exp = existing
+                .get(&hit.id)
+                .cloned()
+                .or_else(|| all_meta.get(&hit.id).cloned());
+            if let Some(mut e) = exp {
+                let cost = token_costs.get(&hit.id).copied().unwrap_or(1);
+                let fits = used_tokens + cost <= budget.max_tokens;
+                if fits {
+                    used_tokens += cost;
+                }
+                e.score = (hit.probability * 1000.0).round() / 1000.0;
+                e.included_in_budget = fits;
+                merged.push(e);
+            }
+        }
+        report.matches = merged;
+    }
+
+    let matches: Vec<MatchResult> = report
+        .matches
+        .into_iter()
+        .map(|exp| {
+            let mut m = MatchResult::from(exp);
+            m.reranked_by_sysone = sysone_applied;
+            m
+        })
+        .collect();
     let excluded_by_anti_trigger: Vec<MatchResult> = report
         .excluded_by_anti_trigger
         .into_iter()

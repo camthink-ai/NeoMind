@@ -380,6 +380,16 @@ pub static ROUTES: &[RouteDoc] = &[
         auth: "jwt-or-api-key",
     },
     RouteDoc {
+        method: "GET",
+        path: "/api/stats/systemone",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
+        method: "PUT",
+        path: "/api/stats/systemone",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
         method: "POST",
         path: "/api/stats/data-dir/refresh",
         auth: "jwt-or-api-key",
@@ -1112,6 +1122,16 @@ pub static ROUTES: &[RouteDoc] = &[
     RouteDoc {
         method: "POST",
         path: "/api/llm/decision",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
+        method: "GET",
+        path: "/api/llm/decision/status",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
+        method: "POST",
+        path: "/api/llm/decision/batch",
         auth: "jwt-or-api-key",
     },
     RouteDoc {

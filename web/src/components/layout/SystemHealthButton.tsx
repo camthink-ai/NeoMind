@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Wifi, WifiOff, Cpu, Bell, Activity } from 'lucide-react'
 import { useStore } from '@/store'
+import { isActiveAlertStatus } from '@/store/selectors/alertSelectors'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
@@ -37,7 +38,7 @@ export function SystemHealthButton() {
   const totalCount = devices.length
 
   const unreadCount = useMemo(
-    () => alerts.filter((a) => !a.acknowledged && a.status !== 'resolved' && a.status !== 'acknowledged').length,
+    () => alerts.filter((a) => !a.acknowledged && isActiveAlertStatus(a.status)).length,
     [alerts]
   )
 

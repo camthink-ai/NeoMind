@@ -35,6 +35,9 @@ anti_triggers:
    - **Embedded / External MQTT**: `neomind system info` (broker) or `neomind connector create` + `test` → `neomind device create --device-type <type_id> --adapter-type mqtt [--topic <T>] [--connector <CID>]`.
    - **Drafts & Transform**: `neomind device drafts list` (plus `get`, `analyze`, `suggest-types`, `approve`); chain `neomind transform create` + `neomind transform test-code` for payload decoding.
 3. **Simulate / push & verify**: run `neomind device get <id>` to reuse existing IDs/metrics. Backfill curves in one call with `neomind device write-metric <id> --data '[{"timestamp":"-2h","temperature":21.5},{"timestamp":"-1h","temperature":22.5}]'` (timestamps: `-6h`/`-30m`, ISO-8601, Unix ms/s), or POST to `webhook_url` / publish to `telemetry_topic`. Verify via `device get <id>` / `device history <id>`. Read delivery receipts accurately (`adapter_accepted` ≠ physical completion).
+4. **Copy-ready Custom MDL Type + MQTT Device Registration** (run directly without `--help` exploration; after `device types create` succeeds, immediately issue the `device create` tool call(s) in the very next turn without narrating):
+   - `neomind device types create --id <type_id> --name "<Name>" --metric temperature:float:°C --metric humidity:float:% --metric door_open:boolean --metric compressor_kw:float:kW --command boost_cooling --command defrost`
+   - `neomind device create --id <dev_id> --name "<Name>" --device-type <type_id> --adapter-type mqtt`
 
 ## Commands
 | Command | Purpose |

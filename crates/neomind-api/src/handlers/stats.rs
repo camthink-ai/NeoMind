@@ -289,6 +289,264 @@ async fn refresh_data_dir_usage() -> std::io::Result<DataDirInfo> {
     Ok(info)
 }
 
+/// Runtime policy update body for `PUT /api/stats/systemone`.
+#[derive(Debug, Clone, Default, serde::Deserialize, utoipa::ToSchema)]
+pub struct SystemOnePolicyUpdateRequest {
+    #[serde(default)]
+    pub global_enabled: Option<bool>,
+    #[serde(default)]
+    pub runtime_detached: Option<bool>,
+    #[serde(default)]
+    pub reset_circuit_breaker: Option<bool>,
+    #[serde(default)]
+    pub clear_cache: Option<bool>,
+    #[serde(default)]
+    pub flush_outreach_digest: Option<bool>,
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    pub pillars: std::collections::BTreeMap<String, neomind_core::decision::PillarRuntimeOverride>,
+}
+
+fn round_threshold_f32(v: f32) -> f64 {
+    ((v as f64) * 1000.0).round() / 1000.0
+}
+
+static SYSTEMONE_POLICY_UPDATE_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+async fn build_systemone_stats_payload(state: &ServerState) -> serde_json::Value {
+    // Use peek_configured_decision_runtime so Bypass All / Detach toggles keep
+    // configured model metadata & calibration profile visible in the UI while
+    // `runtime.active` and `gateway.{global_enabled,runtime_detached}` reflect
+    // whether inference traffic is currently flowing.
+    let runtime_opt = neomind_agent::llm_backends::peek_configured_decision_runtime();
+    let is_active = runtime_opt.is_some()
+        && neomind_core::decision::is_systemone_globally_enabled()
+        && !neomind_core::decision::is_decision_runtime_detached();
+    let model_hint = runtime_opt.as_ref().map(|r| r.model_name().to_string());
+    let runtime_json = match runtime_opt {
+        Some(rt) => {
+            let caps = rt.capabilities();
+            let clean_model =
+                neomind_core::decision::sanitize_decision_model_name(rt.model_name(), None);
+            json!({
+                "configured": true,
+                "active": is_active,
+                "model": clean_model,
+                "supports_vision": caps.supports_vision,
+                "decision_only": caps.decision_only,
+                "primitives": caps.primitives,
+            })
+        }
+        None => json!({
+            "configured": false,
+            "active": false,
+            "model": serde_json::Value::Null,
+            "supports_vision": false,
+            "decision_only": false,
+            "primitives": [],
+        }),
+    };
+    let telemetry = neomind_core::decision::snapshot_decision_telemetry();
+    let gw_stats = neomind_core::decision::global_gateway_stats(model_hint.as_deref());
+    let digest_pending_count = state.core.message_manager.pending_digest_count().await;
+
+    let alert_cfg = neomind_rules::sysone_triage::AlertTriageConfig::from_env();
+    let patrol_cfg = neomind_ai_agent::runner::patrol_gate::PatrolGateConfig::from_env_for_model(
+        model_hint.as_deref(),
+    );
+    let injection_cfg =
+        neomind_agent::agent::streaming::injection_guard_sysone::InjectionGuardConfig::from_env_for_model(
+            model_hint.as_deref(),
+        );
+    let skill_cfg = neomind_agent::skills::sysone_rerank::SkillRerankConfig::from_env();
+    let stop_gate_cfg =
+        neomind_agent::agent::streaming::stop_gate_sysone::StopGateSysOneConfig::from_env_for_model(
+            model_hint.as_deref(),
+        );
+    let discovery_cfg =
+        crate::automation::discovery::sysone_semantic::DiscoverySysOneConfig::from_env();
+    let memory_cfg = neomind_agent::memory::extract_gate_sysone::MemoryGateConfig::from_env();
+    let confirm_cfg =
+        neomind_agent::agent::task_continuity::confirm_sysone::ConfirmIntentConfig::from_env();
+    let im_routing_cfg =
+        neomind_messages::im_bridge::sysone_agent_router::ImAgentRoutingConfig::from_env();
+    let im_outreach_cfg = neomind_messages::im_outreach_sysone::ImOutreachConfig::from_env();
+
+    let pillars_config = json!({
+        "alert_triage": {
+            "mode": alert_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(alert_cfg.false_alarm_threshold),
+            "timeout_ms": alert_cfg.timeout_ms,
+        },
+        "patrol_gate": {
+            "mode": patrol_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(patrol_cfg.anomaly_threshold),
+            "timeout_ms": patrol_cfg.timeout_ms,
+        },
+        "injection_guard": {
+            "mode": injection_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(injection_cfg.threshold),
+            "timeout_ms": injection_cfg.timeout_ms,
+        },
+        "skill_routing": {
+            "mode": skill_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(skill_cfg.threshold),
+            "timeout_ms": skill_cfg.timeout_ms,
+        },
+        "stop_gate": {
+            "mode": stop_gate_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(stop_gate_cfg.threshold),
+            "timeout_ms": stop_gate_cfg.timeout_ms,
+        },
+        "device_discovery": {
+            "mode": discovery_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(discovery_cfg.threshold),
+            "timeout_ms": discovery_cfg.timeout_ms,
+        },
+        "memory_gate": {
+            "mode": memory_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(memory_cfg.threshold),
+            "timeout_ms": memory_cfg.timeout_ms,
+        },
+        "confirm_intent": {
+            "mode": confirm_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(confirm_cfg.threshold),
+            "timeout_ms": confirm_cfg.timeout_ms,
+        },
+        "im_agent_routing": {
+            "mode": im_routing_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(im_routing_cfg.threshold),
+            "timeout_ms": im_routing_cfg.timeout_ms,
+        },
+        "im_outreach_gate": {
+            "mode": im_outreach_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(im_outreach_cfg.threshold),
+            "timeout_ms": im_outreach_cfg.timeout_ms,
+        },
+    });
+
+    let mut gateway_json = serde_json::to_value(&gw_stats).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = gateway_json.as_object_mut() {
+        obj.insert(
+            "digest_pending_count".to_string(),
+            json!(digest_pending_count),
+        );
+    }
+
+    json!({
+        "runtime": runtime_json,
+        "telemetry": telemetry,
+        "pillars_config": pillars_config,
+        "gateway": gateway_json,
+        "digest_pending_count": digest_pending_count,
+    })
+}
+
+/// Get System One (`/v1/systemone`) decision runtime status and per-pillar telemetry.
+#[utoipa::path(
+    get,
+    path = "/api/stats/systemone",
+    tag = "stats",
+    responses(
+        (status = 200, description = "System One decision runtime status and per-pillar telemetry"),
+    )
+)]
+pub async fn get_systemone_stats_handler(
+    State(state): State<ServerState>,
+) -> HandlerResult<serde_json::Value> {
+    ok(build_systemone_stats_payload(&state).await)
+}
+
+/// Hot-update System One global kill-switch, detach flag, pillar policies, circuit breaker, or digest flush.
+#[utoipa::path(
+    put,
+    path = "/api/stats/systemone",
+    tag = "stats",
+    request_body = SystemOnePolicyUpdateRequest,
+    responses(
+        (status = 200, description = "Updated System One runtime policy and telemetry snapshot"),
+        (status = 400, description = "Invalid pillar name, mode, threshold, or timeout_ms"),
+    )
+)]
+pub async fn update_systemone_policy_handler(
+    State(state): State<ServerState>,
+    Json(body): Json<SystemOnePolicyUpdateRequest>,
+) -> HandlerResult<serde_json::Value> {
+    let discovery_mutated =
+        body.pillars.contains_key("device_discovery") || body.global_enabled.is_some();
+    let policy_mutated = body.global_enabled.is_some()
+        || body.runtime_detached.is_some()
+        || !body.pillars.is_empty();
+    let patch = neomind_core::decision::PolicyRegistryPatch {
+        global_enabled: body.global_enabled,
+        runtime_detached: body.runtime_detached,
+        pillars: body.pillars,
+    };
+    neomind_core::decision::validate_policy_patch(&patch).map_err(ErrorResponse::bad_request)?;
+
+    if policy_mutated {
+        let _policy_guard = SYSTEMONE_POLICY_UPDATE_LOCK.lock().await;
+        let prev_snapshot = neomind_core::decision::snapshot_global_policy();
+        neomind_core::decision::apply_global_policy_patch(&patch);
+        let next_snapshot = neomind_core::decision::snapshot_global_policy();
+        let val = serde_json::to_value(&next_snapshot).map_err(|e| {
+            neomind_core::decision::restore_global_policy(&prev_snapshot);
+            ErrorResponse::internal(format!("Failed to serialize System One policy: {e}"))
+        })?;
+        let db_path = state.data_dir.join("settings.redb");
+        let persist_res = tokio::task::spawn_blocking(move || {
+            neomind_storage::SettingsStore::open(db_path)
+                .and_then(|s| s.save_systemone_policy(&val))
+        })
+        .await;
+        match persist_res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                neomind_core::decision::restore_global_policy(&prev_snapshot);
+                tracing::warn!(
+                    error = %e,
+                    "Failed to persist System One policy update to settings.redb; rolled back in-memory registry"
+                );
+                return Err(ErrorResponse::internal(format!(
+                    "Failed to persist System One policy: {e}"
+                )));
+            }
+            Err(e) => {
+                neomind_core::decision::restore_global_policy(&prev_snapshot);
+                return Err(ErrorResponse::internal(format!(
+                    "Policy persistence task failed: {e}"
+                )));
+            }
+        }
+    }
+    if body.reset_circuit_breaker.unwrap_or(false) {
+        neomind_core::decision::reset_global_circuit_breaker();
+    }
+    if body.clear_cache.unwrap_or(false) {
+        neomind_core::decision::clear_global_gateway_cache();
+        crate::automation::discovery::sysone_semantic::clear_global_discovery_memo();
+    } else if discovery_mutated {
+        crate::automation::discovery::sysone_semantic::clear_global_discovery_memo();
+    }
+    let digest_flushed = if body.flush_outreach_digest.unwrap_or(false) {
+        state
+            .core
+            .message_manager
+            .flush_outreach_digest()
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Failed to flush digest: {e}")))?
+            .is_some()
+    } else {
+        false
+    };
+    let mut payload = build_systemone_stats_payload(&state).await;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("digest_flushed".to_string(), json!(digest_flushed));
+    }
+    ok(payload)
+}
+
 /// Get overall system statistics.
 ///
 /// GET /api/stats/system
@@ -1017,6 +1275,256 @@ mod s1_3_system_stats_tests {
         assert!(
             resp["stats"].get("transforms").is_some(),
             "SystemStats must serialize `transforms` summary field"
+        );
+    }
+
+    #[tokio::test]
+    async fn systemone_stats_handler_returns_telemetry_snapshot() {
+        let state = ServerState::new_for_testing().await;
+        let resp = get_systemone_stats_handler(State(state))
+            .await
+            .expect("stats/systemone succeeds")
+            .0
+            .data
+            .expect("data payload");
+        assert!(resp.get("runtime").is_some(), "must include runtime object");
+        assert!(
+            resp["runtime"].get("configured").is_some(),
+            "runtime must include configured flag"
+        );
+        assert!(
+            resp.get("telemetry").is_some(),
+            "must include telemetry snapshot"
+        );
+        assert!(
+            resp["telemetry"].get("by_pillar").is_some(),
+            "telemetry must include by_pillar map"
+        );
+        let pcfg = resp
+            .get("pillars_config")
+            .expect("must include pillars_config");
+        for key in [
+            "alert_triage",
+            "patrol_gate",
+            "injection_guard",
+            "skill_routing",
+            "stop_gate",
+            "device_discovery",
+            "memory_gate",
+            "confirm_intent",
+            "im_agent_routing",
+            "im_outreach_gate",
+        ] {
+            assert!(
+                pcfg.get(key).is_some(),
+                "pillars_config must include '{key}'"
+            );
+        }
+        assert!(pcfg.get("pre_turn_intent").is_none());
+        assert!(pcfg.get("semantic_suggestions").is_none());
+        assert!(
+            resp.get("gateway").is_some(),
+            "must include gateway snapshot"
+        );
+    }
+
+    #[tokio::test]
+    async fn systemone_policy_persists_and_enforces_admin_rbac() {
+        use axum::body::Body;
+        use axum::http::{Method, Request, StatusCode};
+        use neomind_core::decision::{
+            PillarRuntimeOverride, PolicyRegistrySnapshot, restore_global_policy,
+            snapshot_global_policy,
+        };
+        use tower::ServiceExt;
+
+        static POLICY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = POLICY_LOCK.lock().await;
+        struct RestoreGuard(PolicyRegistrySnapshot);
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                restore_global_policy(&self.0);
+            }
+        }
+        let _restore = RestoreGuard(snapshot_global_policy());
+        restore_global_policy(&PolicyRegistrySnapshot::default());
+
+        let state = ServerState::new_for_testing().await;
+        // Ensure registration is open in test user_state or register directly.
+        state.auth.user_state.set_allow_registration(true);
+        state
+            .auth
+            .user_state
+            .register(
+                "sys1_user",
+                "password123",
+                crate::auth_users::UserRole::User,
+            )
+            .await
+            .expect("register user");
+        state
+            .auth
+            .user_state
+            .register(
+                "sys1_admin",
+                "password123",
+                crate::auth_users::UserRole::Admin,
+            )
+            .await
+            .expect("register admin");
+        let user_token = state
+            .auth
+            .user_state
+            .login("sys1_user", "password123")
+            .await
+            .expect("login user")
+            .token;
+        let admin_token = state
+            .auth
+            .user_state
+            .login("sys1_admin", "password123")
+            .await
+            .expect("login admin")
+            .token;
+
+        let app = crate::server::router::create_router_with_state(state.clone());
+
+        // Non-admin GET /api/stats/systemone succeeds.
+        let get_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/stats/systemone")
+                    .header("authorization", format!("Bearer {user_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+
+        // Non-admin PUT /api/stats/systemone is forbidden.
+        let forbidden_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/stats/systemone")
+                    .header("authorization", format!("Bearer {user_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"global_enabled":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forbidden_resp.status(), StatusCode::FORBIDDEN);
+        assert!(neomind_core::decision::is_systemone_globally_enabled());
+
+        // Admin PUT /api/stats/systemone updates patrol_gate independently and persists to settings.redb.
+        let body = serde_json::json!({
+            "pillars": {
+                "patrol_gate": {
+                    "mode": "shadow",
+                    "threshold": 0.13,
+                    "timeout_ms": 2200
+                }
+            }
+        });
+        let admin_resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/stats/systemone")
+                    .header("authorization", format!("Bearer {admin_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(admin_resp.status(), StatusCode::OK);
+
+        let updated = get_systemone_stats_handler(State(state.clone()))
+            .await
+            .unwrap()
+            .0
+            .data
+            .unwrap();
+        assert_eq!(updated["pillars_config"]["patrol_gate"]["mode"], "shadow");
+        assert_eq!(updated["pillars_config"]["alert_triage"]["mode"], "auto");
+
+        let saved_val = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
+            .unwrap()
+            .load_systemone_policy()
+            .unwrap()
+            .expect("policy persisted in settings.redb");
+        let saved: PolicyRegistrySnapshot = serde_json::from_value(saved_val).unwrap();
+        assert_eq!(
+            saved.pillars.get("patrol_gate"),
+            Some(&PillarRuntimeOverride {
+                mode: Some("shadow".to_string()),
+                threshold: Some(0.13),
+                timeout_ms: Some(2200),
+            })
+        );
+
+        // Simulate restart: wipe in-memory registry and restore from persisted snapshot.
+        restore_global_policy(&PolicyRegistrySnapshot::default());
+        assert_eq!(
+            neomind_core::decision::pillar_policy_override("patrol_gate"),
+            None
+        );
+        restore_global_policy(&saved);
+        assert_eq!(
+            neomind_core::decision::pillar_policy_override("patrol_gate").and_then(|o| o.mode),
+            Some("shadow".to_string())
+        );
+
+        // Explicitly overriding patrol_gate to off and resetting to default restores auto.
+        neomind_core::decision::apply_global_policy_patch(
+            &neomind_core::decision::PolicyRegistryPatch {
+                pillars: std::collections::BTreeMap::from([(
+                    "patrol_gate".to_string(),
+                    PillarRuntimeOverride {
+                        mode: Some("off".to_string()),
+                        threshold: None,
+                        timeout_ms: None,
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        let forced_off = get_systemone_stats_handler(State(state.clone()))
+            .await
+            .unwrap()
+            .0
+            .data
+            .unwrap();
+        assert_eq!(forced_off["pillars_config"]["patrol_gate"]["mode"], "off");
+
+        neomind_core::decision::apply_global_policy_patch(
+            &neomind_core::decision::PolicyRegistryPatch {
+                pillars: std::collections::BTreeMap::from([(
+                    "patrol_gate".to_string(),
+                    PillarRuntimeOverride {
+                        mode: Some("default".to_string()),
+                        threshold: None,
+                        timeout_ms: None,
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        let reset_default = get_systemone_stats_handler(State(state))
+            .await
+            .unwrap()
+            .0
+            .data
+            .unwrap();
+        assert_eq!(
+            reset_default["pillars_config"]["patrol_gate"]["mode"],
+            "auto"
         );
     }
 }

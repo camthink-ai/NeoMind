@@ -9,12 +9,13 @@ import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 import { toast } from '@/hooks/use-toast'
 import { api } from '@/lib/api'
 import { useStore } from '@/store'
-import type { BuiltinLlmStatus, GpuOffloadDecision } from '@/types'
+import type { BuiltinLlmStatus, GpuOffloadDecision, LlmBackendInstance } from '@/types'
 import { BUILTIN_CTX_PRESETS } from './types'
 import { DecisionCompanionDialog } from './DecisionCompanionDialog'
 
 interface BuiltinEngineDialogsProps {
   builtinStatus: BuiltinLlmStatus | null
+  externalDecisionInstance?: LlmBackendInstance | null
   ctxOpen: boolean
   onCtxOpenChange: (open: boolean) => void
   vlmOpen: boolean
@@ -22,6 +23,7 @@ interface BuiltinEngineDialogsProps {
   decisionOpen: boolean
   onDecisionOpenChange: (open: boolean) => void
   onOpenWizardPicker?: () => void
+  onConnectExternalDecision?: () => void
   onRefreshBuiltinStatus: () => Promise<void>
   onReloadBackends: (quiet?: boolean) => Promise<void>
 }
@@ -148,6 +150,7 @@ function initGpuPin(gpu?: GpuOffloadDecision | null): { mode: 'auto' | 'custom';
 
 export function BuiltinEngineDialogs({
   builtinStatus,
+  externalDecisionInstance,
   ctxOpen,
   onCtxOpenChange,
   vlmOpen,
@@ -155,6 +158,7 @@ export function BuiltinEngineDialogs({
   decisionOpen,
   onDecisionOpenChange,
   onOpenWizardPicker,
+  onConnectExternalDecision,
   onRefreshBuiltinStatus,
   onReloadBackends,
 }: BuiltinEngineDialogsProps) {
@@ -425,8 +429,10 @@ export function BuiltinEngineDialogs({
         open={decisionOpen}
         onOpenChange={onDecisionOpenChange}
         builtinStatus={builtinStatus}
+        externalDecisionInstance={externalDecisionInstance}
         invalidateAndSyncStore={invalidateAndSyncStore}
         onOpenWizardPicker={onOpenWizardPicker}
+        onConnectExternalDecision={onConnectExternalDecision}
       />
     </>
   )

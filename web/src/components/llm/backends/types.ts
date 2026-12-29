@@ -50,6 +50,7 @@ export const BUILTIN_MODEL_NAMES: Record<string, string> = {
   'minicpm5-2b': 'MiniCPM5-2B',
   'lfm25-2.6b': 'LFM2.5-2.6B',
   'gemma4-e2b': 'Gemma4-E2B',
+  'd1-2b': 'LiquidAI d1-2B (2B Decision)',
 }
 
 export function formatCompactContext(tokens?: number | null): string | null {

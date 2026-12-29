@@ -48,20 +48,73 @@ impl SystemOneConfig {
 pub struct SystemOneClient {
     config: SystemOneConfig,
     http: reqwest::Client,
+    use_bool_noul_keys: std::sync::atomic::AtomicBool,
+    use_images_field: std::sync::atomic::AtomicBool,
+}
+
+fn model_has_token(lower: &str, token: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .any(|part| part == token)
 }
 
 impl SystemOneClient {
     pub fn new(config: SystemOneConfig) -> Result<Self, DecisionError> {
         let http = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| DecisionError::Unavailable(e.to_string()))?;
-        Ok(Self { config, http })
+        let model_lower = config.model.to_ascii_lowercase();
+        let use_bool_noul_keys = model_lower.contains("nemotron") || model_lower.contains("vlx");
+        let use_images_field = model_lower.contains("vlx")
+            || model_lower.contains("cerno")
+            || model_lower.contains("d3.1")
+            || model_has_token(&model_lower, "sage");
+        Ok(Self {
+            config,
+            http,
+            use_bool_noul_keys: std::sync::atomic::AtomicBool::new(use_bool_noul_keys),
+            use_images_field: std::sync::atomic::AtomicBool::new(use_images_field),
+        })
     }
 
     fn base_url(&self) -> &str {
         normalize_endpoint(&self.config.endpoint)
     }
+}
+
+fn rewrite_noul_criteria_bool_keys(
+    questions: &IndexMap<String, DecisionQuestion>,
+) -> IndexMap<String, DecisionQuestion> {
+    let mut out = IndexMap::with_capacity(questions.len());
+    for (key, q) in questions {
+        let mapped = match q {
+            DecisionQuestion::Noul {
+                instructions,
+                criteria: Some(crit),
+            } => {
+                let mut new_crit = IndexMap::with_capacity(crit.len());
+                for (ck, cv) in crit {
+                    let lower = ck.trim().to_ascii_lowercase();
+                    let new_key = match lower.as_str() {
+                        "yes" => "true".to_string(),
+                        "no" => "false".to_string(),
+                        _ => ck.clone(),
+                    };
+                    new_crit.insert(new_key, cv.clone());
+                }
+                DecisionQuestion::Noul {
+                    instructions: instructions.clone(),
+                    criteria: Some(new_crit),
+                }
+            }
+            other => other.clone(),
+        };
+        out.insert(key.clone(), mapped);
+    }
+    out
 }
 
 fn prepare_file_url(img: &DecisionImage, max_image_dim: u32) -> String {
@@ -83,7 +136,11 @@ fn prepare_file_url(img: &DecisionImage, max_image_dim: u32) -> String {
 
 fn normalize_endpoint(endpoint: &str) -> &str {
     let trimmed = endpoint.trim().trim_end_matches('/');
-    trimmed.strip_suffix("/v1").unwrap_or(trimmed)
+    let stripped = trimmed
+        .strip_suffix("/v1/systemone")
+        .or_else(|| trimmed.strip_suffix("/v1"))
+        .unwrap_or(trimmed);
+    stripped.trim_end_matches('/')
 }
 
 #[derive(Debug, Serialize)]
@@ -94,6 +151,8 @@ struct WireRequest<'a> {
     questions: &'a IndexMap<String, DecisionQuestion>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     files: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    images: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -306,40 +365,118 @@ impl DecisionRuntime for SystemOneClient {
             .or_else(|| {
                 (!self.config.model.trim().is_empty()).then_some(self.config.model.as_str())
             });
-        let payload = WireRequest {
-            model: model_override,
-            state: &req.state,
-            questions: &req.questions,
-            files,
-            temperature: req.temperature,
-            score_readout: req.score_readout.as_deref(),
-            abstain_below: req.abstain_below,
-            set_size: req.set_size,
-        };
         let req_timeout = req
             .timeout_ms
             .filter(|&ms| ms > 0)
             .map(Duration::from_millis)
             .unwrap_or(self.config.timeout);
         let url = format!("{}/v1/systemone", self.base_url());
-        let mut builder = self.http.post(&url).timeout(req_timeout).json(&payload);
-        if let Some(key) = self.config.api_key.as_deref().filter(|k| !k.is_empty()) {
-            builder = builder.bearer_auth(key);
-        }
-
         let start = Instant::now();
-        let resp = builder.send().await.map_err(|e| {
-            if e.is_timeout() {
-                DecisionError::Timeout(req_timeout.as_millis() as u64)
+
+        let send_once =
+            |qs: &IndexMap<String, DecisionQuestion>, use_images: bool, remaining: Duration| {
+                let (req_files, req_images) = if use_images {
+                    (Vec::new(), files.clone())
+                } else {
+                    (files.clone(), Vec::new())
+                };
+                let payload = WireRequest {
+                    model: model_override,
+                    state: &req.state,
+                    questions: qs,
+                    files: req_files,
+                    images: req_images,
+                    temperature: req.temperature,
+                    score_readout: req.score_readout.as_deref(),
+                    abstain_below: req.abstain_below,
+                    set_size: req.set_size,
+                };
+                let mut builder = self.http.post(&url).timeout(remaining).json(&payload);
+                if let Some(key) = self.config.api_key.as_deref().filter(|k| !k.is_empty()) {
+                    builder = builder.bearer_auth(key);
+                }
+                async move {
+                    let resp = builder.send().await.map_err(|e| {
+                        if e.is_timeout() {
+                            DecisionError::Timeout(remaining.as_millis() as u64)
+                        } else {
+                            DecisionError::Unavailable(e.to_string())
+                        }
+                    })?;
+                    let status = resp.status();
+                    let body = resp.text().await.map_err(|e| {
+                        if e.is_timeout() {
+                            DecisionError::Timeout(remaining.as_millis() as u64)
+                        } else {
+                            DecisionError::Unavailable(e.to_string())
+                        }
+                    })?;
+                    Ok::<_, DecisionError>((status, body))
+                }
+            };
+
+        let mut use_bool_now = self
+            .use_bool_noul_keys
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut use_images_now = self
+            .use_images_field
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut tried_bool_flip = false;
+        let mut tried_images_flip = false;
+
+        let build_qs = |use_bool: bool| {
+            if use_bool {
+                rewrite_noul_criteria_bool_keys(&req.questions)
             } else {
-                DecisionError::Unavailable(e.to_string())
+                req.questions.clone()
             }
-        })?;
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| DecisionError::InvalidResponse(e.to_string()))?;
+        };
+        let (mut status, mut body) =
+            send_once(&build_qs(use_bool_now), use_images_now, req_timeout).await?;
+
+        for _ in 0..2 {
+            let needs_bool_retry = !use_bool_now
+                && !tried_bool_flip
+                && (matches!(
+                    status,
+                    reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+                ) || (status.is_success() && body.contains("invalid_question")))
+                && body.contains("criteria")
+                && body.contains("false")
+                && body.contains("true");
+            let needs_images_retry = !tried_images_flip
+                && !files.is_empty()
+                && matches!(
+                    status,
+                    reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+                )
+                && ((!use_images_now
+                    && (body.contains("files") || body.contains("extra_forbidden")))
+                    || (use_images_now
+                        && (body.contains("images") || body.contains("extra_forbidden"))));
+            if !needs_bool_retry && !needs_images_retry {
+                break;
+            }
+            if needs_bool_retry {
+                self.use_bool_noul_keys
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                use_bool_now = true;
+                tried_bool_flip = true;
+            }
+            if needs_images_retry {
+                use_images_now = !use_images_now;
+                self.use_images_field
+                    .store(use_images_now, std::sync::atomic::Ordering::Relaxed);
+                tried_images_flip = true;
+            }
+            let remaining = req_timeout.saturating_sub(start.elapsed());
+            if remaining <= Duration::from_millis(50) {
+                break;
+            }
+            let retry_res = send_once(&build_qs(use_bool_now), use_images_now, remaining).await?;
+            status = retry_res.0;
+            body = retry_res.1;
+        }
         let latency_ms = start.elapsed().as_millis() as u64;
 
         if status == reqwest::StatusCode::NOT_IMPLEMENTED {
@@ -354,14 +491,24 @@ impl DecisionRuntime for SystemOneClient {
 
         let wire: WireResponse = serde_json::from_str(&body)
             .map_err(|e| DecisionError::InvalidResponse(format!("malformed JSON: {e}")))?;
+        if wire.answers.is_empty() {
+            return Err(DecisionError::InvalidResponse(
+                "upstream /v1/systemone response returned empty answers".to_string(),
+            ));
+        }
         let mut answers = IndexMap::new();
         for (k, v) in wire.answers {
             let parsed = parse_wire_answer(&k, v, req.questions.get(&k))?;
             answers.insert(k, parsed);
         }
+        let resolved_model = wire
+            .model
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| req.model.filter(|m| !m.trim().is_empty()))
+            .unwrap_or_else(|| self.config.model.clone());
         Ok(DecisionResponse {
             id: wire.id,
-            model: wire.model.unwrap_or_else(|| self.config.model.clone()),
+            model: resolved_model,
             answers,
             usage: wire.usage,
             latency_ms,
@@ -602,6 +749,113 @@ pub async fn probe_props_is_rknn3(endpoint: &str, api_key: Option<&str>) -> Opti
     probe_props_is_rknn3_with_client(&client, endpoint, api_key).await
 }
 
+/// Build (and wrap with the shared [`DecisionGateway`]) a decision runtime for
+/// an explicit endpoint/model override while honoring global kill-switch and detach flags.
+pub fn resolve_override_decision_runtime(
+    endpoint: &str,
+    model: &str,
+    supports_vision: bool,
+) -> Option<std::sync::Arc<dyn DecisionRuntime>> {
+    if !neomind_core::decision::is_systemone_globally_enabled()
+        || neomind_core::decision::is_decision_runtime_detached()
+    {
+        return None;
+    }
+    let endpoint = endpoint.trim();
+    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+        return None;
+    }
+    let model = if model.trim().is_empty() {
+        "d1-2b"
+    } else {
+        model.trim()
+    };
+    let env_vision = std::env::var("NEOMIND_SYSTEMONE_VISION")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false);
+    let eff_vision = supports_vision || env_vision;
+    let api_key = std::env::var("NEOMIND_SYSTEMONE_API_KEY")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let key_hash = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        api_key.as_deref().unwrap_or("").hash(&mut hasher);
+        hasher.finish()
+    };
+    let cache_key = format!("env|{endpoint}|{model}|v={eff_vision}|k={key_hash:x}");
+    let mut cfg = SystemOneConfig::new(endpoint.to_string(), model.to_string());
+    cfg.api_key = api_key;
+    cfg.capabilities = DecisionCapabilities {
+        decision_only: true,
+        supports_vision: eff_vision,
+        max_ctx: None,
+        primitives: neomind_core::decision::infer_decision_primitives_for_model(model),
+    };
+    let raw = SystemOneClient::new(cfg)
+        .ok()
+        .map(|c| std::sync::Arc::new(c) as std::sync::Arc<dyn DecisionRuntime>)?;
+    Some(neomind_core::decision::wrap_with_shared_gateway(
+        &cache_key, raw,
+    ))
+}
+
+/// Build a standalone [`SystemOneClient`] from `NEOMIND_SYSTEMONE_ENDPOINT` /
+/// `NEOMIND_SYSTEMONE_MODEL` when no decision backend is registered in the
+/// instance manager.
+pub fn resolve_env_decision_runtime() -> Option<std::sync::Arc<dyn DecisionRuntime>> {
+    let endpoint = std::env::var("NEOMIND_SYSTEMONE_ENDPOINT").ok()?;
+    let model = std::env::var("NEOMIND_SYSTEMONE_MODEL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "d1-2b".to_string());
+    let supports_vision = std::env::var("NEOMIND_SYSTEMONE_VISION")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false);
+    resolve_override_decision_runtime(&endpoint, &model, supports_vision)
+}
+
+/// Read-only inspection helper that returns the configured decision runtime
+/// regardless of `global_enabled` / `runtime_detached` kill-switch flags.
+///
+/// Use ONLY for status/telemetry/calibration metadata reporting (e.g.
+/// `GET /api/stats/systemone`); all inference call sites MUST continue using
+/// [`resolve_shared_decision_runtime`] so bypass/detach gates stay enforced.
+pub fn peek_configured_decision_runtime() -> Option<std::sync::Arc<dyn DecisionRuntime>> {
+    if let Some(manager) = crate::llm_backends::try_get_instance_manager()
+        && let Some(rt) = manager.resolve_decision_runtime(None)
+    {
+        return Some(rt);
+    }
+    resolve_env_decision_runtime()
+}
+
+/// Single-source resolver shared across NeoMind subsystems (`neomind-rules`,
+/// `neomind-ai-agent`, `neomind-messages`, skill rerank, injection guard): checks
+/// the in-process instance manager first, then falls back to `NEOMIND_SYSTEMONE_ENDPOINT`.
+pub fn resolve_shared_decision_runtime() -> Option<std::sync::Arc<dyn DecisionRuntime>> {
+    if !neomind_core::decision::is_systemone_globally_enabled()
+        || neomind_core::decision::is_decision_runtime_detached()
+    {
+        return None;
+    }
+    peek_configured_decision_runtime()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,6 +993,7 @@ mod tests {
             abstain_below: None,
             set_size: None,
             timeout_ms: None,
+            meta: neomind_core::decision::DecisionRequestMeta::default(),
         };
 
         let resp = client.decide(req).await.unwrap();
@@ -790,6 +1045,7 @@ mod tests {
                 abstain_below: None,
                 set_size: None,
                 timeout_ms: None,
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
             })
             .await
             .unwrap();
@@ -818,6 +1074,7 @@ mod tests {
                 abstain_below: None,
                 set_size: None,
                 timeout_ms: None,
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
             })
             .await
             .unwrap_err();
@@ -945,6 +1202,7 @@ mod tests {
                 abstain_below: None,
                 set_size: None,
                 timeout_ms: None,
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
             })
             .await
             .unwrap();
@@ -994,6 +1252,7 @@ mod tests {
                 abstain_below: None,
                 set_size: None,
                 timeout_ms: None,
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
             })
             .await
             .unwrap();
@@ -1114,6 +1373,7 @@ mod tests {
             abstain_below: Some(0.2),
             set_size: Some(2),
             timeout_ms: None,
+            meta: neomind_core::decision::DecisionRequestMeta::default(),
         };
         let resp = client.decide(req).await.unwrap();
         let raw_req = rx.await.unwrap();
@@ -1165,5 +1425,272 @@ mod tests {
             }
         });
         assert!(!parse_props_is_rknn3(&llama_props));
+    }
+
+    #[tokio::test]
+    async fn nemotron_proactively_rewrites_noul_criteria_to_true_false() {
+        let resp_body =
+            r#"{"model":"nemotron-dec","answers":{"q":{"type":"noul","noul":0.91}}}"#.to_string();
+        let (endpoint, rx) = spawn_mock_server("200 OK", resp_body).await;
+        let cfg = SystemOneConfig::new(endpoint, "NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M");
+        let client = SystemOneClient::new(cfg).unwrap();
+        let mut crit = IndexMap::new();
+        crit.insert("yes".to_string(), "is critical".to_string());
+        crit.insert("no".to_string(), "not critical".to_string());
+        let mut qs = IndexMap::new();
+        qs.insert(
+            "q".to_string(),
+            DecisionQuestion::Noul {
+                instructions: "Critical?".to_string(),
+                criteria: Some(crit),
+            },
+        );
+        let resp = client
+            .decide(DecisionRequest {
+                model: None,
+                state: serde_json::json!({"msg": "gas leak"}),
+                questions: qs,
+                images: vec![],
+                temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
+                timeout_ms: Some(5000),
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
+            })
+            .await
+            .unwrap();
+        let req_raw = rx.await.unwrap();
+        let body_str = req_raw.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed: serde_json::Value = serde_json::from_str(body_str).unwrap();
+        let sent_crit = parsed["questions"]["q"]["criteria"].as_object().unwrap();
+        assert!(sent_crit.contains_key("true"));
+        assert!(sent_crit.contains_key("false"));
+        assert!(!sent_crit.contains_key("yes"));
+        assert!(!sent_crit.contains_key("no"));
+        assert!(matches!(
+            resp.answers.get("q"),
+            Some(DecisionAnswer::Noul { noul }) if (*noul - 0.91).abs() < 1e-4
+        ));
+    }
+
+    #[tokio::test]
+    async fn http_400_bool_criteria_triggers_single_transparent_retry_and_caches_flag() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_srv = hit_count.clone();
+        let seen_bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_srv = seen_bodies.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = req_text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                let has_yes = body.contains("\"yes\"");
+                seen_srv.lock().unwrap().push(body);
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let (status, resp_body) = if has_yes {
+                    (
+                        "HTTP/1.1 400 Bad Request",
+                        r#"{"error":{"code":400,"message":"questions.q: \"criteria\" may only describe \"false\" and \"true\""}}"#,
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 200 OK",
+                        r#"{"model":"strict-dec","answers":{"q":{"type":"noul","noul":0.84}}}"#,
+                    )
+                };
+                let reply = format!(
+                    "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+            }
+        });
+        let cfg = SystemOneConfig::new(format!("http://{addr}"), "custom-decision-8b");
+        let client = SystemOneClient::new(cfg).unwrap();
+        let make_req = || {
+            let mut crit = IndexMap::new();
+            crit.insert("yes".to_string(), "yes desc".to_string());
+            crit.insert("no".to_string(), "no desc".to_string());
+            let mut qs = IndexMap::new();
+            qs.insert(
+                "q".to_string(),
+                DecisionQuestion::Noul {
+                    instructions: "Check?".to_string(),
+                    criteria: Some(crit),
+                },
+            );
+            DecisionRequest {
+                model: None,
+                state: serde_json::json!({"ok": false}),
+                questions: qs,
+                images: vec![],
+                temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
+                timeout_ms: Some(5000),
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
+            }
+        };
+        let r1 = client.decide(make_req()).await.unwrap();
+        assert!(
+            matches!(r1.answers.get("q"), Some(DecisionAnswer::Noul { noul }) if (*noul - 0.84).abs() < 1e-4)
+        );
+        assert_eq!(
+            hit_count.load(Ordering::SeqCst),
+            2,
+            "first call retries once"
+        );
+        let r2 = client.decide(make_req()).await.unwrap();
+        assert!(
+            matches!(r2.answers.get("q"), Some(DecisionAnswer::Noul { noul }) if (*noul - 0.84).abs() < 1e-4)
+        );
+        assert_eq!(
+            hit_count.load(Ordering::SeqCst),
+            3,
+            "second call uses cached flag directly with 1 request"
+        );
+        let bodies = seen_bodies.lock().unwrap();
+        assert!(bodies[0].contains("\"yes\""));
+        assert!(bodies[1].contains("\"true\""));
+        assert!(bodies[2].contains("\"true\""));
+    }
+
+    #[tokio::test]
+    async fn vlx_model_proactively_uses_images_field_without_files() {
+        let resp_body =
+            r#"{"model":"vlx-decide-1.0-2b","answers":{"q":{"type":"noul","noul":0.73}}}"#
+                .to_string();
+        let (endpoint, rx) = spawn_mock_server("200 OK", resp_body).await;
+        let cfg = SystemOneConfig::new(endpoint, "omlab/VLX-Decide-1.0-2B");
+        let client = SystemOneClient::new(cfg).unwrap();
+        let mut qs = IndexMap::new();
+        qs.insert(
+            "q".to_string(),
+            DecisionQuestion::Noul {
+                instructions: "Anomaly?".to_string(),
+                criteria: None,
+            },
+        );
+        let resp = client
+            .decide(DecisionRequest {
+                model: None,
+                state: serde_json::json!({"cam": "front"}),
+                questions: qs,
+                images: vec![DecisionImage {
+                    mime_type: "image/jpeg".to_string(),
+                    data: "AQID".to_string(),
+                }],
+                temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
+                timeout_ms: Some(5000),
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
+            })
+            .await
+            .unwrap();
+        let req_raw = rx.await.unwrap();
+        let body_str = req_raw.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed: serde_json::Value = serde_json::from_str(body_str).unwrap();
+        assert!(
+            parsed.get("files").is_none(),
+            "must not send files alongside images"
+        );
+        assert_eq!(parsed["images"].as_array().unwrap().len(), 1);
+        assert!(matches!(
+            resp.answers.get("q"),
+            Some(DecisionAnswer::Noul { noul }) if (*noul - 0.73).abs() < 1e-4
+        ));
+    }
+
+    #[tokio::test]
+    async fn http_422_files_rejection_retries_once_with_images_and_caches_flag() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_srv = hit_count.clone();
+        let seen_bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_srv = seen_bodies.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = req_text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                let has_files = body.contains("\"files\"");
+                seen_srv.lock().unwrap().push(body);
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let (status, resp_body) = if has_files {
+                    (
+                        "HTTP/1.1 422 Unprocessable Entity",
+                        r#"{"detail":[{"type":"extra_forbidden","loc":["body","files"],"msg":"Extra inputs are not permitted"}]}"#,
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 200 OK",
+                        r#"{"model":"py-decider","answers":{"q":{"type":"noul","noul":0.66}}}"#,
+                    )
+                };
+                let reply = format!(
+                    "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+            }
+        });
+        let cfg = SystemOneConfig::new(format!("http://{addr}"), "custom-python-decider");
+        let client = SystemOneClient::new(cfg).unwrap();
+        let make_req = || {
+            let mut qs = IndexMap::new();
+            qs.insert(
+                "q".to_string(),
+                DecisionQuestion::Noul {
+                    instructions: "Leak?".to_string(),
+                    criteria: None,
+                },
+            );
+            DecisionRequest {
+                model: None,
+                state: serde_json::json!({}),
+                questions: qs,
+                images: vec![DecisionImage {
+                    mime_type: "image/jpeg".to_string(),
+                    data: "AQID".to_string(),
+                }],
+                temperature: None,
+                score_readout: None,
+                abstain_below: None,
+                set_size: None,
+                timeout_ms: Some(5000),
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
+            }
+        };
+        let r1 = client.decide(make_req()).await.unwrap();
+        assert!(
+            matches!(r1.answers.get("q"), Some(DecisionAnswer::Noul { noul }) if (*noul - 0.66).abs() < 1e-4)
+        );
+        assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+        let r2 = client.decide(make_req()).await.unwrap();
+        assert!(
+            matches!(r2.answers.get("q"), Some(DecisionAnswer::Noul { noul }) if (*noul - 0.66).abs() < 1e-4)
+        );
+        assert_eq!(hit_count.load(Ordering::SeqCst), 3);
+        let bodies = seen_bodies.lock().unwrap();
+        assert!(bodies[0].contains("\"files\""));
+        assert!(bodies[1].contains("\"images\"") && !bodies[1].contains("\"files\""));
+        assert!(bodies[2].contains("\"images\"") && !bodies[2].contains("\"files\""));
     }
 }

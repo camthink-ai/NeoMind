@@ -500,6 +500,62 @@ pub enum LlmCommand {
         #[arg(required = true)]
         id: String,
     },
+    /// Check whether a System One (`/v1/systemone`) decision model is installed and ready.
+    ///
+    /// Always succeeds cleanly (`available: true | false`) even when no decision model
+    /// is installed. Check this before running `neomind llm decide`.
+    ///
+    /// Example: `neomind llm decision-status`
+    #[command(name = "decision-status")]
+    DecisionStatus {},
+    /// Run a fast System One (`/v1/systemone`) classification, yes/no, score, or batch decision.
+    ///
+    /// Requires an installed & enabled decision model (returns `SYSTEMONE_NOT_CONFIGURED`
+    /// cleanly when absent).
+    ///
+    /// Examples:
+    ///   `neomind llm decide --state "temp=-4.2C threshold=-12C" --noul "Is temperature over threshold?"`
+    ///   `neomind llm decide --state "temp=-4.2C" --choice "Risk level" --options low,medium,high`
+    ///   `neomind llm decide --state "sensor log" --questions '{"alert":{"type":"noul","instructions":"breach?"}}'`
+    ///   `neomind llm decide --batch '[{"id":"a","state":"temp=90","questions":{"hot":{"type":"noul","instructions":"over 80?"}}}]'`
+    Decide {
+        /// Input state (plain text or JSON object/array; optional when --image or --batch is used).
+        #[arg(long)]
+        state: Option<String>,
+        /// Shorthand yes/no (`noul`) question instruction.
+        #[arg(long)]
+        noul: Option<String>,
+        /// Shorthand single-choice (`choice`) question instruction (pair with --options).
+        #[arg(long)]
+        choice: Option<String>,
+        /// Comma-separated options for `--choice` (e.g. `low,medium,high`).
+        #[arg(long)]
+        options: Option<String>,
+        /// Shorthand numeric score (`score`) question instruction (pair with --min/--max).
+        #[arg(long)]
+        score: Option<String>,
+        /// Minimum integer for `--score` (default: 1).
+        #[arg(long, default_value_t = 1)]
+        min: i32,
+        /// Maximum integer for `--score` (default: 5).
+        #[arg(long, default_value_t = 5)]
+        max: i32,
+        /// Full `/v1/systemone` questions JSON map (or `@path/to/questions.json`).
+        #[arg(long)]
+        questions: Option<String>,
+        /// Batch items JSON array (or `@path/to/batch.json`) forwarded to `POST /api/llm/decision/batch`.
+        #[arg(long)]
+        batch: Option<String>,
+        /// Bounded batch concurrency (`1..=8`, default `4`).
+        #[arg(long)]
+        concurrency: Option<usize>,
+        /// Optional image attachment(s): local file path or `data:image/...` URL (repeatable).
+        #[arg(long = "image")]
+        images: Vec<String>,
+        /// Optional explicit decision backend instance ID.
+        #[arg(long)]
+        backend: Option<String>,
+    },
 }
 
 /// Extension subcommands.
@@ -1970,23 +2026,27 @@ pub enum AgentCommand {
         /// Output contract (JSON array) — fields published as ai:{id}:{field}
         /// data sources. Required for structured mode; optional ride-along for
         /// free/focused (published in a post-run step).
+        /// Supports typed fields (`"type":"boolean"`, `"type":"enum","values":["low","medium","high"]`,
+        /// `"type":"number"`, `"type":"text"`, or canonical `"field_type":{...}`). Pure
+        /// boolean/enum schemas automatically accelerate via System One when installed.
         /// To write an output field back onto a device as a virtual AI metric
         /// (`source: "ai"`), add `"write_targets"` on that field:
-        /// Example: --output-schema '[{"name":"risk_score","description":"0-100","write_targets":[{"target":{"kind":"device","device_id":"sensor-001"},"metric":"heat_risk_index","unit":"pts"}]},{"name":"status","field_type":{"type":"enum","values":["正常","异常"]}}]'
+        /// Example: --output-schema '[{"name":"risk_level","type":"enum","values":["low","medium","high"],"description":"Thermal risk","write_targets":[{"target":{"kind":"device","device_id":"sensor-001"},"metric":"ai_risk_level"}]},{"name":"is_alert","type":"boolean","description":"True on breach"}]'
         #[arg(long)]
         output_schema: Option<String>,
         /// Memory axis: "tool" (judged fresh each run) | "assistant" (carries
         /// recent history). Omit to derive from the mode.
         #[arg(long)]
         memory_mode: Option<String>,
-        /// Notification routing (JSON). v1 (default): {"channels":["name"],"on":"failure|always|judgment"}.
+        /// Notification routing (JSON). v1 shorthand: {"channels":["name"],"on":"failure|always|alert|judgment"}.
         ///   failure (default): only when the run failed — silence is health
-        ///   always: every run
+        ///   always: every run (daily briefs / summaries)
+        ///   alert: ONLY when alert/anomaly criteria are met (conditional alerts & --commands)
         ///   judgment: send nothing on the agent's behalf; it decides in its own
-        ///     prompt whether to speak (use for "only tell me if it matters")
+        ///     prompt whether to speak (requires tools; conflicts with --no-tools)
         /// v2 (clean-slate, additive): {"channels":["name"],"on_complete":true,"on_alert":false,"on_failure":true}.
         /// Do not mix `on` with on_complete/on_alert/on_failure.
-        /// Example: --notify '{"channels":["IM"],"on":"always"}' (use exact channel names from `neomind message channel-list`; never invent placeholders like "feishu:main" or "telegram:main")
+        /// Example: --notify '{"channels":["ops-hook"],"on":"alert"}' (use exact channel names from `neomind message channel-list`; never invent placeholders like "feishu:main" or "telegram:main")
         #[arg(long)]
         notify: Option<String>,
         /// Disable all tools (text-only single-pass). Conflicts with --allowed-tools
@@ -2078,7 +2138,7 @@ pub enum AgentCommand {
         /// New memory axis: "tool" | "assistant".
         #[arg(long)]
         memory_mode: Option<String>,
-        /// New notification routing (JSON): v1 {"channels":[...],"on":"failure|always|judgment"}
+        /// New notification routing (JSON): v1 {"channels":[...],"on":"alert|failure|always|judgment"}
         /// or v2 {"channels":[...],"on_complete":bool,"on_alert":bool,"on_failure":bool}.
         /// `judgment` routes nothing and lets the task decide whether to speak.
         #[arg(long)]

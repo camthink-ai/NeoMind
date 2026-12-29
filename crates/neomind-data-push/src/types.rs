@@ -125,21 +125,46 @@ pub struct DataSourceFilter {
 impl DataSourceFilter {
     /// Check if a data source ID matches any of the configured patterns.
     pub fn matches(&self, source_id: &str) -> bool {
-        if self.source_patterns.is_empty() {
+        if self.source_patterns.is_empty()
+            || self.source_patterns.iter().all(|p| p.trim().is_empty())
+        {
             return true;
         }
+        const NAMESPACES: &[&str] = &["device:", "extension:", "transform:", "ai:", "system:"];
         self.source_patterns.iter().any(|pattern| {
-            if pattern == "*" {
+            let p = pattern.trim();
+            if p.is_empty() {
+                return false;
+            }
+            if p == "*" {
                 return true;
             }
             // Trailing wildcard: "device:sensor:*" matches "device:sensor:temperature".
             // Without this the literal '*' fails starts_with and the filter
             // silently matches nothing — a very common user/AI expectation.
-            if let Some(prefix) = pattern.strip_suffix('*') {
-                source_id.starts_with(prefix)
-            } else {
-                source_id.starts_with(pattern) || source_id == pattern
+            if let Some(prefix) = p.strip_suffix('*') {
+                if !prefix.contains(':') {
+                    return source_id.starts_with(prefix)
+                        || NAMESPACES
+                            .iter()
+                            .any(|ns| source_id.starts_with(&format!("{ns}{prefix}")));
+                }
+                return source_id.starts_with(prefix);
             }
+            // Bare resource ID without namespace prefix (e.g. `--sources cold-b2`):
+            // match exact `device:cold-b2:...` (plus extension/transform/ai/system) without
+            // accidentally matching sibling IDs like `cold-b20`.
+            if !p.contains(':') {
+                if source_id == p {
+                    return true;
+                }
+                return NAMESPACES
+                    .iter()
+                    .any(|ns| source_id.starts_with(&format!("{ns}{p}:")));
+            }
+            source_id == p
+                || (p.ends_with(':') && source_id.starts_with(p))
+                || (!p.ends_with(':') && source_id.starts_with(&format!("{p}:")))
         })
     }
 }

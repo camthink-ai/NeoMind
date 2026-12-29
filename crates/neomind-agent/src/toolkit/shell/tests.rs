@@ -5278,4 +5278,25 @@ mod p0_2_envelope_help_session_tests {
             Some("http://127.0.0.1:28888/api")
         );
     }
+
+    #[test]
+    fn recovery_hint_redirects_operation_delete_and_device_control_delete() {
+        let op_hint = ShellTool::recovery_hint(
+            "neomind operation delete --help",
+            "",
+            "error: unrecognized subcommand 'delete'",
+        )
+        .expect("operation delete hint");
+        assert!(
+            op_hint.contains("neomind <device|rule|agent|dashboard|transform|message> delete <ID>")
+        );
+
+        let ctrl_hint = ShellTool::recovery_hint(
+            "neomind device control temp-clean-del-en delete --param device_id=temp-clean-del-en",
+            "",
+            "API error (400): command 'delete' not found",
+        )
+        .expect("device control delete hint");
+        assert!(ctrl_hint.contains("neomind device delete <ID>"));
+    }
 }

@@ -612,26 +612,101 @@ impl Tool for SkillTool {
                     .as_str()
                     .or_else(|| args["id"].as_str())
                     .unwrap_or("");
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| (n as usize).clamp(1, 10))
+                    .unwrap_or(3);
 
-                let registry_guard = self.registry.read().await;
+                let (mut results, skill_snapshots, candidates, top1_exact, top1_score, top2_score) = {
+                    let registry_guard = self.registry.read().await;
+                    let all: Vec<&skills::Skill> = registry_guard.list();
+                    let corpus: Vec<String> = all
+                        .iter()
+                        .copied()
+                        .map(skills::matcher::searchable_text)
+                        .collect();
+                    let index = skills::bm25::Bm25Index::build(corpus);
+                    let query_tokens = skills::bm25::tokenize(query);
 
-                // Score all skills against the query (shared with `load` fuzzy
-                // resolution). BM25 (IDF-weighted) rides on top of the flat
-                // signals so rare-term hits rank correctly in production.
-                let all: Vec<&skills::Skill> = registry_guard.list();
-                let corpus: Vec<String> = all
-                    .iter()
-                    .copied()
-                    .map(skills::matcher::searchable_text)
-                    .collect();
-                let index = skills::bm25::Bm25Index::build(corpus);
-                let query_tokens = skills::bm25::tokenize(query);
+                    let mut results: Vec<(String, ScoreBreakdown)> = Vec::new();
+                    let mut score_map: std::collections::HashMap<String, f32> =
+                        std::collections::HashMap::new();
+                    let mut snapshots: std::collections::HashMap<
+                        String,
+                        (skills::types::SkillOrigin, String, String),
+                    > = std::collections::HashMap::new();
+                    for (i, skill) in all.iter().copied().enumerate() {
+                        let b = Self::score_with_bm25_parts(skill, query, &index, i, &query_tokens);
+                        snapshots.insert(
+                            skill.metadata.id.clone(),
+                            (
+                                skill.metadata.origin.clone(),
+                                Self::purpose_of(skill),
+                                Self::boundary_brief(skill),
+                            ),
+                        );
+                        if b.total > 0.0 {
+                            score_map.insert(skill.metadata.id.clone(), b.total);
+                            results.push((skill.metadata.id.clone(), b));
+                        }
+                    }
+                    // Stable total order: score desc, then id asc.
+                    results.sort_by(|a, b| {
+                        b.1.total
+                            .partial_cmp(&a.1.total)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.0.cmp(&b.0))
+                    });
+                    let q_lower = query.trim().to_ascii_lowercase();
+                    let top1_exact = results.first().is_some_and(|(id, _)| {
+                        id.eq_ignore_ascii_case(&q_lower)
+                            || all.iter().find(|s| s.metadata.id == *id).is_some_and(|s| {
+                                s.metadata
+                                    .aliases
+                                    .iter()
+                                    .any(|a| a.eq_ignore_ascii_case(&q_lower))
+                            })
+                    });
+                    let top1_score = results.first().map(|(_, b)| b.total).unwrap_or(0.0);
+                    let top2_score = results.get(1).map(|(_, b)| b.total);
+                    let candidates: Vec<skills::SkillCandidate> = all
+                        .iter()
+                        .copied()
+                        .filter(|skill| {
+                            !skill.metadata.anti_triggers.keywords.iter().any(|kw| {
+                                let k = kw.trim().to_ascii_lowercase();
+                                !k.is_empty() && q_lower.contains(&k)
+                            })
+                        })
+                        .map(|skill| {
+                            let s1 = score_map.get(&skill.metadata.id).copied().unwrap_or(0.0);
+                            skills::SkillCandidate::from_skill(skill, s1)
+                        })
+                        .collect();
+                    (
+                        results, snapshots, candidates, top1_exact, top1_score, top2_score,
+                    )
+                };
 
-                let mut results: Vec<(String, ScoreBreakdown)> = Vec::new();
-                for (i, skill) in all.iter().copied().enumerate() {
-                    let b = Self::score_with_bm25_parts(skill, query, &index, i, &query_tokens);
-                    if b.total > 0.0 {
-                        results.push((skill.metadata.id.clone(), b));
+                let stage1_hits = results.len();
+                let rerank = skills::rerank_skills_if_needed(
+                    query,
+                    &candidates,
+                    top1_exact,
+                    top1_score,
+                    top2_score,
+                    stage1_hits,
+                )
+                .await;
+
+                let mut sysone_probs: std::collections::HashMap<String, f32> =
+                    std::collections::HashMap::new();
+                if rerank.applied {
+                    results.clear();
+                    for hit in rerank.hits {
+                        sysone_probs.insert(hit.id.clone(), hit.probability);
+                        results.push((hit.id, ScoreBreakdown::default()));
                     }
                 }
 
@@ -640,6 +715,8 @@ impl Tool for SkillTool {
                         target: "neomind::skills",
                         query = %query,
                         found = false,
+                        sysone_invoked = rerank.invoked,
+                        sysone_applied = rerank.applied,
                         "skill_search"
                     );
                     // A successful search may have no matches. Do not return
@@ -660,56 +737,47 @@ impl Tool for SkillTool {
                         }
                     })))
                 } else {
-                    // Stable total order: score desc, then id asc — the same
-                    // query + registry must produce the same ranking across
-                    // calls and process restarts (HashMap order is not order).
-                    results.sort_by(|a, b| {
-                        b.1.total
-                            .partial_cmp(&a.1.total)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                            .then_with(|| a.0.cmp(&b.0))
-                    });
-                    // Default 3 candidates ("limit" widens to at most 10 for
-                    // browsing a large custom-skill registry).
-                    let limit = args
-                        .get("limit")
-                        .and_then(|v| v.as_u64())
-                        .map(|n| (n as usize).clamp(1, 10))
-                        .unwrap_or(3);
-                    // Diagnostics (no guide bodies): query + ranked composition
-                    // of every returned candidate, so a failure can be traced
-                    // back to "why was this retrieved" from the log alone.
                     let ranked_brief: Vec<String> = results
                         .iter()
                         .take(limit)
-                        .map(|(id, b)| format!("{id} {}", b.brief()))
+                        .map(|(id, b)| {
+                            if let Some(p) = sysone_probs.get(id) {
+                                format!("{id} sysone_p={p:.2}")
+                            } else {
+                                format!("{id} {}", b.brief())
+                            }
+                        })
                         .collect();
                     tracing::info!(
                         target: "neomind::skills",
                         query = %query,
                         found = true,
                         candidates = ?ranked_brief,
+                        sysone_invoked = rerank.invoked,
+                        sysone_applied = rerank.applied,
                         "skill_search"
                     );
                     let total = results.len();
                     let has_user_match = results.iter().take(limit).any(|(id, _)| {
-                        all.iter()
-                            .find(|s| s.metadata.id == *id)
-                            .is_some_and(|s| s.metadata.origin == skills::types::SkillOrigin::User)
+                        skill_snapshots
+                            .get(id)
+                            .is_some_and(|(o, _, _)| *o == skills::types::SkillOrigin::User)
                     });
                     let matches: Vec<serde_json::Value> = results
                         .iter()
                         .take(limit)
-                        .map(|(id, _)| {
-                            let s = all
-                                .iter()
-                                .find(|s| s.metadata.id == *id)
-                                .expect("result id comes from the registry list");
-                            serde_json::json!({
+                        .filter_map(|(id, _)| {
+                            let (_, purpose, boundary) = skill_snapshots.get(id)?;
+                            let mut item = serde_json::json!({
                                 "id": id,
-                                "purpose": Self::purpose_of(s),
-                                "boundary": Self::boundary_brief(s),
-                            })
+                                "purpose": purpose,
+                                "boundary": boundary,
+                            });
+                            if let Some(p) = sysone_probs.get(id) {
+                                item["sysone_p"] =
+                                    serde_json::json!((*p * 1000.0).round() / 1000.0);
+                            }
+                            Some(item)
                         })
                         .collect();
                     Ok(ToolOutput::success(serde_json::json!({

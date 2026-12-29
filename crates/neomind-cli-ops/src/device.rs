@@ -1894,9 +1894,39 @@ pub async fn control_device(
                 || msg.contains("not found in template")
                 || msg.contains("Unknown command")
                 || msg.contains("no commands");
+            let cmd_lower = command.trim().to_ascii_lowercase();
+            let looks_like_telemetry = matches!(
+                cmd_lower.as_str(),
+                "report"
+                    | "telemetry"
+                    | "push"
+                    | "upload"
+                    | "ingest"
+                    | "publish"
+                    | "send_data"
+                    | "write"
+                    | "write_metric"
+            );
             if is_unknown_cmd && !msg.contains("write-metric") {
+                if looks_like_telemetry {
+                    anyhow::anyhow!(
+                        "{msg}\nHint: 'device control' is ONLY for downlink device commands (check supported commands with 'neomind device get {id} --commands'). To report/push telemetry data to a device, use 'neomind device write-metric {id} --data '{{\"temp\":25}}'' (or HTTP POST to 'neomind device webhook-url {id}' for webhook devices)."
+                    )
+                } else {
+                    anyhow::anyhow!(
+                        "{msg}\nHint: inspect supported downlink commands and parameter names with 'neomind device get {id} --commands'. NEVER call 'device write-metric' as a fallback for a failed control command — write-metric only overwrites server-side stored telemetry and does NOT actuate hardware."
+                    )
+                }
+            } else if !msg.contains("device get")
+                && (msg.contains("400")
+                    || msg.contains("422")
+                    || msg.to_ascii_lowercase().contains("parameter")
+                    || msg.to_ascii_lowercase().contains("invalid")
+                    || msg.to_ascii_lowercase().contains("missing")
+                    || msg.to_ascii_lowercase().contains("schema"))
+            {
                 anyhow::anyhow!(
-                    "{msg}\nHint: 'device control' is ONLY for downlink device commands (check supported commands with 'neomind device get {id} --commands'). To report/push telemetry data to a device, use 'neomind device write-metric {id} --data '{{\"temp\":25}}'' (or HTTP POST to 'neomind device webhook-url {id}' for webhook devices)."
+                    "{msg}\nHint: check exact command parameters via 'neomind device get {id} --commands' and retry with valid downlink parameters (never overwrite stored sensor metrics as a fallback)."
                 )
             } else {
                 e

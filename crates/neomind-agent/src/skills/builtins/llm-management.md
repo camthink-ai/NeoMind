@@ -13,7 +13,7 @@ triggers:
   keywords: [llm, LLM, 大模型, 语言模型, model, 模型, backend, 后端, ollama, openai, qwen, gpt, deepseek, llama, multimodal, 多模态, vision model, 视觉模型, llm create, llm list, llm activate, llm test, default backend, activate backend, switch backend, change model, api key, 端点, endpoint]
   tool_target:
     - tool: llm
-      actions: [list, get, models, create, update, delete, activate, test]
+      actions: [list, get, models, create, update, delete, activate, test, decision-status, decide]
 anti_triggers:
   keywords: [device, 设备, rule, 规则, dashboard, 仪表盘, widget develop, extension develop]
 ---
@@ -36,6 +36,8 @@ Stopping a model is intentional state; do not silently restart it. Load provider
 | `neomind llm delete <id>` | Delete an LLM backend |
 | `neomind llm activate <id>` | Activate a backend (set as default) |
 | `neomind llm test <id>` | Test LLM backend connection |
+| `neomind llm decision-status` | Check whether an optional System One decision model is installed (`available: true/false`) |
+| `neomind llm decide` | Run fast yes/no, choice, score, or batch System One decisions (only when available) |
 
 ## Detailed reference
 Use skill(action="load", id="llm-management", section="<exact returned title>") only for the needed detail. Section titles are returned with this overview.

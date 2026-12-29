@@ -1,5 +1,5 @@
 /** system api — split from api.ts 2026-09. */
-import type { SearchResult, SearchSuggestion } from '@/types'
+import type { SearchResult, SearchSuggestion, SystemOneStatsResponse } from '@/types'
 import { fetchAPI, getApiBase, getApiKey, tokenManager } from "./client"
 import type { ServerUpgradeCheck, ServerUpgradeStatus } from "./types"
 
@@ -45,6 +45,14 @@ export const systemApi = {
     };
   }>('/stats/system'),
   getRuleStats: () => fetchAPI<{ stats: { total_rules: number; enabled_rules: number; disabled_rules: number; by_type: Record<string, number> } }>('/stats/rules'),
+  /** GET /api/stats/systemone — decision runtime capabilities, 10-pillar config, gateway, and telemetry. */
+  getSystemOneStats: () => fetchAPI<SystemOneStatsResponse>('/stats/systemone'),
+  /** PUT /api/stats/systemone — hot-toggle global switch, pillar overrides, CB reset, or digest flush. */
+  updateSystemOnePolicy: (body: import('@/types').SystemOnePolicyUpdate) =>
+    fetchAPI<SystemOneStatsResponse>('/stats/systemone', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   /**
    * Recompute the data-directory footprint on demand. The walk is expensive
    * on big data dirs, so this is only wired to the About tab's manual

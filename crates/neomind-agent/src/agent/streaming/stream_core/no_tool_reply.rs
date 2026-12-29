@@ -280,7 +280,6 @@ pub(super) fn run_no_tool_reply<'a>(
                             false
                         }
                         super::super::turn_policy::StopGatePrecheck::NeedsClassifier => {
-                            let gate_started = std::time::Instant::now();
                             let gate_input =
                                 super::super::turn_policy::format_semantic_stop_gate_input_with_outcome(
                                     &rt.user_message,
@@ -288,47 +287,12 @@ pub(super) fn run_no_tool_reply<'a>(
                                     &rt.successful_mutations,
                                     rt.has_unrecovered_tool_failure,
                                 );
-                            match tokio::time::timeout(
-                                std::time::Duration::from_secs(5),
-                                rt.llm_interface.classify_plain_short_with_grammar(
-                                    super::super::turn_policy::SEMANTIC_STOP_GATE_SYSTEM_PROMPT,
-                                    gate_input,
-                                    8,
-                                    Some("root ::= \"STUB\" | \"DONE\""),
-                                ),
+                            super::super::stop_gate_sysone::evaluate_semantic_stop_gate(
+                                &rt.llm_interface,
+                                gate_input,
+                                rt.tool_iteration_count + 1,
                             )
                             .await
-                            {
-                                Ok(Ok(raw_label)) => {
-                                    let is_stub =
-                                        super::super::turn_policy::parse_semantic_stop_gate_verdict(
-                                            &raw_label,
-                                        );
-                                    tracing::info!(
-                                        round = rt.tool_iteration_count + 1,
-                                        verdict = if is_stub { "STUB" } else { "DONE" },
-                                        raw = %raw_label.trim(),
-                                        elapsed_ms = gate_started.elapsed().as_millis() as u64,
-                                        "Semantic stop gate verdict"
-                                    );
-                                    is_stub
-                                }
-                                Ok(Err(e)) => {
-                                    tracing::warn!(
-                                        round = rt.tool_iteration_count + 1,
-                                        error = %e,
-                                        "Semantic stop gate classifier failed — failing open"
-                                    );
-                                    false
-                                }
-                                Err(_) => {
-                                    tracing::warn!(
-                                        round = rt.tool_iteration_count + 1,
-                                        "Semantic stop gate classifier timed out — failing open"
-                                    );
-                                    false
-                                }
-                            }
                         }
                     }
                 } else {

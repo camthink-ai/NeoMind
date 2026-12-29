@@ -47,7 +47,8 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
     user_message: &str,
     conversation_summary: Option<String>,
     summary_up_to_index: Option<u64>,
-    _call_site_turn: u64,
+    call_site_turn: u64,
+    synthetic_continuation: bool,
 ) -> (super::super::context::TurnContext, Option<String>) {
     let max_ctx_for_turn = llm_interface.max_context_length().await;
     let token_opts = crate::agent::tokenizer::MessageTokenOptions {
@@ -55,7 +56,146 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
         native_tool_calls: llm_interface.is_rknn3_append_only().await,
     };
     let obs_mask_abs_cap = llm_interface.obs_mask_abs_cap().await;
-    let is_continue_phrase = crate::agent::task_continuity::is_continuation_phrase(user_message);
+    let mut is_continue_phrase =
+        crate::agent::task_continuity::is_continuation_phrase(user_message);
+
+    // Pillar J: Stage-2 semantic confirmation/cancel/rerun/continuation state machine.
+    // Never hold the state lock across HTTP `.await`.
+    let confirm_verdict = {
+        let cfg = crate::agent::task_continuity::confirm_sysone::ConfirmIntentConfig::from_env();
+        if cfg.mode == crate::agent::task_continuity::confirm_sysone::ConfirmIntentMode::Off {
+            neomind_core::decision::record_decision_skip("confirm_intent", "mode_off");
+            None
+        } else {
+            let pending = {
+                let state = internal_state.read().await;
+                let direct =
+                    crate::agent::task_continuity::confirm_sysone::detect_pending_confirm_for_sysone(
+                        &state.task_state,
+                        user_message,
+                        call_site_turn,
+                        synthetic_continuation,
+                    );
+                if direct.is_some() || synthetic_continuation || user_message.trim().is_empty() {
+                    direct
+                } else {
+                    let trimmed = user_message.trim();
+                    let has_trailing_user = state
+                        .memory
+                        .last()
+                        .is_some_and(|m| m.role == "user" && m.content.as_ref() == user_message);
+                    let prior_len = state
+                        .memory
+                        .len()
+                        .saturating_sub(usize::from(has_trailing_user));
+                    let prev_user_entry = state.memory[..prior_len]
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(_, m)| m.role == "user");
+                    if let Some((prev_idx, prev_msg)) = prev_user_entry {
+                        let prev_text = prev_msg.content.as_ref();
+                        let prev_was_confirmed = state
+                            .task_state
+                            .semantic_bulk_confirm_turn
+                            .as_ref()
+                            .is_some_and(|(t, _)| *t == call_site_turn.saturating_sub(1));
+                        let prev_ok = !prev_was_confirmed
+                            && !super::super::tool_exec::user_input_has_injection_override(
+                                prev_text,
+                            )
+                            && !crate::agent::task_continuity::PendingBulkDelete::is_ack_confirmation(
+                                prev_text,
+                            )
+                            && !crate::agent::task_continuity::PendingBulkDelete::is_cancel_message(
+                                prev_text,
+                            )
+                            && super::super::tool_exec::user_requests_bulk_delete(prev_text);
+                        let cur_ok = !crate::agent::task_continuity::PendingBulkDelete::is_confirm_message(trimmed)
+                            && !crate::agent::task_continuity::PendingBulkDelete::is_cancel_message(trimmed);
+                        if prev_ok
+                            && cur_ok
+                            && let Some(domain) =
+                                crate::agent::task_continuity::infer_unique_bulk_delete_domain(
+                                    prev_text,
+                                )
+                        {
+                            let already_attempted = state.memory[prev_idx + 1..prior_len]
+                                .iter()
+                                .filter(|m| m.role == "assistant")
+                                .filter_map(|m| m.tool_calls.as_ref())
+                                .flatten()
+                                .filter(|tc| crate::tools::resolve_tool_name(&tc.name) == "shell")
+                                .any(|tc| {
+                                    let canonical =
+                                        crate::agent::task_continuity::canonicalize_tool_arguments(
+                                            &tc.name,
+                                            &tc.arguments,
+                                        );
+                                    canonical
+                                        .get("command")
+                                        .and_then(|v| v.as_str())
+                                        .is_some_and(|cmd| {
+                                            super::super::tool_exec::extract_all_neomind_delete_targets(cmd)
+                                                .iter()
+                                                .any(|(d, _)| d == &domain)
+                                        })
+                                });
+                            if !already_attempted {
+                                Some(
+                                    crate::agent::task_continuity::confirm_sysone::PendingConfirmKind::BulkDelete {
+                                        domain,
+                                        targets: Vec::new(),
+                                    },
+                                )
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(pending) = pending {
+                if let Some(runtime) = crate::llm_backends::resolve_shared_decision_runtime() {
+                    let verdict_opt = crate::agent::task_continuity::confirm_sysone::evaluate_confirm_intent_with_runtime(
+                        runtime,
+                        pending,
+                        user_message,
+                        &cfg,
+                    )
+                    .await;
+                    if let Some(mut verdict) = verdict_opt {
+                        if cfg.mode.is_enforcing() {
+                            let mut state = internal_state.write().await;
+                            crate::agent::task_continuity::confirm_sysone::apply_semantic_confirm_verdict(
+                                &mut state.task_state,
+                                &mut verdict,
+                                call_site_turn,
+                            );
+                        }
+                        Some(verdict)
+                    } else {
+                        None
+                    }
+                } else {
+                    neomind_core::decision::record_decision_skip("confirm_intent", "no_runtime");
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+    if confirm_verdict
+        .as_ref()
+        .is_some_and(|v| v.treated_as_continuation)
+    {
+        is_continue_phrase = true;
+    }
 
     let (section, prior_mem_len, continuation_note) = {
         let state = internal_state.read().await;
@@ -106,22 +246,23 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
 
 /// Shared turn-history preparation and dynamic context-window budget calculation
 /// used by both text and multimodal streaming entry points.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::agent::streaming) async fn prepare_turn_history_and_budget(
     llm_interface: &Arc<LlmInterface>,
     internal_state: &Arc<tokio::sync::RwLock<AgentInternalState>>,
     user_message: &str,
     conversation_summary: Option<&str>,
     summary_up_to_index: Option<u64>,
-    turn_context: &super::super::context::TurnContext,
+    turn_context: &mut super::super::context::TurnContext,
     continuation_note: Option<&str>,
+    _synthetic_continuation: bool,
 ) -> std::result::Result<PreparedTurn, AgentEventStream> {
     let state_guard = internal_state.read().await;
     let mut history_messages = state_guard.memory.clone();
     // Album from full memory (incl. current turn) before depth drain / strip.
     let album = crate::agent::session_album::build_session_album(&history_messages);
     // Distill verified optimal trajectory from full uncompacted history on
-    // explicit skill-authoring requests (always cleared on normal turns and when
-    // skills are disabled via env).
+    // explicit skill-authoring requests.
     let distill_prompt = if !crate::skills::disabled_by_env()
         && crate::skills::distill::is_skill_authoring_request(user_message)
     {

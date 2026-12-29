@@ -5,7 +5,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use super::alert::{alert_from_model_text, alert_from_structured_result, evidence_shows_overload};
+use super::alert::{
+    alert_from_model_text, alert_from_structured_result, evidence_shows_overload_for_spec,
+};
 use super::structured::{
     clean_model_response, extract_json_for_fields, project_output_fields,
     structured_system_addon_with_alert,
@@ -20,11 +22,23 @@ pub const LOCAL_BRIEF_BACKEND: &str = "local-brief";
 
 pub struct SinglePassRunner {
     llm: Arc<dyn LlmPort>,
+    decision_resolver: Option<super::patrol_gate::DecisionRuntimeResolver>,
 }
 
 impl SinglePassRunner {
     pub fn new(llm: Arc<dyn LlmPort>) -> Self {
-        Self { llm }
+        Self {
+            llm,
+            decision_resolver: None,
+        }
+    }
+
+    pub fn with_decision_resolver(
+        mut self,
+        resolver: super::patrol_gate::DecisionRuntimeResolver,
+    ) -> Self {
+        self.decision_resolver = Some(resolver);
+        self
     }
 }
 
@@ -70,7 +84,7 @@ impl AgentRunner for SinglePassRunner {
         // needs a real model call for zero-tool briefs.
         if uses_local_template(spec) {
             let brief = compose_local_brief(spec, evidence);
-            let alert = evidence_shows_overload(evidence);
+            let alert = evidence_shows_overload_for_spec(spec, evidence);
             let structured_result = structured_from_text(&brief, spec);
             return Ok(RunOutcome {
                 brief_text: Some(brief.clone()),
@@ -82,7 +96,56 @@ impl AgentRunner for SinglePassRunner {
             });
         }
 
+        // Pre-LLM patrol gate: skip main LLM inference when an alert-only agent's
+        // fresh non-vision telemetry evidence is confidently nominal.
+        let model_hint = self
+            .decision_resolver
+            .as_ref()
+            .and_then(|r| r())
+            .map(|rt| rt.model_name().to_string());
+        let gate_cfg =
+            super::patrol_gate::PatrolGateConfig::from_env_for_model(model_hint.as_deref());
+        if let super::patrol_gate::PatrolGateOutcome::SkipLlmNominal {
+            p_anomaly,
+            latency_ms,
+            model,
+        } = super::patrol_gate::evaluate_patrol_gate(
+            spec,
+            evidence,
+            self.decision_resolver.as_ref(),
+            &gate_cfg,
+        )
+        .await
+        {
+            let msg = format!(
+                "Nominal patrol check (skipped main LLM via {model} in {latency_ms}ms, p_anomaly={p_anomaly:.3})."
+            );
+            return Ok(RunOutcome {
+                brief_text: Some(msg.clone()),
+                conclusion: Some(msg),
+                structured_result: None,
+                alert_criteria_met: false,
+                status_hint: Some(crate::model::ExecutionStatus::Skipped),
+                tool_calls: Vec::new(),
+            });
+        }
+
         let alert_enabled = spec.notify.on_alert || !spec.controlled_actions.is_empty();
+
+        // Optional System One structured fast-path for pure enum/boolean schemas:
+        // silently returns None (0 LLM overhead) when no decision model is installed.
+        if let Some(outcome) = super::structured_sysone::try_structured_sysone(
+            spec,
+            evidence,
+            prior_turns,
+            self.decision_resolver.as_ref(),
+            alert_enabled,
+        )
+        .await
+        {
+            return Ok(outcome);
+        }
+
         let (user, images) = build_evidence_prompt_with_media(&spec.user_prompt, evidence);
         let mut system = if tools_enabled {
             String::from(
@@ -209,4 +272,228 @@ fn compose_local_brief(spec: &AgentSpec, evidence: &EvidenceReport) -> String {
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod patrol_gate_runner_tests {
+    use super::*;
+    use crate::model::{
+        EvidenceItem, InputContract, InputModality, NotifyPolicy, OutputContract, PacingPolicy,
+        TriggerSpec,
+    };
+    use crate::ports::{LlmBackendCapabilities, LlmResponse};
+    use neomind_core::decision::{
+        DecisionAnswer, DecisionCapabilities, DecisionError, DecisionRequest, DecisionResponse,
+        DecisionRuntime, IndexMap, infer_decision_primitives_for_model,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingLlm(AtomicUsize);
+
+    #[async_trait]
+    impl LlmPort for CountingLlm {
+        async fn resolve_backend(
+            &self,
+            _backend_id: Option<&str>,
+        ) -> Result<LlmBackendCapabilities> {
+            Ok(LlmBackendCapabilities {
+                multimodal: false,
+                tools: false,
+                model: "spark".into(),
+            })
+        }
+
+        async fn complete(
+            &self,
+            _request: LlmRequest,
+            _cancel: CancellationToken,
+        ) -> Result<LlmResponse> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(LlmResponse {
+                text: "Anomaly investigated.\nVerdict: criteria met".into(),
+                alert_criteria_met: true,
+                tool_calls: Vec::new(),
+            })
+        }
+    }
+
+    struct StubDecision {
+        p_anomaly: f32,
+        severity: &'static str,
+    }
+
+    #[async_trait]
+    impl DecisionRuntime for StubDecision {
+        async fn decide(
+            &self,
+            _req: DecisionRequest,
+        ) -> std::result::Result<DecisionResponse, DecisionError> {
+            let mut answers = IndexMap::new();
+            answers.insert(
+                "need_investigation".into(),
+                DecisionAnswer::Noul {
+                    noul: self.p_anomaly,
+                },
+            );
+            answers.insert(
+                "severity".into(),
+                DecisionAnswer::Choice {
+                    choice: self.severity.into(),
+                    choices: None,
+                    probabilities: IndexMap::new(),
+                    confidence: None,
+                },
+            );
+            Ok(DecisionResponse {
+                id: Some("r1".into()),
+                model: "d1-2b".into(),
+                answers,
+                usage: None,
+                latency_ms: 4,
+            })
+        }
+        fn capabilities(&self) -> DecisionCapabilities {
+            DecisionCapabilities {
+                decision_only: true,
+                supports_vision: false,
+                max_ctx: Some(4096),
+                primitives: infer_decision_primitives_for_model("d1-2b"),
+            }
+        }
+        fn model_name(&self) -> &str {
+            "d1-2b"
+        }
+    }
+
+    fn patrol_spec() -> AgentSpec {
+        AgentSpec {
+            id: "patrol-1".into(),
+            name: "Freezer Watch".into(),
+            description: None,
+            user_prompt: "Alert if temp > -12C".into(),
+            llm_backend_id: None,
+            preset: None,
+            trigger: TriggerSpec::Interval { every_secs: 300 },
+            pacing: PacingPolicy::default(),
+            input: InputContract::default(),
+            tool_policy: ToolPolicy::Disabled,
+            output: OutputContract::default(),
+            notify: NotifyPolicy {
+                on_alert: true,
+                on_complete: false,
+                ..Default::default()
+            },
+            controlled_actions: Vec::new(),
+            config_version: 1,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    fn fresh_ev(text: &str) -> EvidenceReport {
+        EvidenceReport {
+            items: vec![EvidenceItem {
+                key: "temp".into(),
+                source_id: "device:f1:temp".into(),
+                result_type: InputModality::Text,
+                observed_at: Some(1000),
+                valid_window: None,
+                fetched_at: 1000,
+                quality: EvidenceQuality::Fresh,
+                binding_proof: "ok".into(),
+                detail: Some(EvidenceDetail::Text { text: text.into() }),
+            }],
+            missing_keys: Vec::new(),
+            skip_reason: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn single_pass_skips_llm_on_nominal_and_wakes_on_anomaly() {
+        let llm = Arc::new(CountingLlm(AtomicUsize::new(0)));
+        let nom_runner =
+            SinglePassRunner::new(llm.clone()).with_decision_resolver(Arc::new(|| {
+                Some(Arc::new(StubDecision {
+                    p_anomaly: 0.04,
+                    severity: "normal",
+                }))
+            }));
+        let out_nom = nom_runner
+            .run(
+                &patrol_spec(),
+                &fresh_ev("temp=-18.4C"),
+                "e1",
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out_nom.alert_criteria_met);
+        assert_eq!(
+            out_nom.status_hint,
+            Some(crate::model::ExecutionStatus::Skipped)
+        );
+        assert_eq!(llm.0.load(Ordering::SeqCst), 0);
+
+        let anom_runner =
+            SinglePassRunner::new(llm.clone()).with_decision_resolver(Arc::new(|| {
+                Some(Arc::new(StubDecision {
+                    p_anomaly: 0.88,
+                    severity: "critical",
+                }))
+            }));
+        let out_anom = anom_runner
+            .run(
+                &patrol_spec(),
+                &fresh_ev("temp=+2.0C fault"),
+                "e2",
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out_anom.alert_criteria_met);
+        assert_eq!(llm.0.load(Ordering::SeqCst), 1);
+    }
+
+    fn vision_ev(url: &str) -> EvidenceReport {
+        EvidenceReport {
+            items: vec![EvidenceItem {
+                key: "cam".into(),
+                source_id: "device:cam-1:snapshot".into(),
+                result_type: InputModality::Image,
+                observed_at: Some(1000),
+                valid_window: None,
+                fetched_at: 1000,
+                quality: EvidenceQuality::Fresh,
+                binding_proof: "ok".into(),
+                detail: Some(EvidenceDetail::Vision {
+                    image_source_field: "image".into(),
+                    vision_path: url.into(),
+                }),
+            }],
+            missing_keys: Vec::new(),
+            skip_reason: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn single_pass_vision_evidence_always_wakes_vlm() {
+        let llm = Arc::new(CountingLlm(AtomicUsize::new(0)));
+        let runner = SinglePassRunner::new(llm.clone()).with_decision_resolver(Arc::new(|| {
+            Some(Arc::new(StubDecision {
+                p_anomaly: 0.01,
+                severity: "normal",
+            }))
+        }));
+        let out = runner
+            .run(
+                &patrol_spec(),
+                &vision_ev("/api/images/cam_coldroom_normal.jpg;report_id=r1"),
+                "ev1",
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.alert_criteria_met);
+        assert_eq!(llm.0.load(Ordering::SeqCst), 1);
+    }
 }

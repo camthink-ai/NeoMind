@@ -61,6 +61,11 @@ export function WizardDecisionCompanionSection({
                   >
                     {companionName}
                   </span>
+                  {m.recommended && (
+                    <span className="shrink-0 rounded-full border border-border bg-muted px-1.5 py-0.5 text-nano font-medium text-foreground">
+                      {t('common:llmGuide.recommended')}
+                    </span>
+                  )}
                   {m.format && m.format !== 'gguf' && (
                     <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-nano font-mono uppercase text-muted-foreground">
                       {m.format}

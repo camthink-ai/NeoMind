@@ -135,14 +135,41 @@ pub(super) async fn init_turn_state(
     let mut initial_events: Vec<AgentEvent> = Vec::new();
     let turn_delete_targets: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    let turn_confirmed_bulk_domains: std::collections::HashSet<String> =
+    let mut turn_confirmed_bulk_domains: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     {
-        let expired = {
+        let (expired, semantic_domain, cleared_events) = {
             let mut st = internal_state.write().await;
-            st.task_state
-                .expire_stale_pending_bulk_delete(call_site_turn, user_message.as_str())
+            let cleared = std::mem::take(&mut st.task_state.pending_cleared_bulk_events);
+            let sem = st
+                .task_state
+                .semantic_bulk_confirm_turn
+                .as_ref()
+                .filter(|(t, _)| *t == call_site_turn)
+                .map(|(_, d)| d.clone());
+            // Expire older confirmation markers once past Turn N+1.
+            if st
+                .task_state
+                .semantic_bulk_confirm_turn
+                .as_ref()
+                .is_some_and(|(t, _)| *t + 1 < call_site_turn)
+            {
+                st.task_state.semantic_bulk_confirm_turn = None;
+            }
+            let exp = if sem.is_some() || !cleared.is_empty() {
+                None
+            } else {
+                st.task_state
+                    .expire_stale_pending_bulk_delete(call_site_turn, user_message.as_str())
+            };
+            (exp, sem, cleared)
         };
+        if let Some(domain) = semantic_domain {
+            turn_confirmed_bulk_domains.insert(domain);
+        }
+        for (action_id, reason) in cleared_events {
+            initial_events.push(AgentEvent::BulkDeleteConfirmCleared { action_id, reason });
+        }
         if let Some((pending, reason)) = expired {
             initial_events.push(AgentEvent::BulkDeleteConfirmCleared {
                 action_id: pending.action_id,

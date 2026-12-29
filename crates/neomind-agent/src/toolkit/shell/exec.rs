@@ -342,7 +342,7 @@ impl ShellTool {
     /// because the agent runs inside the server process — it should use the
     /// server's own key, not a credential file that may have been written by
     /// `neomind login` against a different server instance.
-    pub(super) fn resolve_api_key() -> Option<String> {
+    pub(crate) fn resolve_api_key() -> Option<String> {
         std::env::var("NEOMIND_API_KEY").ok().or_else(|| {
             neomind_cli_ops::auto_auth::read_default_api_key_from(
                 &neomind_cli_ops::auto_auth::resolve_data_dir(),
@@ -356,7 +356,7 @@ impl ShellTool {
     /// recorded via `neomind_core::advertise::set_http_listen_port` (so servers
     /// running on non-9375 ports talk to themselves instead of hitting a sibling
     /// instance on 9375 with mismatched credentials).
-    pub(super) fn resolve_api_base() -> Option<String> {
+    pub(crate) fn resolve_api_base() -> Option<String> {
         if let Ok(raw) = std::env::var("NEOMIND_API_BASE") {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
@@ -846,6 +846,18 @@ impl ShellTool {
                     .to_string(),
             );
         }
+        if domain == "operation"
+            && (matches!(action, "delete" | "remove" | "rm")
+                || argv
+                    .iter()
+                    .skip(2)
+                    .any(|t| matches!(t.to_ascii_lowercase().as_str(), "delete" | "remove" | "rm")))
+        {
+            return Some(
+                "`neomind operation` tracks background task receipts only and has no `delete`/`remove` subcommand. To delete a platform resource, run `neomind <device|rule|agent|dashboard|transform|message> delete <ID>`."
+                    .to_string(),
+            );
+        }
         if let Some((_, _, note)) = Self::resolve_skill_or_nested_subcommand(domain) {
             return Some(note);
         }
@@ -933,7 +945,35 @@ impl ShellTool {
 
         match domain {
             "device" => {
-                if action == "control" && is_not_found {
+                // Inspect ONLY the positional command token (`neomind device control <ID> <CMD>`)
+                // so device IDs or flag values like `--param mode=remove` never trigger this hint.
+                let control_cmd_token = if action == "control" {
+                    let mut after_control = argv
+                        .iter()
+                        .skip_while(|t| !t.eq_ignore_ascii_case("control"))
+                        .skip(1);
+                    let mut positional = Vec::new();
+                    while let Some(tok) = after_control.next() {
+                        if tok.starts_with('-') {
+                            if !tok.contains('=') {
+                                let _ = after_control.next();
+                            }
+                            continue;
+                        }
+                        positional.push(tok.as_str());
+                    }
+                    positional.get(1).copied()
+                } else {
+                    None
+                };
+                if control_cmd_token.is_some_and(|t| {
+                    matches!(
+                        t.to_ascii_lowercase().as_str(),
+                        "delete" | "remove" | "rm" | "uninstall" | "drop" | "purge"
+                    )
+                }) {
+                    Some("`neomind device control` sends downlink commands to physical hardware only. To delete/remove a device resource from NeoMind, run `neomind device delete <ID>`.".to_string())
+                } else if action == "control" && is_not_found {
                     Some("Device or command not found. Run 'neomind device list' to verify the device ID and 'neomind device get <ID>' to inspect supported commands, then call 'neomind device control <ID> <COMMAND>' with shell `params` (COMMAND is positional, not a flag).".to_string())
                 } else if is_not_found {
                     Some("Run 'neomind device list' to see available devices, then retry with a valid ID.".to_string())
@@ -1029,10 +1069,10 @@ impl ShellTool {
                     Some("Run 'neomind llm list' to see configured backends.".to_string())
                 } else if is_validation {
                     contract_hint().or_else(|| {
-                        Some("Available actions: list, get, models, create, update, delete, activate, test. Example: neomind llm create --name local --type ollama --endpoint http://localhost:11434 --model qwen3.5:4b".to_string())
+                        Some("Available actions: list, get, models, create, update, delete, activate, test, decision-status, decide. Example: neomind llm create --name local --type ollama --endpoint http://localhost:11434 --model qwen3.5:4b".to_string())
                     })
                 } else {
-                    Some("Available actions: list, get, models, create, update, delete, activate, test. Example: neomind llm create --name local --type ollama --endpoint http://localhost:11434 --model qwen3.5:4b".to_string())
+                    Some("Available actions: list, get, models, create, update, delete, activate, test, decision-status, decide. Example: neomind llm create --name local --type ollama --endpoint http://localhost:11434 --model qwen3.5:4b".to_string())
                 }
             }
             _ => {

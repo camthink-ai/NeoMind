@@ -2306,6 +2306,20 @@ impl LlmInterface {
         false
     }
 
+    /// Resolve an active `/v1/systemone` decision runtime from the bound or
+    /// global [`LlmBackendInstanceManager`], without lazily opening disk redb.
+    pub fn resolve_decision_runtime(
+        &self,
+    ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
+        if let Some(manager) = &self.instance_manager
+            && let Some(rt) = manager.resolve_decision_runtime(None)
+        {
+            return Some(rt);
+        }
+        crate::llm_backends::try_get_instance_manager()
+            .and_then(|m| m.resolve_decision_runtime(None))
+    }
+
     /// Build the request-scoped tool definition list, applying optional filters
     /// and statically declaring `_new_operation` on mutating protocol tools so
     /// outbound `tools` JSON stays byte-identical across clean and post-write

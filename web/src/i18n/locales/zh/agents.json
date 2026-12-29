@@ -321,6 +321,7 @@
       "insufficient_evidence": "证据不足"
     },
     "skipPrefix": "跳过原因",
+    "sysoneFastPass": "System One 快速放行",
     "visionPrefix": "视觉路径",
     "imageAttachedYes": "已附带图像",
     "imageAttachedNo": "无图像"
@@ -860,6 +861,7 @@
     "matchExcludedTitle": "被反触发排除的技能（{{count}}）",
     "matchScore": "综合分 {{score}}",
     "matchBm25": "BM25 {{score}}",
+    "matchSysoneReranked": "System One 语义重排",
     "matchInBudget": "已入选",
     "matchOverBudget": "超出预算",
     "matchKeywords": "命中关键词",
