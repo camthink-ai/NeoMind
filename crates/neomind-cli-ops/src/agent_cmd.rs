@@ -1241,8 +1241,14 @@ pub async fn create_agent(
         }
         "manual" => json!({ "kind": "manual" }),
         _ => {
-            // event (default)
-            let filter = if let Some(ef) = event_filter {
+            // event (default) — also accept JSON passed via --schedule-config when
+            // --event-filter is omitted (common small-model flag confusion).
+            let raw_filter = event_filter.or_else(|| {
+                schedule_config
+                    .map(str::trim)
+                    .filter(|s| s.starts_with('{'))
+            });
+            let filter = if let Some(ef) = raw_filter {
                 crate::json_arg::parse_json_arg(ef)
                     .map_err(|e| anyhow::anyhow!("--event-filter is not valid JSON: {}", e))?
             } else {
@@ -2111,6 +2117,16 @@ pub async fn update_agent(
             "cron" => {
                 if let Some(config) = schedule_config {
                     schedule["cron_expression"] = json!(config);
+                }
+            }
+            "event" => {
+                if event_filter.is_none()
+                    && let Some(config) = schedule_config
+                        .map(str::trim)
+                        .filter(|s| s.starts_with('{'))
+                {
+                    schedule["event_filter"] = crate::json_arg::parse_json_arg(config)
+                        .map_err(|e| anyhow::anyhow!("--event-filter is not valid JSON: {}", e))?;
                 }
             }
             _ => {}

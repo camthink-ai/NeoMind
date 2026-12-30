@@ -1236,6 +1236,59 @@ async fn agent_create_focused_defaults_to_disabled_tools_not_unrestricted() {
 }
 
 #[tokio::test]
+async fn agent_create_event_schedule_config_json_acts_as_event_filter_and_binds_inputs() {
+    let (client, stop, thread) = mock_api(vec![(
+        200,
+        leak(envelope(json!({
+            "agent": { "id": "agt_ev_sc", "name": "Cam Guard" }
+        }))),
+    )]);
+
+    let resp = agent_cmd::create_agent(
+        &client,
+        "Cam Guard",
+        "Check incoming camera image for fire or intruders",
+        None,
+        Some("event"),
+        Some(r#"{"sources":[{"type":"device","id":"9999"}]}"#), // passed via --schedule-config
+        None,                                                   // --event-filter omitted
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create_agent");
+    assert!(resp.success, "expected success, got: {:?}", resp.error);
+
+    let reqs = finish(stop, thread);
+    let body: Value =
+        serde_json::from_str(reqs[0].body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body["trigger"]["kind"], json!("event"));
+    assert_eq!(body["trigger"]["filter"]["sources"][0]["id"], json!("9999"));
+    assert_eq!(body["input"]["requirements"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        body["input"]["requirements"][0]["source"],
+        json!({"kind": "whole_device", "device_id": "9999"})
+    );
+    assert_eq!(body["tool_policy"], json!("disabled"));
+}
+
+#[tokio::test]
 async fn agent_update_preserves_explicit_publish_in_output_schema() {
     let (client, stop, thread) = mock_api(vec![
         (

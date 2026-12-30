@@ -2018,7 +2018,10 @@ pub enum AgentCommand {
         /// Agent name (1-100 chars).
         #[arg(short, long)]
         name: String,
-        /// What the agent should do (natural language, 1-10000 chars). Required.
+        /// Runtime task prompt executed on each trigger (natural language, 1-10000 chars).
+        /// Describe what to analyze/judge from the bound inputs (e.g. "Inspect the camera image
+        /// for fire or intruders"), NOT how to configure pipelines or run `device write-metric`
+        /// / `message send` manually (use --output-schema write_targets and --notify instead).
         #[arg(short, long)]
         prompt: String,
         /// Description (0-500 chars).
@@ -2057,10 +2060,12 @@ pub enum AgentCommand {
         /// System prompt for the LLM (overrides default agent system prompt).
         #[arg(short, long)]
         system_prompt: Option<String>,
-        /// Execution mode: "focused" (single-pass, default — plainest agent;
-        /// requires bindings via --device-ids/--resources/--metrics/--commands),
-        /// "free" (multi-round tool calling; bindings optional), or "structured"
-        /// (one constrained inference; needs --output-schema + bindings).
+        /// Execution mode: "focused" (single-pass, default, tools disabled —
+        /// requires bindings via --device-ids/--resources/--metrics/--commands or concrete
+        /// --event-filter sources), "structured" (one constrained JSON inference, tools disabled;
+        /// auto-inferred when --output-schema is paired with bound inputs — preferred for device/
+        /// camera analysis and write_targets), or "free" (multi-round tool calling — use ONLY for
+        /// genuinely unbound cross-device or external-web tasks, never for single-device/camera jobs).
         #[arg(long)]
         execution_mode: Option<String>,
         /// Output contract (JSON array) — fields published as ai:{id}:{field}
