@@ -1219,10 +1219,15 @@
       "typeText": "Text",
       "enumValuesLabel": "Enum options",
       "enumValuesPlaceholder": "Comma-separated values, e.g. normal, warning, critical",
-      "enumMinHint": "Enter at least 2 non-empty options (max 12)",
+      "enumMinHint": "Enter at least 2 distinct non-empty options",
+      "enumFastPathCapHint": "More than 12 options exceeds the System One fast-path limit — runs on the main LLM instead.",
+      "scoreMinHint": "Enter at least 2 distinct rubric levels",
+      "scoreFastPathCapHint": "More than 10 rubric levels exceeds the System One fast-path limit — runs on the main LLM instead.",
       "scoreLevelsPlaceholder": "Comma-separated levels (low to high), e.g. 1: normal, 2: minor, 3: severe",
       "rangeMin": "Min",
       "rangeMax": "Max",
+      "boundedIntOrderError": "Min must be strictly less than Max.",
+      "boundedIntFastPathCapHint": "Range span > 127 (128 discrete bins) exceeds the System One fast-path limit — runs on the main LLM instead.",
       "sysoneFastPathReady": "All output fields are L0 decision types (boolean/enum/score/bounded int) with tools disabled — eligible for the System One fast-path."
     },
     "flow": {

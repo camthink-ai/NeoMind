@@ -122,6 +122,17 @@ export function useLocalLlmDialogState({
               max_context: match.max_context,
               reasoning: match.reasoning ?? prev.reasoning,
             }))
+          } else {
+            setCapabilitiesProbed(false)
+            if (!isEditing) {
+              setDetectedCapabilities({
+                supports_multimodal: false,
+                supports_thinking: true,
+                supports_tools: true,
+                decision: null,
+                max_context: 8192,
+              })
+            }
           }
         } else if (list.length > 0 && !selectedModelRef.current) {
           const first = list[0]
@@ -143,6 +154,17 @@ export function useLocalLlmDialogState({
       } catch (err) {
         if (reqId !== fetchSeqRef.current) return
         setOllamaConnected(false)
+        setOllamaModels([])
+        setCapabilitiesProbed(false)
+        if (!isEditing) {
+          setDetectedCapabilities({
+            supports_multimodal: false,
+            supports_thinking: true,
+            supports_tools: true,
+            decision: null,
+            max_context: 8192,
+          })
+        }
         handleErrorRef.current(err as Error, { operation: 'Fetch Ollama models', showToast: false })
       } finally {
         if (reqId === fetchSeqRef.current) {
@@ -150,7 +172,7 @@ export function useLocalLlmDialogState({
         }
       }
     },
-    []
+    [isEditing]
   )
 
   const fetchLlamacppServerInfo = useCallback(
@@ -166,8 +188,8 @@ export function useLocalLlmDialogState({
           cleanKey || undefined
         )) as LlamaCppServerInfo
         if (reqId !== fetchSeqRef.current) return
-        setLlamacppServerInfo(response)
         if (response.status === 'ok') {
+          setLlamacppServerInfo(response)
           setCapabilitiesProbed(true)
           setDetectedCapabilities((prev) => ({
             ...prev,
@@ -181,11 +203,33 @@ export function useLocalLlmDialogState({
             setName((cur) => cur || response.server.model_name!)
           }
         } else {
+          setLlamacppServerInfo(null)
           setLlamacppProbeFailed(true)
+          setCapabilitiesProbed(false)
+          if (!isEditing) {
+            setDetectedCapabilities({
+              supports_multimodal: false,
+              supports_thinking: true,
+              supports_tools: true,
+              decision: null,
+              max_context: 4096,
+            })
+          }
         }
       } catch (err) {
         if (reqId !== fetchSeqRef.current) return
+        setLlamacppServerInfo(null)
         setLlamacppProbeFailed(true)
+        setCapabilitiesProbed(false)
+        if (!isEditing) {
+          setDetectedCapabilities({
+            supports_multimodal: false,
+            supports_thinking: true,
+            supports_tools: true,
+            decision: null,
+            max_context: 4096,
+          })
+        }
         handleErrorRef.current(err as Error, {
           operation: 'Fetch llama.cpp server info',
           showToast: false,
@@ -196,7 +240,7 @@ export function useLocalLlmDialogState({
         }
       }
     },
-    []
+    [isEditing]
   )
 
   useEffect(() => {
@@ -305,9 +349,28 @@ export function useLocalLlmDialogState({
     }
   }, [open, editingInstance, backendType, isOllama, fetchOllamaModels, fetchLlamacppServerInfo])
 
-  const handleOllamaModelChange = (modelName: string) => {
+  const handleEndpointChange = (nextEndpoint: string) => {
+    setEndpoint(nextEndpoint)
+    fetchSeqRef.current += 1
+    setCapabilitiesProbed(false)
+    setOllamaConnected(null)
+    setOllamaModels([])
+    setLlamacppServerInfo(null)
+    setLlamacppProbeFailed(false)
+    if (!isEditing) {
+      setDetectedCapabilities({
+        supports_multimodal: false,
+        supports_thinking: true,
+        supports_tools: true,
+        decision: null,
+        max_context: isOllama ? 8192 : 4096,
+      })
+    }
+  }
+
+  const applyOllamaModelSelection = (modelName: string, autoFillName: boolean) => {
     setSelectedModel(modelName)
-    if (!isEditing && !nameDirty) {
+    if (autoFillName && !isEditing && !nameDirty) {
       setName(modelName)
     }
     const found = ollamaModels.find((m) => m.name === modelName)
@@ -326,7 +389,28 @@ export function useLocalLlmDialogState({
           effective: prev.override != null ? prev.override : found.supports_multimodal,
         }))
       }
+    } else {
+      // Unprobed manual model name (e.g. typed before pull): clear stale probe
+      // state so create omits `capabilities` and backend infers from model name.
+      setCapabilitiesProbed(false)
+      if (!isEditing) {
+        setDetectedCapabilities({
+          supports_multimodal: false,
+          supports_thinking: true,
+          supports_tools: true,
+          decision: null,
+          max_context: 8192,
+        })
+      }
     }
+  }
+
+  const handleOllamaModelChange = (modelName: string) => {
+    applyOllamaModelSelection(modelName, true)
+  }
+
+  const handleManualOllamaModelChange = (modelName: string) => {
+    applyOllamaModelSelection(modelName, false)
   }
 
   const patchMultimodalOverride = async (value: boolean | null) => {
@@ -459,10 +543,10 @@ export function useLocalLlmDialogState({
     nameError,
     setNameError,
     endpoint,
-    setEndpoint,
+    setEndpoint: handleEndpointChange,
     ollamaModels,
     selectedModel,
-    setSelectedModel,
+    setSelectedModel: handleManualOllamaModelChange,
     loadingModels,
     ollamaConnected,
     llamacppServerInfo,

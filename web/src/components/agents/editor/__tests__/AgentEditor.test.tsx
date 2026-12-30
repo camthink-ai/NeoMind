@@ -451,4 +451,67 @@ describe('AgentEditor unified BuilderShell UX', () => {
       },
     ])
   })
+
+  it('preserves >12 enum options without truncating, enforces score<=10 fast-path cap, and blocks invalid bounded_int on save', async () => {
+    const onSave = vi.fn(async () => {})
+    const elevenLevels = Array.from({ length: 11 }, (_, i) => `L${i + 1}`)
+    const thirteenOptions = Array.from({ length: 13 }, (_, i) => `opt_${i + 1}`)
+    const agent = {
+      id: 'a-score',
+      name: 'Score & Range Agent',
+      user_prompt: 'Rate severity and count objects',
+      trigger: { kind: 'manual' },
+      tool_policy: 'disabled',
+      controlled_actions: [],
+      input: { requirements: [] },
+      output: {
+        publish: true,
+        fields: [
+          {
+            name: 'grade',
+            description: '',
+            field_type: { type: 'score', values: elevenLevels },
+            depends_on: [],
+          },
+          {
+            name: 'category',
+            description: '',
+            field_type: { type: 'enum', values: thirteenOptions },
+            depends_on: [],
+          },
+          {
+            name: 'count',
+            description: '',
+            field_type: { type: 'bounded_int', values: [10, 5] as [number, number] },
+            depends_on: [],
+          },
+        ],
+      },
+      notify: {
+        channels: [],
+        on_complete: false,
+        on_alert: false,
+        alert_depends_on: [],
+        on_failure: true,
+        pending_confirmation: false,
+      },
+    } as unknown as AgentSpec
+
+    // specToDraft must NOT silently truncate >12 enum or >10 score values.
+    const draft = specToDraft(agent)
+    expect(draft.output?.fields[0]?.field_type).toEqual({ type: 'score', values: elevenLevels })
+    expect(draft.output?.fields[1]?.field_type).toEqual({ type: 'enum', values: thirteenOptions })
+
+    render(<AgentEditor open agent={agent} onOpenChange={vi.fn()} onSave={onSave} />)
+
+    // Score with 11 levels exceeds MAX_SCORE_LEVELS=10 so fast-path hint must NOT appear.
+    expect(screen.queryByTestId('sysone-fastpath-hint')).toBeNull()
+    expect(screen.getByText('editorV2.output.scoreFastPathCapHint')).toBeTruthy()
+    expect(screen.getByText('editorV2.output.enumFastPathCapHint')).toBeTruthy()
+    expect(screen.getByText('editorV2.output.boundedIntOrderError')).toBeTruthy()
+
+    // Saving with bounded_int min >= max must be blocked before calling onSave.
+    fireEvent.click(screen.getByTestId('agent-editor-save'))
+    await waitFor(() => expect(onSave).not.toHaveBeenCalled())
+  })
 })

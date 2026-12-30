@@ -1219,10 +1219,15 @@
       "typeText": "文本",
       "enumValuesLabel": "枚举选项",
       "enumValuesPlaceholder": "逗号分隔候选值，如：正常, 告警, 故障",
-      "enumMinHint": "请至少填写 2 个非空选项（最多 12 个）",
+      "enumMinHint": "请至少填写 2 个不同的非空选项",
+      "enumFastPathCapHint": "超过 12 个选项将超出 System One 极速路径上限，运行时自动回退主 LLM。",
+      "scoreMinHint": "请至少填写 2 个不同的评分等级",
+      "scoreFastPathCapHint": "超过 10 个评分等级将超出 System One 极速路径上限，运行时自动回退主 LLM。",
       "scoreLevelsPlaceholder": "逗号分隔从低到高评分等级，如：1: 正常, 2: 轻微, 3: 严重",
       "rangeMin": "最小值",
       "rangeMax": "最大值",
+      "boundedIntOrderError": "最小值必须严格小于最大值。",
+      "boundedIntFastPathCapHint": "区间跨度超过 127（128 个离散档位）将超出 System One 极速路径上限，运行时自动回退主 LLM。",
       "sysoneFastPathReady": "当前结构化字段均为 L0 决策类型（布尔/枚举/评分/范围整数）且未启用工具，运行可走 System One 毫秒级极速路径。"
     },
     "flow": {

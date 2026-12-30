@@ -280,7 +280,6 @@ export function normalizeFieldType(
           ? ft.values
               .map((v) => String(v).trim())
               .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx)
-              .slice(0, 12)
           : [],
       }
     case 'score':
@@ -290,7 +289,6 @@ export function normalizeFieldType(
           ? ft.values
               .map((v) => String(v).trim())
               .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx)
-              .slice(0, 12)
           : [],
       }
     case 'bounded_int':

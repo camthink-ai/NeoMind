@@ -446,12 +446,44 @@ export function AgentEditor({
     }
   }
 
+  const validateOutputFields = (fields: NonNullable<AgentSpecDraft['output']>['fields'] | undefined): string | null => {
+    for (const field of fields ?? []) {
+      const label = field.name?.trim() || 'output'
+      if (field.field_type?.type === 'enum') {
+        const distinct = new Set(field.field_type.values.map((v) => v.trim()).filter(Boolean))
+        if (distinct.size < 2) {
+          return `${label}: ${t('agents:editorV2.output.enumMinHint')}`
+        }
+      } else if (field.field_type?.type === 'score') {
+        const distinct = new Set(field.field_type.values.map((v) => v.trim()).filter(Boolean))
+        if (distinct.size < 2) {
+          return `${label}: ${t('agents:editorV2.output.scoreMinHint')}`
+        }
+      } else if (field.field_type?.type === 'bounded_int') {
+        const [lo, hi] = field.field_type.values
+        if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo >= hi) {
+          return `${label}: ${t('agents:editorV2.output.boundedIntOrderError')}`
+        }
+      }
+    }
+    return null
+  }
+
   const handleSave = async () => {
     if (loading || saving) return
     const nameErr = validateName(draft.name ?? '')
     const promptErr = validatePrompt(draft.user_prompt ?? '')
     if (nameErr || promptErr) {
       setFieldErrors({ name: nameErr, prompt: promptErr })
+      return
+    }
+    const outputErr = validateOutputFields(draft.output?.fields)
+    if (outputErr) {
+      toast({
+        title: t('common:failed'),
+        description: outputErr,
+        variant: 'destructive',
+      })
       return
     }
     setSaving(true)

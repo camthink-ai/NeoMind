@@ -196,8 +196,16 @@ export function validateCustomMqttInput(opts: {
   const topic = opts.topic?.trim() ?? ''
   if (topic) {
     if (containsNul(topic)) return 'nul_char'
-    if (utf8ByteLength(topic) > CT_FIELD_MAX_BYTES.mqttTopic) return 'mqtt_topic_too_long'
     if (topic.includes('+') || topic.includes('#')) return 'mqtt_topic_wildcard'
+    // Match `mqttSectionFromResolve` wire normalization (`/uplink` suffix) so
+    // the actual topic written to firmware never exceeds its 127-byte buffer.
+    const prefix = topic.replace(/\/+$/, '')
+    const wireTopic = !prefix
+      ? topic
+      : prefix.endsWith('/uplink')
+        ? prefix
+        : `${prefix}/uplink`
+    if (utf8ByteLength(wireTopic) > CT_FIELD_MAX_BYTES.mqttTopic) return 'mqtt_topic_too_long'
   }
   return null
 }

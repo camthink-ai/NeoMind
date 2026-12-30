@@ -210,7 +210,7 @@ describe('CT-Prov/1 NeoLinker PR #28 validation & gating', () => {
     })
   })
 
-  it('pruneIncompleteConfigSections drops empty comm.type and keeps valid comm.type', () => {
+  it('pruneIncompleteConfigSections drops empty comm.type and keeps valid comm.type and whitespace SSID', () => {
     expect(
       pruneIncompleteConfigSections({
         comm: { type: '' },
@@ -222,9 +222,41 @@ describe('CT-Prov/1 NeoLinker PR #28 validation & gating', () => {
     expect(
       pruneIncompleteConfigSections({
         comm: { type: 'wifi' },
+        wifi: { ssid: '   ' },
       }),
     ).toEqual({
       comm: { type: 'wifi' },
+      wifi: { ssid: '   ' },
     })
+  })
+
+  it('validateCustomMqttInput accounts for appended /uplink suffix against 127-byte firmware limit', () => {
+    // 120 bytes + '/uplink' (7 bytes) = 127 bytes -> valid
+    expect(
+      validateCustomMqttInput({
+        enable: true,
+        host: 'broker',
+        port: '1883',
+        topic: 'a'.repeat(120),
+      }),
+    ).toBeNull()
+    // 121 bytes + '/uplink' (7 bytes) = 128 bytes -> exceeds 127-byte firmware limit
+    expect(
+      validateCustomMqttInput({
+        enable: true,
+        host: 'broker',
+        port: '1883',
+        topic: 'a'.repeat(121),
+      }),
+    ).toBe('mqtt_topic_too_long')
+    // Already ending with /uplink at exactly 127 bytes -> valid
+    expect(
+      validateCustomMqttInput({
+        enable: true,
+        host: 'broker',
+        port: '1883',
+        topic: `${'a'.repeat(120)}/uplink`,
+      }),
+    ).toBeNull()
   })
 })

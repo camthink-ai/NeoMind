@@ -1818,6 +1818,7 @@ export function CtProvisionWizard({
                   (webhookEnable &&
                     fieldDeclared(webhookFields, 'url') &&
                     !webhookUrl.trim()) ||
+                  ct.connecting ||
                   ct.provisioning ||
                   (brokerSource === 'custom' && customEnable && !customHost.trim())
                 }

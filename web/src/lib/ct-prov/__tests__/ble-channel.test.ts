@@ -462,4 +462,31 @@ describe('Tauri BLE channel lifecycle coordination', () => {
     expect(blecMock.unsubscribe).not.toHaveBeenCalled()
     expect(blecMock.disconnect).not.toHaveBeenCalled()
   })
+
+  it('aborts active rediscovery scan on disconnect during subscribeD2c recovery', async () => {
+    let markRediscoverStarted!: () => void
+    const rediscoverStarted = new Promise<void>((r) => {
+      markRediscoverStarted = r
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const conn1 = blecMock.makeConn('DEV-RECOV')
+    const connDisconnect = vi.spyOn(conn1, 'disconnect').mockResolvedValue(undefined)
+    blecMock.connect.mockResolvedValueOnce(conn1)
+    blecMock.subscribe.mockRejectedValue(new Error('Characteristic not available'))
+    blecMock.startScan.mockImplementationOnce(async () => {
+      markRediscoverStarted()
+    })
+
+    const ch = await openCtGattChannel('DEV-RECOV')
+    const subPromise = ch.subscribeD2c(() => {})
+    await rediscoverStarted
+
+    await ch.disconnect()
+    await expect(subPromise).rejects.toThrow(/Disconnected while reconnecting/)
+
+    // Original connection was disconnected once (cleared before awaiting), and stopScan stopped rediscovery.
+    expect(connDisconnect).toHaveBeenCalledTimes(1)
+    expect(blecMock.stopScan).toHaveBeenCalled()
+    warnSpy.mockRestore()
+  })
 })

@@ -73,12 +73,14 @@ describe('alertSelectors active status filtering', () => {
       { ...makeAlert('u2', 'false_positive', 'critical'), acknowledged: false },
       { ...makeAlert('u3', 'resolved', 'warning'), acknowledged: false },
       { ...makeAlert('u4', 'archived', 'info'), acknowledged: false },
+      { ...makeAlert('u5', 'acknowledged', 'warning'), acknowledged: false },
     ]
     const rawState = { alerts: rawAlerts } as NeoMindStore
     expect(isUnreadAlert(rawAlerts[0])).toBe(true)
     expect(isUnreadAlert(rawAlerts[1])).toBe(false)
     expect(isUnreadAlert(rawAlerts[2])).toBe(false)
     expect(isUnreadAlert(rawAlerts[3])).toBe(false)
+    expect(isUnreadAlert(rawAlerts[4])).toBe(false)
     expect(selectUnacknowledgedAlerts(rawState).map((a) => a.id)).toEqual(['u1'])
     expect(selectUnacknowledgedCriticalAlerts(rawState).map((a) => a.id)).toEqual(['u1'])
     expect(selectUnacknowledgedBySeverity(rawState, 'critical').map((a) => a.id)).toEqual(['u1'])

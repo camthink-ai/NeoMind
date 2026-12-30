@@ -567,4 +567,48 @@ describe('LocalLlmConfigDialog', () => {
       )
     })
   })
+
+  it('clears stale probed capabilities when endpoint changes to an unprobed server', async () => {
+    vi.mocked(api.listLlamaCppServerInfo).mockResolvedValueOnce({
+      status: 'ok',
+      health: { status: 'ok', latency_ms: 10 },
+      server: { model_name: 'text-only.gguf', n_ctx: 8192 },
+      capabilities: {
+        supports_streaming: true,
+        supports_multimodal: false,
+        supports_thinking: false,
+        supports_tools: true,
+        max_context: 8192,
+      },
+    })
+
+    render(
+      <LocalLlmConfigDialog
+        open
+        onOpenChange={onOpenChange}
+        backendType="llamacpp"
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /localDetect|Detect/ }))
+    expect(await screen.findByText('text-only.gguf')).toBeTruthy()
+
+    // Change endpoint to a different offline VL host without re-probing.
+    const endpointInput = screen.getByDisplayValue('http://127.0.0.1:8080') as HTMLInputElement
+    fireEvent.change(endpointInput, { target: { value: 'http://192.168.1.50:8080' } })
+    expect(screen.queryByText('text-only.gguf')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /create|Create/i }))
+
+    await waitFor(() => {
+      expect(onCreate).toHaveBeenCalledTimes(1)
+    })
+    const payload = onCreate.mock.calls[0][1] as Record<string, unknown>
+    expect(payload.endpoint).toBe('http://192.168.1.50:8080')
+    expect(payload.capabilities).toBeUndefined()
+    expect(payload.model).toBeUndefined()
+  })
 })

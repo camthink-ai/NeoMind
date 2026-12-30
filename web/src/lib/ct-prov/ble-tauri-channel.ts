@@ -143,7 +143,14 @@ export class TauriCtGattChannel implements CtGattChannel {
       this.reconnecting = true
       try {
         const currentConn = this.conn
-        await currentConn?.disconnect().catch(() => {})
+        // Clear `this.conn` before awaiting disconnect so a concurrent `disconnect()`
+        // does not tear down the same connection a second time.
+        this.conn = null
+        if (currentConn) {
+          await this.enqueueDisconnectTask(async () => {
+            await currentConn.disconnect().catch(() => {})
+          })
+        }
         await this.waitMs(300)
         if (this.closed) {
           throw new Error('Disconnected while reconnecting')
@@ -155,12 +162,16 @@ export class TauriCtGattChannel implements CtGattChannel {
         if (!rediscovered) {
           throw err
         }
-        this.conn = await connect(this.deviceId, this.wrappedOnDisconnect)
+        const nextConn = await connect(this.deviceId, this.wrappedOnDisconnect)
         if (this.closed) {
-          await this.conn.disconnect().catch(() => {})
-          this.conn = null
+          // Serialize cancelled-reconnect teardown through `pendingTauriDisconnect`
+          // so a new session opening the same device address waits for teardown.
+          await this.enqueueDisconnectTask(async () => {
+            await nextConn.disconnect().catch(() => {})
+          })
           throw new Error('Disconnected while reconnecting')
         }
+        this.conn = nextConn
       } finally {
         this.reconnecting = false
       }
@@ -183,18 +194,7 @@ export class TauriCtGattChannel implements CtGattChannel {
     return null
   }
 
-  disconnect(): Promise<void> {
-    this.closed = true
-    this.cancelReconnectWait?.()
-    this.cancelReconnectWait = null
-    if (this.disconnectPromise) return this.disconnectPromise
-    this.d2cHandler = null
-    const wasSubscribed = this.subscribed
-    this.subscribed = false
-    const conn = this.conn
-    this.conn = null
-    const deviceId = this.deviceId
-
+  private enqueueDisconnectTask(run: () => Promise<void>): Promise<void> {
     const prev = pendingTauriDisconnect
     const task = (async () => {
       if (prev) {
@@ -205,39 +205,58 @@ export class TauriCtGattChannel implements CtGattChannel {
         }
       }
       try {
-        if (conn) {
-          if (wasSubscribed) {
-            try {
-              await conn.unsubscribe(this.activeUuids.d2c, this.activeUuids.service)
-            } catch {
-              /* ignore */
-            }
-          }
-          try {
-            await conn.disconnect()
-          } catch {
-            /* ignore */
-          }
-        } else if (deviceId) {
-          const { disconnect } = await import('@mnlphlp/plugin-blec')
-          try {
-            await disconnect(deviceId)
-          } catch {
-            /* ignore */
-          }
-        }
+        await run()
       } catch {
         /* ignore */
       }
     })()
-
     const tracked = task.finally(() => {
       if (pendingTauriDisconnect === tracked) {
         pendingTauriDisconnect = null
       }
     })
-    this.disconnectPromise = tracked
     pendingTauriDisconnect = tracked
+    return tracked
+  }
+
+  disconnect(): Promise<void> {
+    this.closed = true
+    this.cancelReconnectWait?.()
+    this.cancelReconnectWait = null
+    // Abort any in-flight `rediscoverTracked` scan inside `subscribeD2c` recovery.
+    void this.stopActiveScan().catch(() => {})
+    if (this.disconnectPromise) return this.disconnectPromise
+    this.d2cHandler = null
+    const wasSubscribed = this.subscribed
+    this.subscribed = false
+    const conn = this.conn
+    this.conn = null
+    const deviceId = this.deviceId
+
+    const tracked = this.enqueueDisconnectTask(async () => {
+      if (conn) {
+        if (wasSubscribed) {
+          try {
+            await conn.unsubscribe(this.activeUuids.d2c, this.activeUuids.service)
+          } catch {
+            /* ignore */
+          }
+        }
+        try {
+          await conn.disconnect()
+        } catch {
+          /* ignore */
+        }
+      } else if (deviceId) {
+        const { disconnect } = await import('@mnlphlp/plugin-blec')
+        try {
+          await disconnect(deviceId)
+        } catch {
+          /* ignore */
+        }
+      }
+    })
+    this.disconnectPromise = tracked
     return tracked
   }
 }

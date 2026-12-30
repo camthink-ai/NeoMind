@@ -246,7 +246,8 @@ export function pruneIncompleteConfigSections(
   for (const [name, body] of Object.entries(sections)) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) continue
     if (name === 'wifi' || name === 'halow') {
-      if (!nonEmptyString(body.ssid)) continue
+      // Do not trim SSID — leading/trailing/whitespace-only SSIDs are valid Wi-Fi names.
+      if (typeof body.ssid !== 'string' || body.ssid.length === 0) continue
       out[name] = body
       continue
     }

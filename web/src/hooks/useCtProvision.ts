@@ -63,6 +63,12 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
   const connectedRef = useRef(false)
   /** Bumped on disconnect/cancel so in-flight scan/connect ignore late results. */
   const opGenRef = useRef(0)
+  /** Active reconnect promise for coalescing concurrent reconnect requests. */
+  const inFlightReconnectRef = useRef<Promise<{
+    ok: boolean
+    gen: number
+    cancelled: boolean
+  }> | null>(null)
   /** Unregister from the process-wide BLE session registry (does not release). */
   const clearBleRetainRef = useRef<(() => void) | null>(null)
   /** Stable disconnect entry for retainActiveBleSession (avoids stale closures). */
@@ -270,79 +276,102 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       if (!target) {
         return { ok: false, gen: opGenRef.current, cancelled: false }
       }
+      // Coalesce concurrent reconnect attempts (e.g. rapid clicks or Apply while
+      // reconnecting) so they do not bump `opGenRef` and mutually cancel each other.
+      if (inFlightReconnectRef.current) {
+        return await inFlightReconnectRef.current
+      }
       const gen = ++opGenRef.current
       setConnecting(true)
       setError(null)
-      try {
-        // Preserve the previously granted Web Bluetooth device across session
-        // disposal so `openCtGattChannel` reconnects directly via `gatt.connect()`
-        // instead of invoking `requestDevice()` after async awaits (`SecurityError`).
-        const preservedWebDevice = getStashedWebDevice()
-        await disposeSession()
-        if (preservedWebDevice && preservedWebDevice.id === target.id) {
+      // Preserve the previously granted Web Bluetooth device across session
+      // disposal AND failed reconnect cleanup so subsequent retries reconnect
+      // directly via `gatt.connect()` instead of invoking `requestDevice()`
+      // after async awaits (`SecurityError`).
+      const preservedWebDevice = getStashedWebDevice()
+      const restoreStashedIfCurrent = () => {
+        if (
+          gen === opGenRef.current &&
+          preservedWebDevice &&
+          preservedWebDevice.id === target.id
+        ) {
           setStashedWebDevice(preservedWebDevice)
         }
-        if (gen !== opGenRef.current) {
-          return { ok: false, gen, cancelled: true }
-        }
-
-        const found = await rediscoverBleDevice(target.id, 6_000)
-        if (gen !== opGenRef.current) {
-          return { ok: false, gen, cancelled: true }
-        }
-        if (!found) {
-          throw new Error('No device connected')
-        }
-
-        const { channelGatt, attachTransport } = await connectBleGattWithGuard(
-          target.id,
-          20_000,
-          () => gen !== opGenRef.current,
-          () => setConnectedState(false),
-        )
-        if (gen !== opGenRef.current) {
-          await channelGatt.disconnect()
-          return { ok: false, gen, cancelled: true }
-        }
-
-        const transport = new BleGattCtTransport(channelGatt)
-        attachTransport(transport)
-        transportRef.current = transport
-        await withTimeout(transport.start(), 25_000, 'BLE subscribe')
-        if (gen !== opGenRef.current) {
-          await transport.close().catch(() => {})
-          if (transportRef.current === transport) transportRef.current = null
-          return { ok: false, gen, cancelled: true }
-        }
-
-        const localClient = new CtSessionClient(transport)
-        await localClient.open()
-        if (gen !== opGenRef.current) {
-          await localClient.dispose().catch(() => {})
-          if (transportRef.current === transport) transportRef.current = null
-          return { ok: false, gen, cancelled: true }
-        }
-
-        clientRef.current = localClient
-        setConnectedState(true)
-        clearBleRetain()
-        clearBleRetainRef.current = retainActiveBleSession(() => {
-          disconnectImplRef.current()
-        })
-        return { ok: true, gen, cancelled: false }
-      } catch (err: unknown) {
-        if (gen !== opGenRef.current) {
-          return { ok: false, gen, cancelled: true }
-        }
-        if (!opts?.silentError) {
-          setError(err instanceof Error ? err.message : String(err))
-        }
-        setConnectedState(false)
-        await disposeSession()
-        return { ok: false, gen, cancelled: false }
-      } finally {
-        if (gen === opGenRef.current) setConnecting(false)
       }
+      const run = (async (): Promise<{ ok: boolean; gen: number; cancelled: boolean }> => {
+        try {
+          await disposeSession()
+          restoreStashedIfCurrent()
+          if (gen !== opGenRef.current) {
+            return { ok: false, gen, cancelled: true }
+          }
+
+          const found = await rediscoverBleDevice(target.id, 6_000)
+          if (gen !== opGenRef.current) {
+            return { ok: false, gen, cancelled: true }
+          }
+          if (!found) {
+            throw new Error('No device connected')
+          }
+
+          const { channelGatt, attachTransport } = await connectBleGattWithGuard(
+            target.id,
+            20_000,
+            () => gen !== opGenRef.current,
+            () => setConnectedState(false),
+          )
+          if (gen !== opGenRef.current) {
+            await channelGatt.disconnect()
+            return { ok: false, gen, cancelled: true }
+          }
+
+          const transport = new BleGattCtTransport(channelGatt)
+          attachTransport(transport)
+          transportRef.current = transport
+          await withTimeout(transport.start(), 25_000, 'BLE subscribe')
+          if (gen !== opGenRef.current) {
+            await transport.close().catch(() => {})
+            if (transportRef.current === transport) transportRef.current = null
+            return { ok: false, gen, cancelled: true }
+          }
+
+          const localClient = new CtSessionClient(transport)
+          await localClient.open()
+          if (gen !== opGenRef.current) {
+            await localClient.dispose().catch(() => {})
+            if (transportRef.current === transport) transportRef.current = null
+            return { ok: false, gen, cancelled: true }
+          }
+
+          clientRef.current = localClient
+          setConnectedState(true)
+          clearBleRetain()
+          clearBleRetainRef.current = retainActiveBleSession(() => {
+            disconnectImplRef.current()
+          })
+          return { ok: true, gen, cancelled: false }
+        } catch (err: unknown) {
+          if (gen !== opGenRef.current) {
+            return { ok: false, gen, cancelled: true }
+          }
+          if (!opts?.silentError) {
+            setError(err instanceof Error ? err.message : String(err))
+          }
+          setConnectedState(false)
+          await disposeSession()
+          restoreStashedIfCurrent()
+          return { ok: false, gen, cancelled: false }
+        } finally {
+          if (gen === opGenRef.current) setConnecting(false)
+        }
+      })()
+      inFlightReconnectRef.current = run
+      void run.finally(() => {
+        if (inFlightReconnectRef.current === run) {
+          inFlightReconnectRef.current = null
+        }
+      })
+      return await run
     },
     [channel, clearBleRetain, disposeSession, setConnectedState],
   )
@@ -491,6 +520,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
 
   const disconnect = useCallback(() => {
     opGenRef.current += 1
+    inFlightReconnectRef.current = null
     clearBleRetain()
     void stopBleScan()
     void disposeSession()

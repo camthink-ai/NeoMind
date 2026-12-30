@@ -48,7 +48,7 @@ export const isActiveAlertStatus = (status?: string): boolean =>
  * resolved, false_positive, and archived verdicts even if `acknowledged` is false).
  */
 export const isUnreadAlert = (alert: Pick<Alert, 'acknowledged' | 'status'>): boolean =>
-  !alert.acknowledged && isActiveAlertStatus(alert.status)
+  !alert.acknowledged && alert.status !== 'acknowledged' && isActiveAlertStatus(alert.status)
 
 /**
  * Get unacknowledged alerts

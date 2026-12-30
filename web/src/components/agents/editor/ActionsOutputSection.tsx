@@ -63,7 +63,6 @@ function FieldValuesInput({
       .split(/[,，]/)
       .map((s) => s.trim())
       .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx)
-      .slice(0, 12)
     onChange(parsed)
   }
 
@@ -315,9 +314,13 @@ export function ActionsOutputSection({
     outputContract.fields.every((f) => {
       if (!f.name.trim()) return false
       if (f.field_type?.type === 'boolean') return true
-      if (f.field_type?.type === 'enum' || f.field_type?.type === 'score') {
+      if (f.field_type?.type === 'enum') {
         const vals = f.field_type.values.map((v) => v.trim()).filter(Boolean)
         return vals.length >= 2 && vals.length <= 12
+      }
+      if (f.field_type?.type === 'score') {
+        const vals = f.field_type.values.map((v) => v.trim()).filter(Boolean)
+        return vals.length >= 2 && vals.length <= 10
       }
       if (f.field_type?.type === 'bounded_int') {
         const [lo, hi] = f.field_type.values
@@ -826,23 +829,48 @@ export function ActionsOutputSection({
                         }
                       />
                       {field.field_type.values.length < 2 && (
-                        <p className="text-nano text-warning">
-                          {t('editorV2.output.enumMinHint')}
+                        <p className="text-nano text-error">
+                          {field.field_type.type === 'score'
+                            ? t('editorV2.output.scoreMinHint')
+                            : t('editorV2.output.enumMinHint')}
+                        </p>
+                      )}
+                      {field.field_type.type === 'enum' && field.field_type.values.length > 12 && (
+                        <p className="text-nano text-muted-foreground">
+                          {t('editorV2.output.enumFastPathCapHint')}
+                        </p>
+                      )}
+                      {field.field_type.type === 'score' && field.field_type.values.length > 10 && (
+                        <p className="text-nano text-muted-foreground">
+                          {t('editorV2.output.scoreFastPathCapHint')}
                         </p>
                       )}
                     </div>
                   )}
                   {field.field_type?.type === 'bounded_int' && (
-                    <BoundedIntRangeInputs
-                      values={field.field_type.values}
-                      minPlaceholder={t('editorV2.output.rangeMin')}
-                      maxPlaceholder={t('editorV2.output.rangeMax')}
-                      onChange={(values) =>
-                        updateOutputField(index, {
-                          field_type: { type: 'bounded_int', values },
-                        })
-                      }
-                    />
+                    <div className="space-y-1">
+                      <BoundedIntRangeInputs
+                        values={field.field_type.values}
+                        minPlaceholder={t('editorV2.output.rangeMin')}
+                        maxPlaceholder={t('editorV2.output.rangeMax')}
+                        onChange={(values) =>
+                          updateOutputField(index, {
+                            field_type: { type: 'bounded_int', values },
+                          })
+                        }
+                      />
+                      {field.field_type.values[0] >= field.field_type.values[1] && (
+                        <p className="text-nano text-error">
+                          {t('editorV2.output.boundedIntOrderError')}
+                        </p>
+                      )}
+                      {field.field_type.values[1] > field.field_type.values[0] &&
+                        field.field_type.values[1] - field.field_type.values[0] > 127 && (
+                          <p className="text-nano text-muted-foreground">
+                            {t('editorV2.output.boundedIntFastPathCapHint')}
+                          </p>
+                        )}
+                    </div>
                   )}
                   {(openFieldTargets[index] || (field.write_targets?.length ?? 0) > 0) && (
                     <div className="space-y-2 rounded-md bg-muted-20 px-2.5 py-2">
@@ -957,16 +985,17 @@ function BoundedIntRangeInputs({
   maxPlaceholder: string
   onChange: (next: [number, number]) => void
 }) {
-  const [minText, setMinText] = useState(String(values[0]))
-  const [maxText, setMaxText] = useState(String(values[1]))
+  const [minVal, maxVal] = values
+  const [minText, setMinText] = useState(String(minVal))
+  const [maxText, setMaxText] = useState(String(maxVal))
 
   useEffect(() => {
-    setMinText((prev) => (Number.parseInt(prev, 10) === values[0] ? prev : String(values[0])))
-  }, [values[0]])
+    setMinText((prev) => (Number.parseInt(prev, 10) === minVal ? prev : String(minVal)))
+  }, [minVal])
 
   useEffect(() => {
-    setMaxText((prev) => (Number.parseInt(prev, 10) === values[1] ? prev : String(values[1])))
-  }, [values[1]])
+    setMaxText((prev) => (Number.parseInt(prev, 10) === maxVal ? prev : String(maxVal)))
+  }, [maxVal])
 
   const commitBound = (idx: 0 | 1, raw: string) => {
     const parsed = Number.parseInt(raw, 10)
@@ -975,6 +1004,8 @@ function BoundedIntRangeInputs({
       else setMaxText(String(values[1]))
       return
     }
+    if (idx === 0) setMinText(String(parsed))
+    else setMaxText(String(parsed))
     const next: [number, number] = idx === 0 ? [parsed, values[1]] : [values[0], parsed]
     onChange(next)
   }
