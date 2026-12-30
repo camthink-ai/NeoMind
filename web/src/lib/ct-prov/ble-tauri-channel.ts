@@ -30,6 +30,7 @@ export class TauriCtGattChannel implements CtGattChannel {
   private conn: BleConnection | null = null
   private wrappedOnDisconnect: (() => void) | null = null
   private reconnecting = false
+  private recoveryPromise: Promise<void> | null = null
   private closed = false
   private cancelReconnectWait: (() => void) | null = null
   private activeUuids: CtUuidSet = CT_PROV_UUID_SETS[0]!
@@ -141,39 +142,48 @@ export class TauriCtGattChannel implements CtGattChannel {
         err,
       )
       this.reconnecting = true
-      try {
-        const currentConn = this.conn
-        // Clear `this.conn` before awaiting disconnect so a concurrent `disconnect()`
-        // does not tear down the same connection a second time.
-        this.conn = null
-        if (currentConn) {
-          await this.enqueueDisconnectTask(async () => {
-            await currentConn.disconnect().catch(() => {})
-          })
-        }
-        await this.waitMs(300)
-        if (this.closed) {
-          throw new Error('Disconnected while reconnecting')
-        }
-        const rediscovered = await this.rediscoverTracked(this.deviceId, 5_000)
-        if (this.closed) {
-          throw new Error('Disconnected while reconnecting')
-        }
-        if (!rediscovered) {
-          throw err
-        }
-        const nextConn = await connect(this.deviceId, this.wrappedOnDisconnect)
-        if (this.closed) {
-          // Serialize cancelled-reconnect teardown through `pendingTauriDisconnect`
-          // so a new session opening the same device address waits for teardown.
-          await this.enqueueDisconnectTask(async () => {
+      const runRecovery = (async () => {
+        try {
+          const currentConn = this.conn
+          // Clear `this.conn` before awaiting disconnect so a concurrent `disconnect()`
+          // does not tear down the same connection a second time.
+          this.conn = null
+          if (currentConn) {
+            await this.enqueueDisconnectTask(async () => {
+              await currentConn.disconnect().catch(() => {})
+            })
+          }
+          await this.waitMs(300)
+          if (this.closed) {
+            throw new Error('Disconnected while reconnecting')
+          }
+          const rediscovered = await this.rediscoverTracked(this.deviceId!, 5_000)
+          if (this.closed) {
+            throw new Error('Disconnected while reconnecting')
+          }
+          if (!rediscovered) {
+            throw err
+          }
+          const nextConn = await connect(this.deviceId!, this.wrappedOnDisconnect)
+          if (this.closed) {
+            // Tear down the aborted connection before `disconnect()` finishes waiting
+            // on `recoveryPromise` so a new session never races this disconnect.
             await nextConn.disconnect().catch(() => {})
-          })
-          throw new Error('Disconnected while reconnecting')
+            throw new Error('Disconnected while reconnecting')
+          }
+          this.conn = nextConn
+        } finally {
+          this.reconnecting = false
         }
-        this.conn = nextConn
+      })()
+      const settled = runRecovery.catch(() => {})
+      this.recoveryPromise = settled
+      try {
+        await runRecovery
       } finally {
-        this.reconnecting = false
+        if (this.recoveryPromise === settled) {
+          this.recoveryPromise = null
+        }
       }
       await trySubscribeAnySpelling()
     }
@@ -223,8 +233,6 @@ export class TauriCtGattChannel implements CtGattChannel {
     this.closed = true
     this.cancelReconnectWait?.()
     this.cancelReconnectWait = null
-    // Abort any in-flight `rediscoverTracked` scan inside `subscribeD2c` recovery.
-    void this.stopActiveScan().catch(() => {})
     if (this.disconnectPromise) return this.disconnectPromise
     this.d2cHandler = null
     const wasSubscribed = this.subscribed
@@ -232,22 +240,30 @@ export class TauriCtGattChannel implements CtGattChannel {
     const conn = this.conn
     this.conn = null
     const deviceId = this.deviceId
+    const inFlightRecovery = this.recoveryPromise
 
     const tracked = this.enqueueDisconnectTask(async () => {
-      if (conn) {
+      // Stop and await any active rediscovery scan before waiting on recovery exit.
+      await this.stopActiveScan().catch(() => {})
+      if (inFlightRecovery) {
+        await inFlightRecovery
+      }
+      const activeConn = conn ?? this.conn
+      this.conn = null
+      if (activeConn) {
         if (wasSubscribed) {
           try {
-            await conn.unsubscribe(this.activeUuids.d2c, this.activeUuids.service)
+            await activeConn.unsubscribe(this.activeUuids.d2c, this.activeUuids.service)
           } catch {
             /* ignore */
           }
         }
         try {
-          await conn.disconnect()
+          await activeConn.disconnect()
         } catch {
           /* ignore */
         }
-      } else if (deviceId) {
+      } else if (deviceId && !inFlightRecovery) {
         const { disconnect } = await import('@mnlphlp/plugin-blec')
         try {
           await disconnect(deviceId)

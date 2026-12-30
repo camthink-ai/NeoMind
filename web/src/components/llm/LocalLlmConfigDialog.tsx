@@ -76,7 +76,8 @@ export function LocalLlmConfigDialog({
   const llamaModelName =
     (state.llamacppServerInfo?.status === 'ok'
       ? state.llamacppServerInfo.server.model_name
-      : undefined) || (editingInstance?.config?.model as string | undefined)
+      : undefined) ||
+    (!state.endpointChanged ? (editingInstance?.config?.model as string | undefined) : undefined)
 
   return (
     <UnifiedFormDialog

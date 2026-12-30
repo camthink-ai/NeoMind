@@ -4,6 +4,7 @@ import type { NeoMindStore } from '@/store'
 import {
   isActiveAlertStatus,
   isUnreadAlert,
+  selectAcknowledgedAlerts,
   selectActiveAlertCount,
   selectActiveAlerts,
   selectActiveBySeverity,
@@ -86,5 +87,6 @@ describe('alertSelectors active status filtering', () => {
     expect(selectUnacknowledgedBySeverity(rawState, 'critical').map((a) => a.id)).toEqual(['u1'])
     expect(selectUnacknowledgedAlertCount(rawState)).toBe(1)
     expect(selectAlertFullSummary(rawState).unacknowledged.total).toBe(1)
+    expect(selectAcknowledgedAlerts(rawState).map((a) => a.id)).toEqual(['u5'])
   })
 })

@@ -426,9 +426,54 @@ export function AgentEditor({
     validateLength(value, t('agents:editorV2.prompt'), 1, 5000) ||
     undefined
 
+  const validateOutputFields = (fields: NonNullable<AgentSpecDraft['output']>['fields'] | undefined): string | null => {
+    const seenNames = new Set<string>()
+    for (const field of fields ?? []) {
+      const name = field.name?.trim() ?? ''
+      if (!name) {
+        return t('agents:editorV2.output.fieldNameRequired')
+      }
+      if (seenNames.has(name)) {
+        return t('agents:editorV2.output.duplicateFieldName', { field: name })
+      }
+      seenNames.add(name)
+      if (field.field_type?.type === 'enum') {
+        const distinct = new Set(field.field_type.values.map((v) => v.trim()).filter(Boolean))
+        if (distinct.size < 2) {
+          return `${name}: ${t('agents:editorV2.output.enumMinHint')}`
+        }
+      } else if (field.field_type?.type === 'score') {
+        const distinct = new Set(field.field_type.values.map((v) => v.trim()).filter(Boolean))
+        if (distinct.size < 2) {
+          return `${name}: ${t('agents:editorV2.output.scoreMinHint')}`
+        }
+      } else if (field.field_type?.type === 'bounded_int') {
+        const [lo, hi] = field.field_type.values
+        if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo >= hi) {
+          return `${name}: ${t('agents:editorV2.output.boundedIntOrderError')}`
+        }
+      }
+      for (const wt of field.write_targets ?? []) {
+        if (wt.target.kind === 'device' && !wt.target.device_id?.trim()) {
+          return t('agents:editorV2.output.writeTargetDeviceRequired', { field: name })
+        }
+        const metric = (wt.metric?.trim() || name).trim()
+        if (!metric || metric === '_raw' || metric.length > 128) {
+          return t('agents:editorV2.output.writeTargetMetricInvalid', { field: name, metric })
+        }
+      }
+    }
+    return null
+  }
+
   const handleDryRun = async () => {
     const promptVal = (draft.user_prompt ?? '').trim()
     if (!promptVal || dryRunning || loading) return
+    const outputErr = validateOutputFields(draft.output?.fields)
+    if (outputErr) {
+      setDryRunError(outputErr)
+      return
+    }
     setDryRunning(true)
     setDryRunError(null)
     setDryRunResult(null)
@@ -444,29 +489,6 @@ export function AgentEditor({
     } finally {
       setDryRunning(false)
     }
-  }
-
-  const validateOutputFields = (fields: NonNullable<AgentSpecDraft['output']>['fields'] | undefined): string | null => {
-    for (const field of fields ?? []) {
-      const label = field.name?.trim() || 'output'
-      if (field.field_type?.type === 'enum') {
-        const distinct = new Set(field.field_type.values.map((v) => v.trim()).filter(Boolean))
-        if (distinct.size < 2) {
-          return `${label}: ${t('agents:editorV2.output.enumMinHint')}`
-        }
-      } else if (field.field_type?.type === 'score') {
-        const distinct = new Set(field.field_type.values.map((v) => v.trim()).filter(Boolean))
-        if (distinct.size < 2) {
-          return `${label}: ${t('agents:editorV2.output.scoreMinHint')}`
-        }
-      } else if (field.field_type?.type === 'bounded_int') {
-        const [lo, hi] = field.field_type.values
-        if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo >= hi) {
-          return `${label}: ${t('agents:editorV2.output.boundedIntOrderError')}`
-        }
-      }
-    }
-    return null
   }
 
   const handleSave = async () => {

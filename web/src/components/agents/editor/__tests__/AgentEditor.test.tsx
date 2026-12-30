@@ -513,5 +513,75 @@ describe('AgentEditor unified BuilderShell UX', () => {
     // Saving with bounded_int min >= max must be blocked before calling onSave.
     fireEvent.click(screen.getByTestId('agent-editor-save'))
     await waitFor(() => expect(onSave).not.toHaveBeenCalled())
+    // Dry Run must also be blocked on invalid output fields.
+    fireEvent.click(screen.getByTestId('agent-editor-dry-run'))
+    await waitFor(() => expect(mockTestAgentPreview).not.toHaveBeenCalled())
+  })
+
+  it('keeps prefix-sharing enum options intact mid-keystroke and supports negative/strict bounded_int input', async () => {
+    const onSave = vi.fn(async (_draft?: unknown) => {})
+    const agent = {
+      id: 'a-typing',
+      name: 'Typing Agent',
+      user_prompt: 'Classify and measure temperature',
+      trigger: { kind: 'manual' },
+      tool_policy: 'disabled',
+      controlled_actions: [],
+      input: { requirements: [] },
+      output: {
+        publish: true,
+        fields: [
+          {
+            name: 'level',
+            description: 'Severity',
+            field_type: { type: 'enum', values: ['warn', 'ok'] },
+            depends_on: [],
+          },
+          {
+            name: 'temp_c',
+            description: 'Celsius',
+            field_type: { type: 'bounded_int', values: [0, 50] as [number, number] },
+            depends_on: [],
+          },
+        ],
+      },
+      notify: {
+        channels: [],
+        on_complete: false,
+        on_alert: false,
+        alert_depends_on: [],
+        on_failure: true,
+        pending_confirmation: false,
+      },
+    } as unknown as AgentSpec
+
+    render(<AgentEditor open agent={agent} onOpenChange={vi.fn()} onSave={onSave} />)
+
+    // Typing a second option that momentarily equals an earlier option ("warn, warn" -> "warn, warning")
+    // must NOT reset the input back to "warn".
+    const enumInput = screen.getByDisplayValue('warn, ok') as HTMLInputElement
+    fireEvent.change(enumInput, { target: { value: 'warn, warn' } })
+    expect(enumInput.value).toBe('warn, warn')
+    fireEvent.change(enumInput, { target: { value: 'warn, warning' } })
+    expect(enumInput.value).toBe('warn, warning')
+
+    // BoundedInt supports intermediate "-" and negative integers, and rejects "1e3" on blur.
+    const minInput = screen.getByPlaceholderText('editorV2.output.rangeMin') as HTMLInputElement
+    const maxInput = screen.getByPlaceholderText('editorV2.output.rangeMax') as HTMLInputElement
+    fireEvent.change(minInput, { target: { value: '-' } })
+    expect(minInput.value).toBe('-')
+    fireEvent.change(minInput, { target: { value: '-40' } })
+    expect(minInput.value).toBe('-40')
+    fireEvent.change(maxInput, { target: { value: '1e3' } })
+    fireEvent.blur(maxInput)
+    expect(maxInput.value).toBe('50')
+
+    fireEvent.click(screen.getByTestId('agent-editor-save'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    const saved = onSave.mock.calls[0][0] as { output?: { fields?: Array<{ field_type?: unknown }> } }
+    expect(saved.output?.fields?.map((f) => f.field_type)).toEqual([
+      { type: 'enum', values: ['warn', 'warning'] },
+      { type: 'bounded_int', values: [-40, 50] },
+    ])
   })
 })

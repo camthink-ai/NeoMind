@@ -93,6 +93,7 @@ export function useLocalLlmDialogState({
   const [submitError, setSubmitError] = useState<string | null>(null)
   const selectedModelRef = useRef('')
   selectedModelRef.current = selectedModel
+  const initialEndpointRef = useRef('')
   const prevOpenKeyRef = useRef<string | null>(null)
   const fetchSeqRef = useRef(0)
 
@@ -214,6 +215,8 @@ export function useLocalLlmDialogState({
               decision: null,
               max_context: 4096,
             })
+          } else {
+            setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
           }
         }
       } catch (err) {
@@ -229,6 +232,8 @@ export function useLocalLlmDialogState({
             decision: null,
             max_context: 4096,
           })
+        } else {
+          setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
         }
         handleErrorRef.current(err as Error, {
           operation: 'Fetch llama.cpp server info',
@@ -248,6 +253,8 @@ export function useLocalLlmDialogState({
     if (openKey === prevOpenKeyRef.current) return
     prevOpenKeyRef.current = openKey
     fetchSeqRef.current += 1
+    setLoadingModels(false)
+    setLoadingLlamacppInfo(false)
     if (!open) return
 
     setSubmitError(null)
@@ -272,6 +279,7 @@ export function useLocalLlmDialogState({
           ? cfg.api_key
           : ''
 
+      initialEndpointRef.current = ep
       setName(editingInstance.name)
       setNameDirty(true)
       setEndpoint(ep)
@@ -284,9 +292,12 @@ export function useLocalLlmDialogState({
       setLlamacppProbeFailed(false)
       setOllamaConnected(null)
 
+      // Start unprobed until the live probe succeeds so saving without a live probe
+      // omits `capabilities` and lets the backend preserve saved fields or run fresh
+      // `/api/show` / model-name inference without stale frontend clobbering.
+      setCapabilitiesProbed(false)
       const caps = (editingInstance as { capabilities?: Record<string, unknown> }).capabilities
       if (caps) {
-        setCapabilitiesProbed(true)
         setDetectedCapabilities({
           supports_multimodal: Boolean(caps.supports_multimodal),
           supports_thinking: Boolean(caps.supports_thinking),
@@ -303,6 +314,13 @@ export function useLocalLlmDialogState({
           pending: false,
         })
       } else {
+        setDetectedCapabilities({
+          supports_multimodal: false,
+          supports_thinking: true,
+          supports_tools: true,
+          decision: null,
+          max_context: isOllama ? 8192 : 4096,
+        })
         setOverrideState({ override: null, effective: false, source: null, pending: false })
       }
 
@@ -320,6 +338,7 @@ export function useLocalLlmDialogState({
       }
     } else {
       const defEp = isOllama ? 'http://localhost:11434' : 'http://127.0.0.1:8080'
+      initialEndpointRef.current = defEp
       setName('')
       setNameDirty(false)
       setEndpoint(defEp)
@@ -352,6 +371,8 @@ export function useLocalLlmDialogState({
   const handleEndpointChange = (nextEndpoint: string) => {
     setEndpoint(nextEndpoint)
     fetchSeqRef.current += 1
+    setLoadingModels(false)
+    setLoadingLlamacppInfo(false)
     setCapabilitiesProbed(false)
     setOllamaConnected(null)
     setOllamaModels([])
@@ -365,6 +386,8 @@ export function useLocalLlmDialogState({
         decision: null,
         max_context: isOllama ? 8192 : 4096,
       })
+    } else {
+      setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
     }
   }
 
@@ -476,11 +499,16 @@ export function useLocalLlmDialogState({
       const keyProvided =
         apiKey.trim() && apiKey !== API_KEY_MASK ? apiKey.trim() : undefined
 
+      const endpointChanged =
+        isEditing && endpoint.trim() !== initialEndpointRef.current.trim()
       const liveModel =
         !isOllama && llamacppServerInfo?.status === 'ok'
           ? llamacppServerInfo.server.model_name
           : undefined
-      const savedModel = editingInstance?.config?.model as string | undefined
+      const savedModel =
+        !endpointChanged || isOllama
+          ? (editingInstance?.config?.model as string | undefined)
+          : undefined
       const resolvedModel = isOllama
         ? selectedModel.trim() || savedModel
         : liveModel || savedModel
@@ -490,10 +518,10 @@ export function useLocalLlmDialogState({
         temperature: tempVal,
         top_p: topPVal,
         top_k: topKVal,
-        // Only send capabilities when editing an existing instance or after a live
-        // server probe succeeded; omitting it on unprobed/offline creates lets the
-        // backend run model-name capability inference (e.g. qwen2.5-vl / llava).
-        ...(isEditing || capabilitiesProbed ? { capabilities: detectedCapabilities } : {}),
+        // Send capabilities ONLY after a live probe succeeded for the current endpoint/model.
+        // Omitting capabilities on unprobed creates/edits lets the backend preserve existing
+        // fields or run fresh `/api/show` / model-name inference without stale overwrites.
+        ...(capabilitiesProbed ? { capabilities: detectedCapabilities } : {}),
         ...(resolvedModel ? { model: resolvedModel } : {}),
         ...(!isOllama && keyProvided ? { api_key: keyProvided } : {}),
       }
@@ -543,6 +571,7 @@ export function useLocalLlmDialogState({
     nameError,
     setNameError,
     endpoint,
+    endpointChanged: isEditing && endpoint.trim() !== initialEndpointRef.current.trim(),
     setEndpoint: handleEndpointChange,
     ollamaModels,
     selectedModel,

@@ -1228,6 +1228,10 @@
       "rangeMax": "最大值",
       "boundedIntOrderError": "最小值必须严格小于最大值。",
       "boundedIntFastPathCapHint": "区间跨度超过 127（128 个离散档位）将超出 System One 极速路径上限，运行时自动回退主 LLM。",
+      "fieldNameRequired": "请填写输出字段名。",
+      "duplicateFieldName": "输出字段名重复：{{field}}",
+      "writeTargetDeviceRequired": "{{field}}：请选择回写目标设备。",
+      "writeTargetMetricInvalid": "{{field}}：回写指标名「{{metric}}」无效。",
       "sysoneFastPathReady": "当前结构化字段均为 L0 决策类型（布尔/枚举/评分/范围整数）且未启用工具，运行可走 System One 毫秒级极速路径。"
     },
     "flow": {

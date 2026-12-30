@@ -5,10 +5,12 @@
 
 import {
   BleGattCtTransport,
+  getStashedWebDevice,
   mqttSectionFromResolve,
   openCtGattChannel,
   parseApSsid,
   pruneIncompleteConfigSections,
+  setStashedWebDevice,
   softapFailureKind,
   softapHostForModel,
   type CapabilitiesResult,
@@ -230,7 +232,13 @@ export async function connectBleGattWithGuard(
       if (!isStale()) onDisconnect()
     }).then(async (ch) => {
       if (connectTimedOut || isStale()) {
+        // Preserve any restored Web Bluetooth device stash if this cleanup came from a
+        // late timeout rather than an explicit disconnect/device switch.
+        const stashedBefore = connectTimedOut && !isStale() ? getStashedWebDevice() : null
         await Promise.resolve(ch.disconnect()).catch(() => {})
+        if (stashedBefore && stashedBefore.id === deviceId && !isStale()) {
+          setStashedWebDevice(stashedBefore)
+        }
       }
       return ch
     }),

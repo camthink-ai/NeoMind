@@ -183,4 +183,74 @@ describe('BleGattCtTransport + session over fake GATT', () => {
     await transport.close()
     expect(disconnected).toBe(true)
   })
+
+  it('serializes concurrent sendRequest C2D multi-frame writes without interleaving', async () => {
+    const writtenSeqs: Array<{ msgId: number; seq: number }> = []
+    let d2cHandler: ((frame: Uint8Array) => void) | null = null
+    const assembler = new FragmentAssembler(23)
+
+    const channel: CtGattChannel = {
+      mtu: 23,
+      async writeC2d(frame: Uint8Array) {
+        // Record fragment header (byte 2 = messageId, byte 3 = index) and yield asynchronously
+        // so concurrent writers without serialization would interleave here.
+        writtenSeqs.push({ msgId: frame[2]!, seq: frame[3]! })
+        await new Promise((r) => setTimeout(r, 1))
+        const result = assembler.feed(frame)
+        if (result.type === 'assembled') {
+          const req = JSON.parse(new TextDecoder().decode(result.packet.bytes)) as {
+            id: number
+            op: string
+          }
+          const json = encodeResponse({
+            id: req.id,
+            op: resultOpName(req.op),
+            ok: true,
+            data: { echoed: req.id },
+          })
+          const frames = slicePacket({
+            mtu: 23,
+            kind: 'response',
+            messageId: req.id,
+            jsonText: json,
+          })
+          queueMicrotask(() => {
+            for (const f of frames) d2cHandler?.(f)
+          })
+        }
+      },
+      async subscribeD2c(handler) {
+        d2cHandler = handler
+      },
+      async readMeta() {
+        return null
+      },
+      disconnect() {},
+    }
+
+    const transport = new BleGattCtTransport(channel)
+    await transport.start()
+
+    const [r1, r2] = await Promise.all([
+      transport.sendRequest(
+        makeRequest(10, ProvOp.configSet, { wifi: { ssid: 'Office-Long-SSID-One', password: 'secret-password-1' } }),
+        { timeoutMs: 5_000 },
+      ),
+      transport.sendRequest(
+        makeRequest(11, ProvOp.configSet, { wifi: { ssid: 'Office-Long-SSID-Two', password: 'secret-password-2' } }),
+        { timeoutMs: 5_000 },
+      ),
+    ])
+
+    expect(r1.ok).toBe(true)
+    expect(r2.ok).toBe(true)
+    // Verify wire frames are strictly grouped by messageId (zero interleaving).
+    const msgIds = writtenSeqs.map((f) => f.msgId)
+    const firstMsgId = msgIds[0]!
+    const lastIdxOfFirst = msgIds.lastIndexOf(firstMsgId)
+    const firstIdxOfSecond = msgIds.findIndex((id) => id !== firstMsgId)
+    expect(firstIdxOfSecond).toBeGreaterThan(1)
+    expect(lastIdxOfFirst).toBe(firstIdxOfSecond - 1)
+    await transport.close()
+  })
 })

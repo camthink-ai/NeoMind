@@ -47,10 +47,13 @@ function FieldValuesInput({
   const serialized = values.join(', ')
 
   useEffect(() => {
+    // Use the exact same deduplication normalization as `commit()` so typing a
+    // new option sharing a prefix with an earlier option (e.g. `warn, warning`
+    // or `L1, L10`) never gets erased mid-keystroke when it momentarily equals it.
     const parsedCurrent = text
       .split(/[,，]/)
       .map((s) => s.trim())
-      .filter(Boolean)
+      .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx)
       .join(', ')
     if (parsedCurrent !== serialized) {
       setText(serialized)
@@ -974,6 +977,12 @@ export function ActionsOutputSection({
   )
 }
 
+function parseStrictInt(raw: string): number {
+  const trimmed = raw.trim()
+  if (!/^-?\d+$/.test(trimmed)) return Number.NaN
+  return Number.parseInt(trimmed, 10)
+}
+
 function BoundedIntRangeInputs({
   values,
   minPlaceholder,
@@ -990,38 +999,38 @@ function BoundedIntRangeInputs({
   const [maxText, setMaxText] = useState(String(maxVal))
 
   useEffect(() => {
-    setMinText((prev) => (Number.parseInt(prev, 10) === minVal ? prev : String(minVal)))
+    setMinText((prev) => (parseStrictInt(prev) === minVal ? prev : String(minVal)))
   }, [minVal])
 
   useEffect(() => {
-    setMaxText((prev) => (Number.parseInt(prev, 10) === maxVal ? prev : String(maxVal)))
+    setMaxText((prev) => (parseStrictInt(prev) === maxVal ? prev : String(maxVal)))
   }, [maxVal])
 
   const commitBound = (idx: 0 | 1, raw: string) => {
-    const parsed = Number.parseInt(raw, 10)
-    if (!Number.isFinite(parsed)) {
-      if (idx === 0) setMinText(String(values[0]))
-      else setMaxText(String(values[1]))
+    const parsed = parseStrictInt(raw)
+    if (!Number.isSafeInteger(parsed)) {
+      if (idx === 0) setMinText(String(minVal))
+      else setMaxText(String(maxVal))
       return
     }
     if (idx === 0) setMinText(String(parsed))
     else setMaxText(String(parsed))
-    const next: [number, number] = idx === 0 ? [parsed, values[1]] : [values[0], parsed]
+    const next: [number, number] = idx === 0 ? [parsed, maxVal] : [minVal, parsed]
     onChange(next)
   }
 
   return (
     <div className="flex items-center gap-2 pt-0.5">
       <Input
-        type="number"
-        step={1}
+        type="text"
+        inputMode="numeric"
         value={minText}
         onChange={(e) => {
           const raw = e.target.value
           setMinText(raw)
-          const parsed = Number.parseInt(raw, 10)
-          if (Number.isFinite(parsed)) {
-            onChange([parsed, values[1]])
+          const parsed = parseStrictInt(raw)
+          if (Number.isSafeInteger(parsed)) {
+            onChange([parsed, maxVal])
           }
         }}
         onBlur={() => commitBound(0, minText)}
@@ -1031,15 +1040,15 @@ function BoundedIntRangeInputs({
       />
       <span className="text-xs text-muted-foreground">–</span>
       <Input
-        type="number"
-        step={1}
+        type="text"
+        inputMode="numeric"
         value={maxText}
         onChange={(e) => {
           const raw = e.target.value
           setMaxText(raw)
-          const parsed = Number.parseInt(raw, 10)
-          if (Number.isFinite(parsed)) {
-            onChange([values[0], parsed])
+          const parsed = parseStrictInt(raw)
+          if (Number.isSafeInteger(parsed)) {
+            onChange([minVal, parsed])
           }
         }}
         onBlur={() => commitBound(1, maxText)}

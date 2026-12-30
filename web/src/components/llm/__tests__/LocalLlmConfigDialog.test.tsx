@@ -611,4 +611,57 @@ describe('LocalLlmConfigDialog', () => {
     expect(payload.capabilities).toBeUndefined()
     expect(payload.model).toBeUndefined()
   })
+
+  it('omits stale decision capabilities and old model when editing llama.cpp endpoint to an offline host', async () => {
+    vi.mocked(api.listLlamaCppServerInfo).mockRejectedValue(new Error('offline'))
+
+    const decisionEditing: PluginInstance & { capabilities?: unknown } = {
+      id: 'llama-decision-1',
+      name: 'Decision Server',
+      plugin_type: 'llamacpp',
+      enabled: true,
+      running: true,
+      config: { endpoint: 'http://127.0.0.1:29395', model: 'd1-2b.gguf' },
+      capabilities: {
+        supports_streaming: false,
+        supports_multimodal: true,
+        supports_thinking: false,
+        supports_tools: false,
+        decision: {
+          decision_only: true,
+          supports_vision: true,
+          max_ctx: 4096,
+          primitives: ['noul', 'choice'],
+        },
+        max_context: 4096,
+      },
+    }
+
+    render(
+      <LocalLlmConfigDialog
+        open
+        onOpenChange={onOpenChange}
+        backendType="llamacpp"
+        editingInstance={decisionEditing}
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    // Switch endpoint to a different offline host — stale decision badge and caps must clear.
+    const endpointInput = screen.getByDisplayValue('http://127.0.0.1:29395') as HTMLInputElement
+    fireEvent.change(endpointInput, { target: { value: 'http://192.168.1.99:8080' } })
+    expect(screen.queryByText('Decision')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /save|Save/i }))
+
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledTimes(1)
+    })
+    const payload = onUpdate.mock.calls[0][1] as Record<string, unknown>
+    expect(payload.endpoint).toBe('http://192.168.1.99:8080')
+    expect(payload.capabilities).toBeUndefined()
+    expect(payload.model).toBeUndefined()
+  })
 })

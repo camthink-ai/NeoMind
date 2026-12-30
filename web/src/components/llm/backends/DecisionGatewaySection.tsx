@@ -45,6 +45,7 @@ export function DecisionGatewaySection({
 
   useEffect(() => {
     const seq = ++requestSeqRef.current
+    setBusy(false)
     if (typeof api.getSystemOneStats !== 'function') return
     api
       .getSystemOneStats()

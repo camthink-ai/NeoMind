@@ -60,7 +60,7 @@ export const selectUnacknowledgedAlerts = (state: NeoMindStore): Alert[] =>
  * Get acknowledged alerts
  */
 export const selectAcknowledgedAlerts = (state: NeoMindStore): Alert[] =>
-  state.alerts.filter((a) => a.acknowledged)
+  state.alerts.filter((a) => a.acknowledged || a.status === 'acknowledged')
 
 /**
  * Get active (unresolved, non-dismissed, non-archived) alerts

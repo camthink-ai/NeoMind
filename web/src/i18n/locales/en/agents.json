@@ -1228,6 +1228,10 @@
       "rangeMax": "Max",
       "boundedIntOrderError": "Min must be strictly less than Max.",
       "boundedIntFastPathCapHint": "Range span > 127 (128 discrete bins) exceeds the System One fast-path limit — runs on the main LLM instead.",
+      "fieldNameRequired": "Output field name is required.",
+      "duplicateFieldName": "Duplicate output field name: {{field}}",
+      "writeTargetDeviceRequired": "{{field}}: write target device is required.",
+      "writeTargetMetricInvalid": "{{field}}: invalid write target metric \"{{metric}}\".",
       "sysoneFastPathReady": "All output fields are L0 decision types (boolean/enum/score/bounded int) with tools disabled — eligible for the System One fast-path."
     },
     "flow": {

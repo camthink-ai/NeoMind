@@ -24,6 +24,8 @@ export class BleGattCtTransport implements ProvTransport {
   private started = false
   private closed = false
   private disconnected = false
+  /** Serialize C2D frame bursts so concurrent requests never interleave or fail GATT busy. */
+  private writeChain: Promise<void> = Promise.resolve()
 
   constructor(channel: CtGattChannel) {
     this.channel = channel
@@ -99,11 +101,15 @@ export class BleGattCtTransport implements ProvTransport {
 
     let timeoutId: ReturnType<typeof setTimeout> | undefined
     try {
-      for (const frame of frames) {
-        if (this.closed) throw new Error('BleGattCtTransport is closed')
-        if (this.disconnected) throw new Error('Device disconnected')
-        await this.channel.writeC2d(frame)
-      }
+      const writeBurst = this.writeChain.then(async () => {
+        for (const frame of frames) {
+          if (this.closed) throw new Error('BleGattCtTransport is closed')
+          if (this.disconnected) throw new Error('Device disconnected')
+          await this.channel.writeC2d(frame)
+        }
+      })
+      this.writeChain = writeBurst.catch(() => {})
+      await writeBurst
       return await Promise.race([
         responsePromise,
         new Promise<ProvResponse>((_, reject) => {

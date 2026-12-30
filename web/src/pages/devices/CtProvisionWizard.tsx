@@ -220,6 +220,8 @@ function validationErrorCopy(
       return t('devices:ctProv.validationMqttPasswordTooLong')
     case 'mqtt_topic_too_long':
       return t('devices:ctProv.validationMqttTopicTooLong')
+    case 'mqtt_topic_invalid':
+      return t('devices:ctProv.validationMqttTopicInvalid')
     case 'mqtt_topic_wildcard':
       return t('devices:ctProv.validationMqttTopicWildcard')
     case 'webhook_url_required':
@@ -1088,7 +1090,7 @@ export function CtProvisionWizard({
                       size="sm"
                       className="h-8 px-2 text-xs"
                       onClick={() => void refreshWifiScan()}
-                      disabled={wifiScanning || ct.provisioning}
+                      disabled={wifiScanning || ct.connecting || ct.provisioning}
                     >
                       {wifiScanning ? (
                         <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
@@ -1549,7 +1551,10 @@ export function CtProvisionWizard({
                           <Input
                             id="ct-mqtt-client-id"
                             value={customClientId}
-                            onChange={(e) => setCustomClientId(e.target.value)}
+                            onChange={(e) => {
+                              setCustomClientId(e.target.value)
+                              if (mqttFormError) setMqttFormError(null)
+                            }}
                             className="font-mono text-sm"
                             autoComplete="off"
                           />
@@ -1565,7 +1570,10 @@ export function CtProvisionWizard({
                             <Input
                               id="ct-mqtt-username"
                               value={customUsername}
-                              onChange={(e) => setCustomUsername(e.target.value)}
+                              onChange={(e) => {
+                                setCustomUsername(e.target.value)
+                                if (mqttFormError) setMqttFormError(null)
+                              }}
                               autoComplete="off"
                             />
                           </Field>
@@ -1576,7 +1584,10 @@ export function CtProvisionWizard({
                             <PasswordInput
                               id="ct-mqtt-password"
                               value={customPassword}
-                              onChange={(e) => setCustomPassword(e.target.value)}
+                              onChange={(e) => {
+                                setCustomPassword(e.target.value)
+                                if (mqttFormError) setMqttFormError(null)
+                              }}
                               autoComplete="new-password"
                             />
                           </Field>
@@ -1612,7 +1623,10 @@ export function CtProvisionWizard({
                           <Input
                             id="ct-mqtt-topic"
                             value={customTopic}
-                            onChange={(e) => setCustomTopic(e.target.value)}
+                            onChange={(e) => {
+                              setCustomTopic(e.target.value)
+                              if (mqttFormError) setMqttFormError(null)
+                            }}
                             placeholder="device/{type}/{id}/uplink"
                             className="font-mono text-sm"
                             autoComplete="off"
@@ -1818,6 +1832,7 @@ export function CtProvisionWizard({
                   (webhookEnable &&
                     fieldDeclared(webhookFields, 'url') &&
                     !webhookUrl.trim()) ||
+                  wifiScanning ||
                   ct.connecting ||
                   ct.provisioning ||
                   (brokerSource === 'custom' && customEnable && !customHost.trim())

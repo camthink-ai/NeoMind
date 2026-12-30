@@ -258,5 +258,22 @@ describe('CT-Prov/1 NeoLinker PR #28 validation & gating', () => {
         topic: `${'a'.repeat(120)}/uplink`,
       }),
     ).toBeNull()
+    // Slash-only topic prefix is rejected
+    expect(
+      validateCustomMqttInput({
+        enable: true,
+        host: 'broker',
+        port: '1883',
+        topic: '///',
+      }),
+    ).toBe('mqtt_topic_invalid')
+    expect(
+      validateCustomMqttInput({
+        enable: true,
+        host: 'broker',
+        port: '1883',
+        topic: ' / ',
+      }),
+    ).toBe('mqtt_topic_invalid')
   })
 })

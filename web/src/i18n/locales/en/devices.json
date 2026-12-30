@@ -1061,6 +1061,7 @@
     "validationMqttUsernameTooLong": "Username must be at most 63 UTF‑8 bytes.",
     "validationMqttPasswordTooLong": "Password must be at most 127 UTF‑8 bytes.",
     "validationMqttTopicTooLong": "Topic must be at most 127 UTF‑8 bytes.",
+    "validationMqttTopicInvalid": "Topic must contain a valid non-slash path.",
     "validationMqttTopicWildcard": "Topic must not contain '+' or '#' wildcards.",
     "validationWebhookUrlTooLong": "Webhook URL must be at most 255 UTF‑8 bytes.",
     "validationWebhookSecretTooLong": "Signing secret must be at most 127 UTF‑8 bytes.",

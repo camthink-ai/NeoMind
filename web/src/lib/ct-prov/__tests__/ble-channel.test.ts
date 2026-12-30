@@ -489,4 +489,97 @@ describe('Tauri BLE channel lifecycle coordination', () => {
     expect(blecMock.stopScan).toHaveBeenCalled()
     warnSpy.mockRestore()
   })
+
+  it('waits for in-flight recovery connect teardown inside disconnect() before a new openCtGattChannel connects', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const events: string[] = []
+
+    const conn1 = blecMock.makeConn('DEV-RACE')
+    const connRecovered = blecMock.makeConn('DEV-RACE')
+    const connFresh = blecMock.makeConn('DEV-RACE')
+    vi.spyOn(conn1, 'disconnect').mockImplementation(async () => {
+      events.push('conn1.disconnect')
+    })
+    vi.spyOn(connRecovered, 'disconnect').mockImplementation(async () => {
+      events.push('connRecovered.disconnect')
+    })
+
+    let resolveRecoveryConnect!: (conn: typeof connRecovered) => void
+    const recoveryConnectPromise = new Promise<typeof connRecovered>((resolve) => {
+      resolveRecoveryConnect = resolve
+    })
+
+    let connectCount = 0
+    blecMock.connect.mockImplementation(async () => {
+      connectCount += 1
+      if (connectCount === 1) {
+        events.push('connect#1')
+        return conn1
+      }
+      if (connectCount === 2) {
+        events.push('connect#2-start')
+        return recoveryConnectPromise
+      }
+      events.push('connect#3-fresh')
+      return connFresh
+    })
+    blecMock.subscribe.mockRejectedValue(new Error('Characteristic not available'))
+    blecMock.startScan.mockImplementationOnce(async (cb: (found: unknown[]) => void) => {
+      cb([{ address: 'DEV-RACE', name: 'NE301-RACE', rssi: -50, services: [] }])
+    })
+
+    const ch1 = await openCtGattChannel('DEV-RACE')
+    const subPromise = ch1.subscribeD2c(() => {})
+    await vi.advanceTimersByTimeAsync(300)
+    // Recovery has now entered connect#2 and is awaiting OS BLE connect.
+    expect(events).toContain('connect#2-start')
+
+    let ch1Disconnected = false
+    const disconnectPromise = Promise.resolve(ch1.disconnect()).then(() => {
+      ch1Disconnected = true
+      events.push('ch1.disconnect-done')
+    })
+    // Start a fresh connection attempt immediately — must wait for recovery teardown!
+    const ch2Promise = openCtGattChannel('DEV-RACE')
+
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(ch1Disconnected).toBe(false)
+    expect(events).not.toContain('connect#3-fresh')
+
+    // Now the stale recovery connect resolves; recovery must tear it down BEFORE ch2 connects.
+    resolveRecoveryConnect(connRecovered)
+    await disconnectPromise
+    await expect(subPromise).rejects.toThrow(/Disconnected while reconnecting/)
+    const ch2 = await ch2Promise
+
+    expect(events.indexOf('connRecovered.disconnect')).toBeGreaterThan(-1)
+    expect(events.indexOf('connRecovered.disconnect')).toBeLessThan(events.indexOf('connect#3-fresh'))
+    await ch2.disconnect()
+    warnSpy.mockRestore()
+  })
+
+  it('aborts rediscoverBleDevice when stopBleScan is called before startScan resolves', async () => {
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve
+    })
+    let resolveStartScan!: () => void
+    blecMock.startScan.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStartScan = resolve
+          markEntered()
+        }),
+    )
+
+    const rediscoverPromise = rediscoverBleDevice('DEV-EARLY-STOP', 5_000)
+    await entered
+    const stopPromise = stopBleScan()
+    resolveStartScan()
+    await stopPromise
+    expect(await rediscoverPromise).toBe(false)
+    expect(blecMock.stopScan).toHaveBeenCalled()
+  })
 })

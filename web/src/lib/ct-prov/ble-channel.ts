@@ -112,6 +112,9 @@ let nextTauriScanId = 0
  * Safe no-op in browser mode or when no scan is running.
  */
 export async function stopBleScan(): Promise<void> {
+  // Bump scan epoch even when no scan is active yet so a `rediscoverBleDevice`
+  // currently awaiting `awaitPendingTauriDisconnect()` aborts before calling `startScan`.
+  nextTauriScanId += 1
   const current = activeTauriScan
   if (!current) return
   await current.stop(true)
@@ -129,9 +132,12 @@ export async function rediscoverBleDevice(
 ): Promise<boolean> {
   if (!isTauriEnv()) return true
   await stopBleScan()
+  const preWaitEpoch = nextTauriScanId
   await awaitPendingTauriDisconnect()
+  if (nextTauriScanId !== preWaitEpoch) return false
 
   const { startScan, stopScan } = await import('@mnlphlp/plugin-blec')
+  if (nextTauriScanId !== preWaitEpoch) return false
   const scanId = ++nextTauriScanId
   let foundTarget = false
   let stopped = false

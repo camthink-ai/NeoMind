@@ -1061,6 +1061,7 @@
     "validationMqttUsernameTooLong": "用户名不能超过 63 个 UTF‑8 字节。",
     "validationMqttPasswordTooLong": "密码不能超过 127 个 UTF‑8 字节。",
     "validationMqttTopicTooLong": "Topic 不能超过 127 个 UTF‑8 字节。",
+    "validationMqttTopicInvalid": "Topic 必须包含有效的非斜杠路径。",
     "validationMqttTopicWildcard": "Topic 不能包含通配符 '+' 或 '#'。",
     "validationWebhookUrlTooLong": "Webhook URL 不能超过 255 个 UTF‑8 字节。",
     "validationWebhookSecretTooLong": "签名密钥不能超过 127 个 UTF‑8 字节。",
