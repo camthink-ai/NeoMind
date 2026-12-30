@@ -1005,6 +1005,28 @@ impl HostLlmPort {
                         tool_results.push(format!("### Tool `{orig_name}` rejected\n{reason}"));
                         continue;
                     }
+                    if let Some(reason) =
+                        autonomous_shell_message_guard(cmd_str, request.managed_notify_enabled)
+                    {
+                        tracing::info!(
+                            agent_id = ?request.agent_id,
+                            managed_notify_enabled = request.managed_notify_enabled,
+                            command = %cmd_str,
+                            "Blocked redundant/unauthorized message CLI command inside autonomous agent run"
+                        );
+                        seen_tool_calls.insert(call_key, (2, true));
+                        recorded_tool_calls.push(ToolCallTrace {
+                            round: round as u32,
+                            name: orig_name.clone(),
+                            arguments: trace_args,
+                            success: false,
+                            result_preview: String::new(),
+                            error: Some(reason.to_string()),
+                            duration_ms: 0,
+                        });
+                        tool_results.push(format!("### Tool `{orig_name}` rejected\n{reason}"));
+                        continue;
+                    }
                     if !request.allowed_commands.is_empty() {
                         let has_extra_params = args.get("params").is_some_and(|p| match p {
                             serde_json::Value::Null => false,
@@ -1435,6 +1457,196 @@ pub(crate) fn classify_host_tool_capability(
         },
         scope: Some(trimmed.to_string()),
         idempotent: is_read_only,
+    }
+}
+
+/// Guard autonomous AI Agent `shell` invocations against live notification side
+/// effects that bypass the agent's `NotifyPolicy`:
+/// - Always blocks `neomind message channel-test` (live external probe noise;
+///   agents checking channel status should use read-only `channel-list`).
+/// - When `managed_notify_enabled` is true, blocks `neomind message send` so
+///   the agent cannot double-deliver reports or broadcast to unrelated channels.
+pub(crate) fn autonomous_shell_message_guard(
+    cmd_str: &str,
+    managed_notify_enabled: bool,
+) -> Option<&'static str> {
+    check_shell_segments_for_blocked_message_cmd(cmd_str, managed_notify_enabled, 0)
+}
+
+fn check_shell_segments_for_blocked_message_cmd(
+    cmd_str: &str,
+    managed_notify_enabled: bool,
+    depth: u8,
+) -> Option<&'static str> {
+    if depth > 2 {
+        return None;
+    }
+    for seg_tokens in split_shell_command_segments(cmd_str) {
+        if let Some(reason) =
+            check_single_command_tokens(&seg_tokens, managed_notify_enabled, depth)
+        {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn split_shell_command_segments(cmd: &str) -> Vec<Vec<String>> {
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut cur_seg: Vec<String> = Vec::new();
+    let mut cur_tok = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut chars = cmd.chars().peekable();
+
+    let flush_tok = |seg: &mut Vec<String>, tok: &mut String| {
+        if !tok.is_empty() {
+            seg.push(std::mem::take(tok));
+        }
+    };
+    let flush_seg = |segs: &mut Vec<Vec<String>>, seg: &mut Vec<String>| {
+        if !seg.is_empty() {
+            segs.push(std::mem::take(seg));
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        if escaped {
+            cur_tok.push(ch);
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            } else {
+                cur_tok.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '\'' | '"' => quote = Some(ch),
+            ';' | '\n' | '\r' | '|' | '&' | '(' | ')' | '`' => {
+                flush_tok(&mut cur_seg, &mut cur_tok);
+                flush_seg(&mut segments, &mut cur_seg);
+                // Consume doubled operators like `&&` or `||`.
+                if (ch == '&' || ch == '|') && chars.peek() == Some(&ch) {
+                    chars.next();
+                }
+            }
+            c if c.is_whitespace() => {
+                flush_tok(&mut cur_seg, &mut cur_tok);
+            }
+            '$' if chars.peek() == Some(&'(') => {
+                chars.next();
+                flush_tok(&mut cur_seg, &mut cur_tok);
+                flush_seg(&mut segments, &mut cur_seg);
+            }
+            _ => cur_tok.push(ch),
+        }
+    }
+    flush_tok(&mut cur_seg, &mut cur_tok);
+    flush_seg(&mut segments, &mut cur_seg);
+    segments
+}
+
+fn check_single_command_tokens(
+    tokens: &[String],
+    managed_notify_enabled: bool,
+    depth: u8,
+) -> Option<&'static str> {
+    let mut i = 0;
+    // Skip leading env assignments (`FOO=bar`), `env`, `sudo`, `command`, `exec`.
+    while i < tokens.len() {
+        let t = tokens[i].as_str();
+        if (t.contains('=') && !t.starts_with('-') && !t.starts_with('/'))
+            || matches!(t, "env" | "sudo" | "command" | "exec")
+        {
+            i += 1;
+            continue;
+        }
+        if t == "timeout" && i + 1 < tokens.len() {
+            i += 2;
+            continue;
+        }
+        break;
+    }
+    let exe = tokens.get(i)?.rsplit('/').next().unwrap_or("");
+    // Unwrap nested shell strings like `sh -c "neomind message send ..."`.
+    if matches!(exe, "sh" | "bash" | "zsh") {
+        let mut j = i + 1;
+        while j < tokens.len() {
+            if matches!(tokens[j].as_str(), "-c" | "-lc")
+                && let Some(inner) = tokens.get(j + 1)
+            {
+                return check_shell_segments_for_blocked_message_cmd(
+                    inner,
+                    managed_notify_enabled,
+                    depth + 1,
+                );
+            }
+            j += 1;
+        }
+        return None;
+    }
+    if !matches!(exe, "neomind" | "neomind-tauri") {
+        return None;
+    }
+
+    let rest = &tokens[i + 1..];
+    if rest
+        .iter()
+        .any(|t| matches!(t.as_str(), "--help" | "-h" | "help"))
+    {
+        return None;
+    }
+
+    // Collect first two positional subcommands while skipping global flags
+    // (e.g. `--json`, `--format json`, `--url http://...`, `--data-dir /...`).
+    let mut positionals: Vec<&str> = Vec::with_capacity(2);
+    let mut j = 0;
+    while j < rest.len() && positionals.len() < 2 {
+        let tok = rest[j].as_str();
+        if tok.starts_with('-') {
+            if !tok.contains('=')
+                && matches!(
+                    tok,
+                    "--format"
+                        | "-f"
+                        | "--url"
+                        | "--server"
+                        | "--api-key"
+                        | "--token"
+                        | "--data-dir"
+                        | "--timeout"
+                )
+            {
+                j += 2;
+            } else {
+                j += 1;
+            }
+            continue;
+        }
+        positionals.push(tok);
+        j += 1;
+    }
+
+    match (positionals.first().copied(), positionals.get(1).copied()) {
+        (Some("message"), Some("channel-test")) => Some(
+            "Shell command blocked: autonomous agents must not run `neomind message channel-test` \
+             because it sends live test notifications to external channels. Use read-only \
+             `neomind message channel-list` to inspect channel status.",
+        ),
+        (Some("message"), Some("send")) if managed_notify_enabled => Some(
+            "Shell command blocked: this agent already has managed notification delivery configured. \
+             Do NOT call `neomind message send` (which causes duplicate delivery and broadcasts to \
+             unrelated channels). Return your final report directly and the platform will deliver \
+             it automatically.",
+        ),
+        _ => None,
     }
 }
 
@@ -3162,6 +3374,76 @@ mod tests {
             r#"{"status":"normal","summary":"All 4 online devices healthy"}"#,
             &name_map
         ));
+    }
+
+    #[test]
+    fn autonomous_shell_message_guard_blocks_duplicate_send_and_channel_test() {
+        // `channel-test` is ALWAYS blocked on autonomous agents (even without managed notify).
+        assert!(
+            autonomous_shell_message_guard("neomind message channel-test IM --json", false)
+                .is_some()
+        );
+        assert!(
+            autonomous_shell_message_guard("neomind --format json message channel-test 测试", true)
+                .is_some()
+        );
+        assert!(
+            autonomous_shell_message_guard("/usr/local/bin/neomind message channel-test IM", false)
+                .is_some()
+        );
+        assert!(
+            autonomous_shell_message_guard(
+                "neomind message channel-list && neomind message channel-test IM",
+                false
+            )
+            .is_some()
+        );
+
+        // `message send` is blocked when managed_notify_enabled is true (direct, chained, full-path, or subshell).
+        assert!(
+            autonomous_shell_message_guard(
+                r#"neomind message send --title "报告" --body "正文""#,
+                true
+            )
+            .is_some()
+        );
+        assert!(
+            autonomous_shell_message_guard(
+                r#"bash -c 'neomind message send --title "报告" --body "正文"'"#,
+                true
+            )
+            .is_some()
+        );
+        assert!(
+            autonomous_shell_message_guard(
+                "NEOMIND_DATA_DIR=/tmp neomind-tauri message send --title t --body b",
+                true
+            )
+            .is_some()
+        );
+
+        // `message send` remains allowed when managed_notify_enabled is false.
+        assert!(
+            autonomous_shell_message_guard(
+                r#"neomind message send --title "报告" --body "正文""#,
+                false
+            )
+            .is_none()
+        );
+
+        // Read-only commands, help flags, and non-neomind commands remain allowed.
+        assert!(
+            autonomous_shell_message_guard("neomind message channel-list --json", true).is_none()
+        );
+        assert!(
+            autonomous_shell_message_guard("neomind message list --severity critical", true)
+                .is_none()
+        );
+        assert!(autonomous_shell_message_guard("neomind message send --help", true).is_none());
+        assert!(
+            autonomous_shell_message_guard("neomind message channel-test --help", true).is_none()
+        );
+        assert!(autonomous_shell_message_guard(r#"echo "neomind message send""#, true).is_none());
     }
 
     #[tokio::test]

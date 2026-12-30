@@ -68,6 +68,12 @@ pub struct LlmRequest {
     /// When true, this is a dry-run/test execution; side-effect tools must be rejected.
     #[serde(default)]
     pub dry_run: bool,
+    /// When true, the agent already has managed external notification delivery
+    /// configured (`notify.channels` non-empty with `on_complete` or `on_alert`).
+    /// Autonomous tool loops must block manual `neomind message send` so runs
+    /// never double-deliver or broadcast to unauthorized channels.
+    #[serde(default)]
+    pub managed_notify_enabled: bool,
     /// Sliding multi-turn task history from recent formal runs (oldest → newest).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history_turns: Vec<ConversationTurn>,

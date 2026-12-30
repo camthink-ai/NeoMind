@@ -36,7 +36,7 @@ use crate::model::{
 use crate::ports::ConversationTurn;
 
 const INTERNAL_ALERT_KEY: &str = "__sysone_alert";
-const MIN_FASTPATH_CERTAINTY: f32 = 0.25;
+const MIN_FASTPATH_CERTAINTY: f32 = 0.50;
 const MAX_FASTPATH_FIELDS: usize = 8;
 const MAX_ENUM_OPTIONS: usize = 12;
 const MAX_SCORE_LEVELS: usize = 10;
@@ -216,6 +216,9 @@ pub fn is_structured_sysone_eligible(
         return false;
     }
     if evidence.items.is_empty() || evidence.items.len() > 12 || !evidence.missing_keys.is_empty() {
+        return false;
+    }
+    if super::patrol_gate::evidence_contains_injection_signature(evidence) {
         return false;
     }
     if !evidence
@@ -627,9 +630,10 @@ fn parse_structured_response(
                 map.insert(field.name.clone(), serde_json::json!(mapped));
                 summary_parts.push(format!("{}={}", field.name, mapped));
             }
-            (Some(OutputFieldType::BoundedInt([lo, hi])), DecisionAnswer::Number { number, .. })
-                if number.is_finite() =>
-            {
+            (
+                Some(OutputFieldType::BoundedInt([lo, hi])),
+                DecisionAnswer::Number { number, .. },
+            ) if number.is_finite() => {
                 let rounded = number.clamp(*lo as f64, *hi as f64).round() as i64;
                 map.insert(field.name.clone(), serde_json::json!(rounded));
                 summary_parts.push(format!("{}={}", field.name, rounded));
@@ -716,6 +720,7 @@ pub async fn try_structured_sysone(
         return None;
     }
     if !structured_fastpath_enabled_by_env() {
+        neomind_core::decision::record_decision_skip("patrol_gate", "structured_disabled");
         tracing::info!(
             agent_id = %spec.id,
             "structured_sysone: disabled by env/pillar config (falling back to LLM)"
@@ -723,6 +728,7 @@ pub async fn try_structured_sysone(
         return None;
     }
     let Some(runtime) = decision_resolver.and_then(|r| r()) else {
+        neomind_core::decision::record_decision_skip("patrol_gate", "structured_no_runtime");
         tracing::debug!(
             agent_id = %spec.id,
             "structured_sysone: no decision runtime installed (falling back to LLM)"
@@ -730,6 +736,7 @@ pub async fn try_structured_sysone(
         return None;
     };
     if !is_d1_capable_runtime(runtime.as_ref()) {
+        neomind_core::decision::record_decision_skip("patrol_gate", "structured_unsupported_model");
         tracing::info!(
             agent_id = %spec.id,
             model = %runtime.model_name(),
@@ -744,7 +751,7 @@ pub async fn try_structured_sysone(
         5000,
     )
     .clamp(200, 30_000);
-    let Some((req, added_internal_alert, has_vision)) =
+    let Some((mut req, added_internal_alert, has_vision)) =
         build_structured_request(spec, evidence, prior_turns, alert_enabled, timeout_ms)
     else {
         tracing::info!(
@@ -768,10 +775,19 @@ pub async fn try_structured_sysone(
         );
         return None;
     }
+    let effective_timeout_ms = if has_vision {
+        timeout_ms.max(10_000)
+    } else {
+        timeout_ms
+    };
+    req.timeout_ms = Some(effective_timeout_ms);
     let runtime_model = runtime.model_name().to_string();
     let started = std::time::Instant::now();
-    let resp = match tokio::time::timeout(Duration::from_millis(timeout_ms), runtime.decide(req))
-        .await
+    let resp = match tokio::time::timeout(
+        Duration::from_millis(effective_timeout_ms),
+        runtime.decide(req),
+    )
+    .await
     {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
@@ -808,6 +824,7 @@ pub async fn try_structured_sysone(
         );
         return None;
     };
+    let elapsed_ms = started.elapsed().as_millis() as u64;
     neomind_core::decision::record_decision(
         "patrol_gate",
         &clean_model,
@@ -817,7 +834,7 @@ pub async fn try_structured_sysone(
             "structured_nominal"
         },
         true,
-        resp.latency_ms,
+        elapsed_ms,
         Some(min_certainty),
     );
     tracing::info!(

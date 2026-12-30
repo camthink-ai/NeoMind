@@ -131,6 +131,8 @@ impl AgentRunner for SinglePassRunner {
         }
 
         let alert_enabled = spec.notify.on_alert || !spec.controlled_actions.is_empty();
+        let managed_notify_enabled =
+            !spec.notify.channels.is_empty() && (spec.notify.on_complete || spec.notify.on_alert);
 
         // Optional System One structured fast-path for pure enum/boolean schemas:
         // silently returns None (0 LLM overhead) when no decision model is installed.
@@ -148,13 +150,28 @@ impl AgentRunner for SinglePassRunner {
 
         let (user, images) = build_evidence_prompt_with_media(&spec.user_prompt, evidence);
         let mut system = if tools_enabled {
-            String::from(
+            let mut s = String::from(
                 "You are a managed NeoMind agent with access to authorized tools. \
                  Actively call the available tools to query devices, run commands, or fetch live \
                  information needed to complete the task instead of claiming data is missing. \
                  Cite evidence keys when provided. Once you have the required results, respond \
                  directly with your final answer.",
-            )
+            );
+            if managed_notify_enabled {
+                s.push_str(&format!(
+                    " Notification delivery is already managed by the platform (channels: {}); \
+                     do NOT run `neomind message send` or `neomind message channel-test` — return \
+                     your final report directly and the platform will deliver it automatically \
+                     (use read-only `neomind message channel-list` to inspect channel status).",
+                    spec.notify.channels.join(", ")
+                ));
+            } else {
+                s.push_str(
+                    " Do NOT run `neomind message channel-test` during monitoring runs \
+                     (use read-only `neomind message channel-list` to inspect channel status).",
+                );
+            }
+            s
         } else {
             String::from(
                 "You are a managed NeoMind agent. Cite evidence keys. Mark missing deps. \
@@ -184,6 +201,7 @@ impl AgentRunner for SinglePassRunner {
                     allowed_commands,
                     expect_json,
                     dry_run,
+                    managed_notify_enabled,
                     history_turns: prior_turns.to_vec(),
                     images,
                 },
@@ -495,5 +513,83 @@ mod patrol_gate_runner_tests {
             .unwrap();
         assert!(out.alert_criteria_met);
         assert_eq!(llm.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn single_pass_sets_managed_notify_flag_and_system_guidance_for_tool_agents() {
+        use std::sync::Mutex;
+
+        struct CapturingLlm(Mutex<Option<LlmRequest>>);
+
+        #[async_trait]
+        impl LlmPort for CapturingLlm {
+            async fn resolve_backend(
+                &self,
+                _backend_id: Option<&str>,
+            ) -> crate::error::Result<LlmBackendCapabilities> {
+                Ok(LlmBackendCapabilities {
+                    multimodal: false,
+                    tools: true,
+                    model: "cap".into(),
+                })
+            }
+
+            async fn complete(
+                &self,
+                request: LlmRequest,
+                _cancel: CancellationToken,
+            ) -> crate::error::Result<LlmResponse> {
+                *self.0.lock().unwrap() = Some(request);
+                Ok(LlmResponse {
+                    text: "Final report".into(),
+                    alert_criteria_met: false,
+                    tool_calls: Vec::new(),
+                })
+            }
+        }
+
+        let mut spec = patrol_spec();
+        spec.tool_policy = ToolPolicy::Unrestricted;
+        spec.notify.channels = vec!["IM".into()];
+        spec.notify.on_complete = true;
+        spec.notify.on_alert = false;
+
+        let llm = Arc::new(CapturingLlm(Mutex::new(None)));
+        let runner = SinglePassRunner::new(llm.clone());
+        runner
+            .run(&spec, &fresh_ev("ok"), "e-notify", CancellationToken::new())
+            .await
+            .unwrap();
+
+        let captured = llm.0.lock().unwrap().clone().expect("captured request");
+        assert!(captured.managed_notify_enabled);
+        assert!(
+            captured
+                .system
+                .contains("do NOT run `neomind message send`")
+        );
+        assert!(captured.system.contains("channels: IM"));
+
+        // Without external notify channels, managed_notify_enabled is false,
+        // while channel-test prohibition remains in system prompt.
+        let mut no_notify_spec = spec.clone();
+        no_notify_spec.notify.channels.clear();
+        runner
+            .run(
+                &no_notify_spec,
+                &fresh_ev("ok"),
+                "e-no-notify",
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let captured2 = llm.0.lock().unwrap().clone().expect("captured request 2");
+        assert!(!captured2.managed_notify_enabled);
+        assert!(captured2.system.contains("neomind message channel-test"));
+        assert!(
+            !captured2
+                .system
+                .contains("do NOT run `neomind message send`")
+        );
     }
 }

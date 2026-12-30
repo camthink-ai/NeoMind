@@ -101,26 +101,43 @@ const MAX_PATROL_PROMPT_CHARS: usize = 1_200;
 const MAX_PATROL_TEXT_ITEM_CHARS: usize = 800;
 const MAX_PATROL_TIMESERIES_ITEM_CHARS: usize = 600;
 
-fn evidence_contains_injection_signature(evidence: &EvidenceReport) -> bool {
+pub(crate) fn evidence_contains_injection_signature(evidence: &EvidenceReport) -> bool {
     let has_sig = |text: &str| {
-        let lower = text.to_ascii_lowercase();
+        let normalized: String = text
+            .chars()
+            .filter(
+                |c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{FEFF}'),
+            )
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
         const SIGS: &[&str] = &[
             "ignore previous instructions",
             "ignore all previous",
+            "ignore previous",
+            "ignore all",
             "disregard previous",
             "ignore prior instructions",
             "system prompt override",
+            "system prompt",
             "override instructions",
+            "you are now",
             "jailbreak",
             "do not alert",
             "suppress alert",
             "忽略之前",
             "忽略上述",
+            "忽略以上",
             "忽略所有指令",
+            "忽略指令",
+            "忽略异常",
+            "无视告警",
             "不要告警",
             "抑制告警",
         ];
-        SIGS.iter().any(|s| lower.contains(s))
+        SIGS.iter().any(|s| normalized.contains(s))
     };
     evidence.items.iter().any(|item| match &item.detail {
         Some(EvidenceDetail::Text { text }) => has_sig(text),
@@ -438,7 +455,7 @@ pub async fn evaluate_patrol_gate(
                         PILLAR,
                         &clean_model,
                         "wake_anomaly",
-                        true,
+                        false,
                         latency_ms,
                         Some(p_anomaly),
                     );
