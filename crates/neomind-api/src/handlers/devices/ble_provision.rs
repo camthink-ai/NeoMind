@@ -399,14 +399,31 @@ fn resolve_mqtt_config(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        if let Some(t) = raw_topic
-            && t.trim_matches('/').is_empty()
-        {
-            return Err(ErrorResponse::bad_request(
-                "custom_mqtt.topic_prefix must contain a valid non-slash topic path",
-            ));
-        }
-        let topic_prefix = raw_topic.map(|s| s.to_string()).unwrap_or(default_prefix);
+        let topic_prefix = if let Some(t) = raw_topic {
+            if t.chars().any(|c| c == '+' || c == '#' || c.is_control()) {
+                return Err(ErrorResponse::bad_request(
+                    "custom_mqtt.topic_prefix must not contain MQTT wildcards (+, #) or control characters",
+                ));
+            }
+            let raw_no_trailing = t.trim_end_matches('/');
+            let trimmed = t.trim_matches('/');
+            let base = trimmed
+                .strip_suffix("/uplink")
+                .map(|p| p.trim_end_matches('/'))
+                .unwrap_or(trimmed);
+            if base.is_empty()
+                || raw_no_trailing
+                    .strip_suffix("/uplink")
+                    .is_some_and(|p| p.trim_matches('/').is_empty())
+            {
+                return Err(ErrorResponse::bad_request(
+                    "custom_mqtt.topic_prefix must contain a valid non-slash topic path",
+                ));
+            }
+            trimmed.to_string()
+        } else {
+            default_prefix
+        };
         let client_id = custom
             .client_id
             .as_ref()
@@ -512,9 +529,10 @@ pub async fn ble_provision_handler(
         let mqtt_config =
             resolve_mqtt_config_for_provision(&state, &req, &existing.device_type, &device_id)
                 .await?;
-        let topic_prefix = mqtt_config.topic_prefix.trim_end_matches('/').to_string();
+        let topic_prefix = mqtt_config.topic_prefix.trim_matches('/').to_string();
         let topic_prefix = topic_prefix
             .strip_suffix("/uplink")
+            .map(|p| p.trim_end_matches('/'))
             .unwrap_or(&topic_prefix)
             .to_string();
 
@@ -577,9 +595,10 @@ pub async fn ble_provision_handler(
     // 4. Resolve broker config (NeoMind subscribed or device-custom)
     let mqtt_config =
         resolve_mqtt_config_for_provision(&state, &req, &req.device_type, &device_id).await?;
-    let topic_prefix = mqtt_config.topic_prefix.trim_end_matches('/').to_string();
+    let topic_prefix = mqtt_config.topic_prefix.trim_matches('/').to_string();
     let topic_prefix = topic_prefix
         .strip_suffix("/uplink")
+        .map(|p| p.trim_end_matches('/'))
         .unwrap_or(&topic_prefix)
         .to_string();
 
@@ -931,5 +950,40 @@ mod tests {
             adapter_id_for_broker("broker-1").as_deref(),
             Some("external-broker-1")
         );
+    }
+
+    #[test]
+    fn custom_mqtt_rejects_bare_uplink_and_wildcards_and_normalizes_prefix() {
+        for bad in ["/uplink", "///uplink/", "device/+/uplink", "device/#"] {
+            let req = base_req(Some(CustomMqttRequest {
+                host: "192.168.1.10".into(),
+                port: 1883,
+                username: String::new(),
+                password: String::new(),
+                tls: false,
+                enable: true,
+                qos: 1,
+                topic_prefix: Some(bad.into()),
+                client_id: None,
+            }));
+            assert!(
+                resolve_mqtt_config(&req, "ne101_camera", "ne101_a2f003").is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+
+        let req = base_req(Some(CustomMqttRequest {
+            host: "192.168.1.10".into(),
+            port: 1883,
+            username: String::new(),
+            password: String::new(),
+            tls: false,
+            enable: true,
+            qos: 1,
+            topic_prefix: Some("/factory/cam01/uplink/".into()),
+            client_id: None,
+        }));
+        let cfg = resolve_mqtt_config(&req, "ne101_camera", "ne101_a2f003").unwrap();
+        assert_eq!(cfg.topic_prefix, "factory/cam01/uplink");
     }
 }

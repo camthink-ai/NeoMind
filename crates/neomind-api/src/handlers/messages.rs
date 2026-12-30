@@ -372,6 +372,17 @@ pub async fn get_message_chain_handler(
 
 /// Dismiss an alert as a false positive (002 §3.4).
 ///
+/// Map `neomind_messages::Error` variants to accurate HTTP status codes
+/// (`404` for `NotFound`, `400` for `Validation`/`InvalidConfiguration`, `500` otherwise).
+fn map_message_error(err: neomind_messages::Error) -> ErrorResponse {
+    match err {
+        neomind_messages::Error::NotFound(msg) => ErrorResponse::not_found(msg),
+        neomind_messages::Error::Validation(msg)
+        | neomind_messages::Error::InvalidConfiguration(msg) => ErrorResponse::bad_request(msg),
+        other => ErrorResponse::internal(other.to_string()),
+    }
+}
+
 /// POST /api/messages/:id/false-positive
 ///
 /// The human half of the feedback loop: the operator says "this should not have
@@ -404,7 +415,7 @@ pub async fn mark_message_false_positive_handler(
         .message_manager
         .mark_false_positive(&msg_id)
         .await
-        .map_err(|e| ErrorResponse::internal(e.to_string()))?;
+        .map_err(map_message_error)?;
 
     ok(json!({
         "message_id": id,
@@ -439,7 +450,7 @@ pub async fn delete_message_handler(
         .message_manager
         .delete(&msg_id)
         .await
-        .map_err(|e| ErrorResponse::internal(e.to_string()))?;
+        .map_err(map_message_error)?;
 
     ok(json!({
         "message": "Message deleted",
@@ -474,7 +485,7 @@ pub async fn acknowledge_message_handler(
         .message_manager
         .acknowledge(&msg_id)
         .await
-        .map_err(|e| ErrorResponse::internal(e.to_string()))?;
+        .map_err(map_message_error)?;
 
     ok(json!({
         "acknowledged": true,
@@ -509,7 +520,7 @@ pub async fn resolve_message_handler(
         .message_manager
         .resolve(&msg_id)
         .await
-        .map_err(|e| ErrorResponse::internal(e.to_string()))?;
+        .map_err(map_message_error)?;
 
     ok(json!({
         "resolved": true,
@@ -544,7 +555,7 @@ pub async fn archive_message_handler(
         .message_manager
         .archive(&msg_id)
         .await
-        .map_err(|e| ErrorResponse::internal(e.to_string()))?;
+        .map_err(map_message_error)?;
 
     ok(json!({
         "archived": true,

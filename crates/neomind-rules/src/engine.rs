@@ -114,6 +114,9 @@ pub struct RuleEngine {
     subscription_index: Arc<StdRwLock<HashMap<String, Arc<Vec<RuleId>>>>>,
     /// Cooldown tracking: RuleId → last trigger Instant
     pub(crate) cooldowns: Arc<StdRwLock<HashMap<RuleId, Instant>>>,
+    /// Rules whose active cooldown was triggered by a `FalsePositive`-suppressed
+    /// notification (capped to 60s and cleared immediately once `!condition_met`).
+    suppressed_cooldowns: Arc<StdRwLock<std::collections::HashSet<RuleId>>>,
     /// Consecutive all-actions-failed count per rule. Gates the cooldown
     /// refund so a persistently-failing rule paces itself instead of re-firing
     /// on every matching data point.
@@ -165,6 +168,7 @@ impl RuleEngine {
             rules: Arc::new(StdRwLock::new(HashMap::new())),
             subscription_index: Arc::new(StdRwLock::new(HashMap::new())),
             cooldowns: Arc::new(StdRwLock::new(HashMap::new())),
+            suppressed_cooldowns: Arc::new(StdRwLock::new(std::collections::HashSet::new())),
             consecutive_action_failures: Arc::new(StdRwLock::new(HashMap::new())),
             value_provider,
             history: Arc::new(RwLock::new(VecDeque::new())),
@@ -188,6 +192,7 @@ impl RuleEngine {
             rules: Arc::clone(&self.rules),
             subscription_index: Arc::clone(&self.subscription_index),
             cooldowns: Arc::clone(&self.cooldowns),
+            suppressed_cooldowns: Arc::clone(&self.suppressed_cooldowns),
             consecutive_action_failures: Arc::clone(&self.consecutive_action_failures),
             value_provider: Arc::clone(&self.value_provider),
             history: Arc::clone(&self.history),
@@ -333,8 +338,10 @@ impl RuleEngine {
         drop(rules);
         if removed {
             self.rebuild_all_subscriptions();
-            // Clean up cooldown for removed rule
+            // Clean up cooldown and failure counters for removed rule
             self.cooldowns.write().remove(id);
+            self.suppressed_cooldowns.write().remove(id);
+            self.consecutive_action_failures.write().remove(id);
         }
         Ok(removed)
     }
@@ -718,9 +725,15 @@ impl RuleEngine {
         .await;
 
         if !condition_met {
-            // Reset condition_since and cancel any pending for_duration timer
+            // Reset condition_since and cancel any pending for_duration timer.
+            // If the current cooldown came from a Pillar A false-alarm suppression,
+            // release it immediately once normal readings resume so genuine
+            // subsequent emergencies are never blinded by a long rule cooldown.
             self.cancel_for_duration_timer(rule_id);
             self.update_condition_since(rule_id, false).await;
+            if self.suppressed_cooldowns.write().remove(rule_id) {
+                self.cooldowns.write().remove(rule_id);
+            }
             return Ok(());
         }
 
@@ -812,6 +825,25 @@ impl RuleEngine {
                     }
                 }
             }
+        }
+
+        // Mirror execute_rule's one-shot cooldown refund when every action failed
+        // synchronously (e.g. action_semaphore contention during a burst).
+        if actions_executed.is_empty() && first_error.is_some() {
+            let mut failures = self.consecutive_action_failures.write();
+            let count = failures.entry(rule_id.clone()).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                drop(failures);
+                self.cooldowns.write().remove(rule_id);
+                self.suppressed_cooldowns.write().remove(rule_id);
+                tracing::warn!(
+                    rule_id = %rule_id,
+                    "All actions failed in evaluate_and_fire — refunded cooldown for one immediate retry"
+                );
+            }
+        } else if !actions_executed.is_empty() {
+            self.consecutive_action_failures.write().remove(rule_id);
         }
 
         // Update state (cooldown already claimed before action execution)
@@ -1088,6 +1120,15 @@ impl RuleEngine {
                     let history = Arc::clone(&self.history);
                     let store = self.rule_store.read().as_ref().cloned();
                     let resolver = self.decision_resolver.read().clone();
+                    let cooldowns = Arc::clone(&self.cooldowns);
+                    let suppressed_cooldowns = Arc::clone(&self.suppressed_cooldowns);
+                    let is_notify_only_rule =
+                        self.rules.read().get(&execution.rule_id).is_some_and(|r| {
+                            !r.actions.is_empty()
+                                && r.actions
+                                    .iter()
+                                    .all(|a| matches!(a, RuleAction::Notify { .. }))
+                        });
                     let trigger_value_owned = trigger_value_display.map(str::to_string);
                     let execution_ref = execution.clone();
                     let accepted = format!("NOTIFY: {}", formatted);
@@ -1114,6 +1155,21 @@ impl RuleEngine {
                             &triage_cfg,
                         )
                         .await;
+                        if is_notify_only_rule
+                            && msg.status == neomind_messages::MessageStatus::FalsePositive
+                        {
+                            // Do not let a suppressed transient sensor glitch lock a long
+                            // rule.cooldown (e.g. 15m-1h): mark as suppressed so the
+                            // effective cooldown caps at 60s and clears immediately once
+                            // `!condition_met` is observed.
+                            if cooldowns.read().contains_key(&execution_ref.rule_id) {
+                                suppressed_cooldowns
+                                    .write()
+                                    .insert(execution_ref.rule_id.clone());
+                            }
+                        } else {
+                            suppressed_cooldowns.write().remove(&execution_ref.rule_id);
+                        }
                         // try_create_message (not create_message): the plain
                         // call returns Ok even when EVERY channel failed —
                         // the message is stored, only the push is lost — and
@@ -1377,9 +1433,14 @@ impl RuleEngine {
     // -- State helpers --
 
     fn is_in_cooldown(&self, rule_id: &RuleId, rule: &CompiledRule) -> bool {
+        let effective_cooldown = if self.suppressed_cooldowns.read().contains(rule_id) {
+            rule.cooldown.min(Duration::from_secs(60))
+        } else {
+            rule.cooldown
+        };
         let cooldowns = self.cooldowns.read();
         if let Some(last) = cooldowns.get(rule_id) {
-            last.elapsed() < rule.cooldown
+            last.elapsed() < effective_cooldown
         } else {
             false
         }
@@ -1392,13 +1453,19 @@ impl RuleEngine {
     /// modifying state. This closes the TOCTOU window between `is_in_cooldown`
     /// and `set_cooldown` that could allow concurrent double-firing.
     fn try_claim_cooldown(&self, rule_id: &RuleId, cooldown: Duration) -> bool {
+        let effective_cooldown = if self.suppressed_cooldowns.read().contains(rule_id) {
+            cooldown.min(Duration::from_secs(60))
+        } else {
+            cooldown
+        };
         let mut cooldowns = self.cooldowns.write();
         if let Some(last) = cooldowns.get(rule_id) {
-            if last.elapsed() < cooldown {
+            if last.elapsed() < effective_cooldown {
                 return false;
             }
         }
         cooldowns.insert(rule_id.clone(), Instant::now());
+        self.suppressed_cooldowns.write().remove(rule_id);
         true
     }
 

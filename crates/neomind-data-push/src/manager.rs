@@ -467,8 +467,34 @@ async fn query_latest_for_pattern(
     }
 
     let mut best: Option<TemplateContext> = None;
+    let raw_trimmed = pattern.trim();
+    let is_prefix_pattern = raw_trimmed.ends_with('*') || raw_trimmed.ends_with('.');
     for (source_id, metric) in candidates {
         if let Some(metric) = metric {
+            if is_prefix_pattern {
+                let metrics = telemetry.list_metrics(&source_id).await?;
+                for m in metrics {
+                    if m == "_raw" || m == "ts" {
+                        continue;
+                    }
+                    if (m == metric || m.starts_with(&metric))
+                        && let Some(candidate) =
+                            latest_context_for_metric(telemetry, &source_id, &m).await?
+                        && best.as_ref().is_none_or(|current| {
+                            (
+                                neomind_storage::timestamp_sort_key(candidate.timestamp),
+                                candidate.timestamp,
+                            ) > (
+                                neomind_storage::timestamp_sort_key(current.timestamp),
+                                current.timestamp,
+                            )
+                        })
+                    {
+                        best = Some(candidate);
+                    }
+                }
+                continue;
+            }
             if let Some(candidate) =
                 latest_context_for_metric(telemetry, &source_id, &metric).await?
                 && best.as_ref().is_none_or(|current| {

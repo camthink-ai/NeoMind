@@ -627,12 +627,14 @@ pub async fn update_backend_handler(
     if let Some(endpoint) = req.endpoint {
         instance.endpoint = Some(endpoint);
     }
+    let req_had_model = req.model.is_some();
     if let Some(model) = req.model {
         instance.model = model.clone();
         // Only re-detect capabilities when the model actually changed; a
         // partial PUT repeating the same model without `capabilities` must
         // not clobber runtime-probed decision or multimodal flags.
         if model_changed {
+            let prev_user_override = instance.capabilities.multimodal_user_override;
             // Re-detect capabilities when model changes
             // For Ollama, try API detection first
             if matches!(instance.backend_type, LlmBackendType::Ollama) {
@@ -672,6 +674,11 @@ pub async fn update_backend_handler(
                 }
             } else {
                 adjust_capabilities_for_model(&model, &mut instance.capabilities);
+            }
+            if let Some(override_val) = prev_user_override {
+                instance.capabilities.multimodal_user_override = Some(override_val);
+                instance.capabilities.supports_multimodal = override_val;
+                instance.capabilities.multimodal_source = Some("user_override".to_string());
             }
         }
     }
@@ -728,39 +735,20 @@ pub async fn update_backend_handler(
         let saved_decision = instance.capabilities.decision.clone();
         let saved_max_context = instance.capabilities.max_context;
 
-        // Adjust capabilities based on model name
-        adjust_capabilities_for_model(&instance.model, &mut capabilities);
-
-        // Restore preserved fields unless the caller explicitly cleared them
-        // (sending `null` for the override). Since the request deserializer
-        // can't distinguish "absent" from "explicit null" for an Option<bool>,
-        // we always restore — the dedicated PATCH endpoint is the only way to
-        // clear an override.
-        //
-        // Priority: user_override > runtime_api > name-based detection.
-        // The frontend doesn't send multimodal_source, so adjust_capabilities_for_model
-        // would overwrite a correct runtime_api detection with a less-accurate
-        // name-based guess (e.g. qwen3.5 correctly detected by Ollama /api/show as
-        // multimodal, but missed by both registry and heuristic). We must restore the
-        // runtime_api source and its associated multimodal value.
+        // Honor explicit caller-provided capabilities (e.g. live `/props` or
+        // `/api/show` probes, or custom VLM companions with `supports_tools: false`)
+        // without clobbering them via model-name heuristics (matching create_backend_handler).
         if capabilities.multimodal_user_override.is_none() {
             capabilities.multimodal_user_override = saved_user_override;
             if let Some(override_val) = saved_user_override {
-                // Override restored → all three fields must reflect it:
-                // supports_multimodal (effective value), source (provenance),
-                // and multimodal_user_override (already set above). Without
-                // syncing supports_multimodal, the runtime would read the
-                // auto-detected value and ignore the user's override.
                 capabilities.supports_multimodal = override_val;
                 capabilities.multimodal_source = Some("user_override".to_string());
-            } else if saved_source.as_deref() == Some("runtime_api") {
-                // Runtime API detection (Ollama /api/show) is authoritative —
-                // restore both the value and source so the correct detection
-                // from the third-party backend isn't lost.
+            } else if !endpoint_or_model_changed && saved_source.as_deref() == Some("runtime_api") {
                 capabilities.supports_multimodal = saved_multimodal;
                 capabilities.multimodal_source = saved_source;
             }
-            // else: leave source alone — adjust_capabilities_for_model set it.
+        } else if capabilities.multimodal_source.is_none() {
+            capabilities.multimodal_source = Some("user_override".to_string());
         }
 
         if !endpoint_or_model_changed {
@@ -808,15 +796,27 @@ pub async fn update_backend_handler(
                 }
             }
             neomind_agent::llm_backends::DecisionProbeOutcome::Unreachable => {
+                // If a LlamaCpp instance switched to a new offline endpoint without
+                // providing a fresh model or capabilities, clear the stale previous
+                // server's model name & capabilities instead of leaking e.g. old
+                // VLM/decision capabilities onto the new endpoint.
+                let reset_offline_llamacpp = endpoint_changed
+                    && matches!(instance.backend_type, LlmBackendType::LlamaCpp)
+                    && !req_had_model
+                    && !req_had_capabilities;
+                if reset_offline_llamacpp {
+                    instance.model = "default".to_string();
+                }
                 let stale_carried_over = !req_had_capabilities
                     || (saved_decision_before.is_some()
                         && instance.capabilities.decision == saved_decision_before);
-                if stale_carried_over
-                    && (instance.capabilities.decision.is_some() || was_decision_only)
+                if (stale_carried_over
+                    && (instance.capabilities.decision.is_some() || was_decision_only))
+                    || reset_offline_llamacpp
                 {
                     instance.capabilities.decision = None;
                     instance.is_rknn3 = false;
-                    if was_decision_only {
+                    if was_decision_only || reset_offline_llamacpp {
                         let saved_override = instance.capabilities.multimodal_user_override;
                         let mut restored =
                             LlmBackendInstance::default_capabilities(&instance.backend_type);
@@ -2953,6 +2953,11 @@ pub async fn decision_batch_handler(
         )));
     }
     let runtime = resolve_decision_runtime_with_fallback(req.backend_id.as_deref())?;
+    if total_images > 0 && !runtime.capabilities().supports_vision {
+        return Err(ErrorResponse::bad_request(
+            "Decision model does not support image inputs".to_string(),
+        ));
+    }
     let runtime_model = runtime.model_name().to_string();
     let clean_model = neomind_core::decision::sanitize_decision_model_name(&runtime_model, None);
     let gateway_p2_slots = neomind_core::decision::global_gateway_p2_slots().clamp(1, 4);

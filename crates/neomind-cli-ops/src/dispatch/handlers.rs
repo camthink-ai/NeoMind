@@ -161,24 +161,32 @@ fn resolve_transform_code(
         )?));
     }
     if let Some(obj) = body.as_ref() {
-        if let Some(b64) = obj
-            .get("code_base64")
-            .or_else(|| obj.get("js_code_base64"))
-            .and_then(|v| v.as_str())
-        {
-            let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(cleaned)
-                .map_err(|e| anyhow::anyhow!("invalid body.code_base64 payload: {e}"))?;
-            let text = String::from_utf8(bytes)
-                .map_err(|e| anyhow::anyhow!("body.code_base64 is not valid UTF-8: {e}"))?;
-            return Ok(Some(ensure_non_empty_transform_code(
-                text,
-                "body.code_base64",
-            )?));
+        for b64_key in ["code_base64", "js_code_base64"] {
+            if let Some(val) = obj.get(b64_key)
+                && !val.is_null()
+            {
+                let b64 = val.as_str().ok_or_else(|| {
+                    anyhow::anyhow!("body.{b64_key} must be a base64-encoded string")
+                })?;
+                let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(cleaned)
+                    .map_err(|e| anyhow::anyhow!("invalid body.{b64_key} payload: {e}"))?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|e| anyhow::anyhow!("body.{b64_key} is not valid UTF-8: {e}"))?;
+                return Ok(Some(ensure_non_empty_transform_code(
+                    text,
+                    &format!("body.{b64_key}"),
+                )?));
+            }
         }
         for key in ["code", "js_code"] {
-            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            if let Some(val) = obj.get(key)
+                && !val.is_null()
+            {
+                let s = val
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("body.{key} must be a string"))?;
                 return Ok(Some(ensure_non_empty_transform_code(
                     s.to_string(),
                     &format!("body.{key}"),

@@ -8,9 +8,9 @@
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 
-/// Safely read a bounded regular file without blocking on FIFOs/sockets or
-/// allowing unbounded TOCTOU reads. Uses `O_NONBLOCK` on Unix + `fstat`
-/// `is_file()` + `Read::take(max_bytes + 1)`.
+/// Safely read a bounded regular file without allowing unbounded TOCTOU reads.
+/// Checks `metadata()` + `fstat` `is_file()` & `len() <= max_bytes` +
+/// `Read::take(max_bytes + 1)`.
 pub fn read_bounded_regular_file_bytes(
     path: &std::path::Path,
     flag_name: &str,
@@ -37,6 +37,14 @@ pub fn read_bounded_regular_file_bytes(
         .map_err(|e| anyhow!("failed to inspect {flag_name} '{}': {e}", path.display()))?;
     if !fmeta.is_file() {
         anyhow::bail!("{flag_name} '{}' must be a regular file", path.display());
+    }
+    if fmeta.len() > max_bytes {
+        anyhow::bail!(
+            "{flag_name} '{}' is too large ({} bytes; max {} bytes)",
+            path.display(),
+            fmeta.len(),
+            max_bytes
+        );
     }
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))

@@ -159,6 +159,10 @@ impl MessageManager {
             .values()
             .filter(|m| {
                 m.timestamp >= cutoff
+                    && matches!(
+                        m.status,
+                        MessageStatus::Active | MessageStatus::Acknowledged
+                    )
                     && m.tags.iter().any(|t| t == "sysone:batch_digest")
                     && !m.tags.iter().any(|t| t == "sysone:digest_flushed")
             })
@@ -283,12 +287,28 @@ impl MessageManager {
         }
     }
 
+    /// Remove any pending digest entries belonging to `ids` (called when an alert
+    /// is dismissed as false_positive, resolved, archived, or deleted).
+    async fn prune_digest_queue_for_ids(&self, ids: &[MessageId]) {
+        if ids.is_empty() {
+            return;
+        }
+        let id_strs: std::collections::HashSet<String> =
+            ids.iter().map(ToString::to_string).collect();
+        let mut q = self.digest_queue.write().await;
+        q.retain(|e| {
+            e.message_id
+                .as_ref()
+                .is_none_or(|mid| !id_strs.contains(mid))
+        });
+    }
+
     /// Flush all queued Pillar M digest entries as consolidated outbound notification(s),
     /// grouping strictly by originating IM channel (never broadcasting one channel's
     /// deferred alerts to another), preserving the highest severity per group,
-    /// truncating safely under IM message limits, pruning expired (>24h) or deleted-channel
-    /// entries, avoiding duplicate in-app spam on disabled/rejected/failing channels, and
-    /// re-queueing only temporarily undeliverable groups.
+    /// truncating safely under IM message limits, pruning expired (>24h), terminal/deleted,
+    /// or deleted-channel entries, avoiding duplicate in-app spam on disabled/rejected/failing
+    /// channels, and re-queueing only temporarily undeliverable groups.
     pub async fn flush_outreach_digest(&self) -> Result<Option<(Message, DeliveryReport)>> {
         let entries: Vec<_> = {
             let mut q = self.digest_queue.write().await;
@@ -299,10 +319,34 @@ impl MessageManager {
         };
 
         let cutoff = chrono::Utc::now() - chrono::Duration::hours(24);
-        let (live_entries, expired_entries): (Vec<_>, Vec<_>) =
+        let (within_ttl, expired_entries): (Vec<_>, Vec<_>) =
             entries.into_iter().partition(|e| e.timestamp >= cutoff);
         if !expired_entries.is_empty() {
             self.mark_digest_entries_resolved(&expired_entries, None)
+                .await;
+        }
+        // Drop entries whose underlying stored message was deleted or transitioned
+        // to FalsePositive / Resolved / Archived in-app before the digest flushed.
+        let (live_entries, dismissed_entries): (Vec<_>, Vec<_>) = {
+            let msgs = self.messages.read().await;
+            within_ttl.into_iter().partition(|e| {
+                let Some(ref mid_str) = e.message_id else {
+                    return true;
+                };
+                let Ok(mid) = MessageId::from_string(mid_str) else {
+                    // Synthetic non-UUID test entry: keep untouched.
+                    return true;
+                };
+                msgs.get(&mid).is_some_and(|m| {
+                    matches!(
+                        m.status,
+                        MessageStatus::Active | MessageStatus::Acknowledged
+                    )
+                })
+            })
+        };
+        if !dismissed_entries.is_empty() {
+            self.mark_digest_entries_resolved(&dismissed_entries, None)
                 .await;
         }
         if live_entries.is_empty() {
@@ -1038,10 +1082,18 @@ impl MessageManager {
                                 existing.tags.push(tag);
                             }
                             if persist_channels {
-                                let meta = existing
+                                if !existing
                                     .metadata
-                                    .get_or_insert_with(|| serde_json::json!({}));
-                                if let Some(obj) = meta.as_object_mut() {
+                                    .as_ref()
+                                    .is_some_and(serde_json::Value::is_object)
+                                {
+                                    existing.metadata = Some(serde_json::json!({}));
+                                }
+                                if let Some(obj) = existing
+                                    .metadata
+                                    .as_mut()
+                                    .and_then(serde_json::Value::as_object_mut)
+                                {
                                     obj.insert(
                                         "pending_digest_channels".to_string(),
                                         serde_json::json!(im_target_names),
@@ -1393,6 +1445,8 @@ impl MessageManager {
                 .await
                 .map_err(|e| Error::Storage(format!("Failed to update message: {}", e)))?;
         }
+        self.prune_digest_queue_for_ids(std::slice::from_ref(id))
+            .await;
 
         Ok(())
     }
@@ -1461,6 +1515,8 @@ impl MessageManager {
                 .await
                 .map_err(|e| Error::Storage(format!("Failed to update message: {}", e)))?;
         }
+        self.prune_digest_queue_for_ids(std::slice::from_ref(id))
+            .await;
 
         if let Some(event_bus) = self.event_bus.read().await.as_ref() {
             use neomind_core::NeoMindEvent;
@@ -1497,6 +1553,8 @@ impl MessageManager {
                 .await
                 .map_err(|e| Error::Storage(format!("Failed to update message: {}", e)))?;
         }
+        self.prune_digest_queue_for_ids(std::slice::from_ref(id))
+            .await;
 
         Ok(())
     }
@@ -1509,6 +1567,8 @@ impl MessageManager {
             .await
             .remove(id)
             .ok_or_else(|| Error::NotFound(format!("Message not found: {}", id)))?;
+        self.prune_digest_queue_for_ids(std::slice::from_ref(id))
+            .await;
 
         // Delete from storage outside write lock
         if let Some(store) = self.storage.read().await.as_ref() {
@@ -1538,6 +1598,7 @@ impl MessageManager {
                 .collect();
             (count, id_strings)
         };
+        self.prune_digest_queue_for_ids(ids).await;
 
         // Delete from storage outside lock
         if let Some(store) = self.storage.read().await.as_ref() {
@@ -1608,6 +1669,7 @@ impl MessageManager {
                 let _ = store.update_async(stored).await;
             }
         }
+        self.prune_digest_queue_for_ids(ids).await;
 
         Ok(count)
     }
@@ -1644,6 +1706,7 @@ impl MessageManager {
     /// Clear all messages (use with caution).
     pub async fn clear(&self) -> Result<()> {
         self.messages.write().await.clear();
+        self.digest_queue.write().await.clear();
 
         // Clear storage
         if let Some(store) = self.storage.read().await.as_ref() {
@@ -1658,17 +1721,21 @@ impl MessageManager {
     /// Cleanup old messages.
     pub async fn cleanup_old(&self, older_than_days: i64) -> Result<usize> {
         let cutoff = chrono::Utc::now() - chrono::Duration::days(older_than_days);
-        let mut messages = self.messages.write().await;
-        let mut count = 0;
-
-        messages.retain(|_, msg| {
-            if msg.timestamp < cutoff {
-                count += 1;
-                false
-            } else {
-                true
-            }
-        });
+        let removed_ids: Vec<MessageId> = {
+            let mut messages = self.messages.write().await;
+            let mut removed = Vec::new();
+            messages.retain(|id, msg| {
+                if msg.timestamp < cutoff {
+                    removed.push(id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            removed
+        };
+        let count = removed_ids.len();
+        self.prune_digest_queue_for_ids(&removed_ids).await;
 
         // Cleanup from storage
         if let Some(store) = self.storage.read().await.as_ref() {

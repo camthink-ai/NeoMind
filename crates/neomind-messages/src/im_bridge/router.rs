@@ -572,14 +572,25 @@ impl ImRouter {
             }
             Some(r) => r,
             None => {
-                // Resolve the target agent: specialist winner if confident, else lazy default agent.
-                let (target_agent_id, role_prompt) = match routed_specialist {
+                // Resolve the target agent: specialist winner if confident, else general default.
+                // When specialist routing is enabled (`self.specialist_agents.is_some()`), verify
+                // at least one active agent exists (preserving `ImNotice::NoActiveAgent`), then
+                // bind general-chat sessions to `""` (`None`) instead of the first Active
+                // specialist's ID so a later query matching that specialist can properly rebind
+                // and inject its `role_prompt` (and recovery won't mis-attach that role).
+                let (session_agent_id, bound_agent_id, role_prompt) = match routed_specialist {
                     Some(spec) => {
                         let prompt = spec.formatted_suffix();
-                        (spec.id, Some(prompt))
+                        (Some(spec.id.clone()), spec.id, Some(prompt))
                     }
                     None => match (self.default_agent)().await {
-                        Some(id) => (id, None),
+                        Some(id) => {
+                            if self.specialist_agents.is_some() {
+                                (None, String::new(), None)
+                            } else {
+                                (Some(id.clone()), id, None)
+                            }
+                        }
                         None => {
                             tracing::warn!(
                                 platform = ?m.platform,
@@ -600,7 +611,7 @@ impl ImRouter {
                 };
                 let sid = match self
                     .runner
-                    .create_session_for_agent(Some(&target_agent_id), role_prompt.as_deref())
+                    .create_session_for_agent(session_agent_id.as_deref(), role_prompt.as_deref())
                     .await
                 {
                     Ok(s) => s,
@@ -610,7 +621,7 @@ impl ImRouter {
                         return;
                     }
                 };
-                match self.store.get_or_create(&key, &sid, &target_agent_id) {
+                match self.store.get_or_create(&key, &sid, &bound_agent_id) {
                     Ok(r) => r,
                     Err(e) => {
                         tracing::error!(error=%e, "im_session create failed");
@@ -635,7 +646,9 @@ impl ImRouter {
                     }
                     // If the Web UI operator deleted old chat sessions in sessions.redb,
                     // transparently mint a fresh session preserving the bound specialist role.
-                    let role_prompt = if let Some(ref cands) = cached_candidates {
+                    let role_prompt = if rec.bound_agent_id.is_empty() {
+                        None
+                    } else if let Some(ref cands) = cached_candidates {
                         cands
                             .iter()
                             .find(|c| c.id == rec.bound_agent_id)

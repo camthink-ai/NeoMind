@@ -564,7 +564,7 @@ impl DiscoverySchemaMemo {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.retain(|_, (_, ts)| now.duration_since(*ts) < self.ttl);
+        guard.retain(|_, (cached, ts)| now.duration_since(*ts) < self.entry_ttl(cached));
         for field in fields.iter().take(DISCOVERY_MAX_TOTAL_FIELDS) {
             let sem_opt = classified.get(&field.path).cloned();
             // Do not negatively cache fields that had empty samples or missing upstream answers.
@@ -753,7 +753,6 @@ pub async fn classify_unknown_fields_paced(
     // PLC/Modbus devices aren't truncated at 16 or pushed past the 5s timeout.
     const DISCOVERY_CHUNK_FIELDS: usize = 8;
     let mut rescued = HashMap::new();
-    let mut all_clean = true;
     let mut answered_paths = std::collections::HashSet::new();
     for chunk in still_uncached
         .iter()
@@ -762,16 +761,13 @@ pub async fn classify_unknown_fields_paced(
         .collect::<Vec<_>>()
         .chunks(DISCOVERY_CHUNK_FIELDS)
     {
-        let (chunk_rescued, clean_200, chunk_answered) =
+        let (chunk_rescued, _clean_200, chunk_answered) =
             classify_unknown_fields_inner(device_id, chunk, sample_preview, Some(rt.clone()), cfg)
                 .await;
         rescued.extend(chunk_rescued);
         answered_paths.extend(chunk_answered);
-        if !clean_200 {
-            all_clean = false;
-        }
     }
-    if all_clean {
+    if !rescued.is_empty() || !answered_paths.is_empty() {
         memo.insert_batch(
             &model,
             device_id,

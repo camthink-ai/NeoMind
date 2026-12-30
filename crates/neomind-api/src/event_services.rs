@@ -105,6 +105,7 @@ fn merge_missing_image_fields(
     if json_value_contains_image(target, 0) || !json_value_contains_image(source_with_image, 0) {
         return;
     }
+    let mut restored_fields: Vec<(String, serde_json::Value)> = Vec::new();
     if let (Some(dst_vals), Some(src_vals)) = (
         target.get_mut("values").and_then(|v| v.as_object_mut()),
         source_with_image.get("values").and_then(|v| v.as_object()),
@@ -112,6 +113,24 @@ fn merge_missing_image_fields(
         for (k, v) in src_vals {
             if json_value_contains_image(v, 0) && !dst_vals.contains_key(k) {
                 dst_vals.insert(k.clone(), v.clone());
+                restored_fields.push((k.clone(), v.clone()));
+            }
+        }
+    }
+    // Mirror restored image fields at top level (`input.<metric>`) matching normal ingestion,
+    // and also copy any top-level image fields present in `source_with_image`.
+    if let Some(dst_obj) = target.as_object_mut() {
+        for (k, v) in restored_fields {
+            dst_obj.entry(k).or_insert(v);
+        }
+        if let Some(src_obj) = source_with_image.as_object() {
+            for (k, v) in src_obj {
+                if !matches!(k.as_str(), "device_id" | "timestamp" | "values")
+                    && json_value_contains_image(v, 0)
+                    && !dst_obj.contains_key(k)
+                {
+                    dst_obj.insert(k.clone(), v.clone());
+                }
             }
         }
     }
@@ -326,6 +345,10 @@ impl TransformEventService {
                 let device_timers: std::sync::Arc<
                     parking_lot::Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>,
                 > = std::sync::Arc::new(parking_lot::Mutex::new(HashMap::new()));
+                const MAX_CONCURRENT_TRANSFORM_WORKERS: usize = 64;
+                let transform_worker_sem = Arc::new(tokio::sync::Semaphore::new(
+                    MAX_CONCURRENT_TRANSFORM_WORKERS,
+                ));
                 let mut timer_gen: u64 = 0;
                 // Global monotonic sequence counter so evicting a device from
                 // `device_debounce_state` at `MAX_TRACKED_DEVICES` never resets `seq`
@@ -369,28 +392,60 @@ impl TransformEventService {
                             "Received device metric event for transform processing"
                         );
 
-                        // Update the latest timestamp for this device (+ prune at cap)
+                        // Update the latest timestamp for this device (+ tiered prune at cap so
+                        // `ts_map` / `device_debounce_state` can never grow unbounded even when
+                        // >= MAX_TRACKED_DEVICES have slow in-flight workers).
                         {
                             let mut ts_map = device_latest_ts.lock();
                             if ts_map.len() >= MAX_TRACKED_DEVICES
                                 && !ts_map.contains_key(&device_id)
                             {
+                                let target_drop = MAX_TRACKED_DEVICES / 2;
                                 let mut entries: Vec<(String, i64)> =
                                     ts_map.iter().map(|(k, v)| (k.clone(), *v)).collect();
                                 entries.sort_unstable_by_key(|(_, ts)| *ts);
-                                let drop: std::collections::HashSet<String> = entries
-                                    .into_iter()
-                                    .filter(|(k, _)| !in_flight_coordinator.is_in_flight(k))
-                                    .take(MAX_TRACKED_DEVICES / 2)
-                                    .map(|(k, _)| k)
-                                    .collect();
-                                ts_map.retain(|k, _| !drop.contains(k));
+                                let mut drop_set: std::collections::HashSet<String> =
+                                    std::collections::HashSet::with_capacity(target_drop);
+                                // Tier 1: oldest idle (not in-flight) devices.
+                                for (k, _) in &entries {
+                                    if drop_set.len() >= target_drop {
+                                        break;
+                                    }
+                                    if !in_flight_coordinator.is_in_flight(k) {
+                                        drop_set.insert(k.clone());
+                                    }
+                                }
+                                // Tier 2: oldest in-flight devices whose debounce buffer is clean
+                                // (already drained into `in_flight_coordinator`).
+                                if drop_set.len() < target_drop {
+                                    let debounce_guard = device_debounce_state.lock();
+                                    for (k, _) in &entries {
+                                        if drop_set.len() >= target_drop {
+                                            break;
+                                        }
+                                        if !drop_set.contains(k)
+                                            && debounce_guard.get(k).is_none_or(|st| !st.dirty)
+                                        {
+                                            drop_set.insert(k.clone());
+                                        }
+                                    }
+                                }
+                                // Tier 3: hard cap fallback — oldest remaining entries overall.
+                                if drop_set.len() < target_drop {
+                                    for (k, _) in &entries {
+                                        if drop_set.len() >= target_drop {
+                                            break;
+                                        }
+                                        drop_set.insert(k.clone());
+                                    }
+                                }
+                                ts_map.retain(|k, _| !drop_set.contains(k));
                                 device_debounce_state
                                     .lock()
-                                    .retain(|k, _| !drop.contains(k));
+                                    .retain(|k, _| !drop_set.contains(k));
                                 {
                                     let mut timers = device_timers.lock();
-                                    for k in &drop {
+                                    for k in &drop_set {
                                         if let Some((_, handle)) = timers.remove(k) {
                                             handle.abort();
                                         }
@@ -474,6 +529,7 @@ impl TransformEventService {
                         let timers_for_cleanup = device_timers.clone();
                         let debounce_state_clone = device_debounce_state.clone();
                         let coordinator_clone = in_flight_coordinator.clone();
+                        let worker_sem_clone = transform_worker_sem.clone();
                         let cleanup_id = device_id.clone();
 
                         timer_gen = timer_gen.wrapping_add(1);
@@ -531,6 +587,9 @@ impl TransformEventService {
                                 coordinator: coordinator_clone.clone(),
                                 device_id: device_id_clone.clone(),
                                 active: true,
+                            };
+                            let Ok(_worker_permit) = worker_sem_clone.acquire_owned().await else {
+                                return;
                             };
 
                             loop {

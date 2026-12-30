@@ -197,7 +197,7 @@ impl From<Automation> for AutomationDto {
             complexity: transform.complexity_score(),
             created_at: transform.metadata.created_at,
             updated_at: transform.metadata.updated_at,
-            origin: transform.metadata.origin.clone(),
+            origin: effective_transform_origin(&transform),
         }
     }
 }
