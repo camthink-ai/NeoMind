@@ -358,8 +358,9 @@ export function ActionsOutputSection({
 
   const addWriteTarget = (fieldIndex: number) => {
     const current = outputContract.fields[fieldIndex]?.write_targets ?? []
-    const defaultTarget: DeviceMetricTarget = devices[0]
-      ? { target: { kind: 'device', device_id: devices[0].id } }
+    const firstDeviceId = devices[0] ? devices[0].device_id || devices[0].id : ''
+    const defaultTarget: DeviceMetricTarget = firstDeviceId
+      ? { target: { kind: 'device', device_id: firstDeviceId } }
       : { target: { kind: 'trigger_device' } }
     updateOutputField(fieldIndex, { write_targets: [...current, defaultTarget] })
     setOpenFieldTargets((prev) => ({ ...prev, [fieldIndex]: true }))
@@ -895,6 +896,10 @@ export function ActionsOutputSection({
                           wt.target.kind === 'trigger_device'
                             ? '__trigger_device__'
                             : wt.target.device_id
+                        const hasMatchingDevice =
+                          selectVal === '__trigger_device__' ||
+                          !selectVal ||
+                          devices.some((d) => (d.device_id || d.id) === selectVal)
                         return (
                           <div key={wtIdx} className="flex flex-wrap items-center gap-1.5">
                             <Select
@@ -917,11 +922,17 @@ export function ActionsOutputSection({
                                 <SelectItem value="__trigger_device__">
                                   {t('editorV2.output.triggerDevice')}
                                 </SelectItem>
-                                {devices.map((d) => (
-                                  <SelectItem key={d.id} value={d.id}>
-                                    {d.name || d.id}
-                                  </SelectItem>
-                                ))}
+                                {!hasMatchingDevice && (
+                                  <SelectItem value={selectVal}>{selectVal}</SelectItem>
+                                )}
+                                {devices.map((d) => {
+                                  const devId = d.device_id || d.id
+                                  return (
+                                    <SelectItem key={devId} value={devId}>
+                                      {d.name || devId}
+                                    </SelectItem>
+                                  )
+                                })}
                               </SelectContent>
                             </Select>
                             <Input

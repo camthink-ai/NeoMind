@@ -142,7 +142,7 @@ export function DeviceTransformsDialog({
         complexity: data.complexity || 2,
       }
 
-      if (editingTransform) {
+      if (editingTransform?.id) {
         await api.updateAutomation(editingTransform.id, {
           name: data.name || '',
           description: data.description,

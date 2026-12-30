@@ -21,7 +21,7 @@ import { ResponsiveTable, EmptyState, Pagination } from "@/components/shared"
 import type { TransformAutomation, TransformExecutionRecord } from "@/types"
 import { cn } from "@/lib/utils"
 import { textMini } from "@/design-system/tokens/typography"
-import { formatTimestamp } from "@/lib/utils/format"
+import { formatTimestamp, normalizeTimestampMs } from "@/lib/utils/format"
 import { useIsMobile } from "@/hooks/useMobile"
 import { api } from "@/lib/api"
 
@@ -108,11 +108,13 @@ export function TransformHistoryDialog({
 
   const renderCell = (columnKey: string, entry: TransformExecutionRecord) => {
     const out = entry.output ?? null
+    const startedMs = normalizeTimestampMs(entry.started_at)
+    const endedMs = normalizeTimestampMs(entry.ended_at ?? undefined)
     const durationMs =
       typeof out?.duration_ms === "number"
         ? out.duration_ms
-        : entry.ended_at !== null && entry.ended_at !== undefined
-          ? Math.max(0, entry.ended_at - entry.started_at)
+        : startedMs !== undefined && endedMs !== undefined
+          ? Math.max(0, endedMs - startedMs)
           : null
 
     switch (columnKey) {

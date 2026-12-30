@@ -20,6 +20,7 @@ vi.mock('@/lib/events', () => ({
 
 const bumpDataVersion = vi.fn()
 const fetchExtensions = vi.fn()
+const fetchAlerts = vi.fn()
 const hasAnyRecentSelfSync = vi.fn(() => false)
 
 vi.mock('@/store', () => ({
@@ -32,6 +33,7 @@ vi.mock('@/store', () => ({
       loadBackends: vi.fn(),
       loadSessions: vi.fn(),
       fetchDashboards: vi.fn(),
+      fetchAlerts,
       bumpDataVersion,
     }),
   },
@@ -64,6 +66,7 @@ describe('useDataChangeEvents', () => {
     handlers.clear()
     bumpDataVersion.mockClear()
     fetchExtensions.mockClear()
+    fetchAlerts.mockClear()
     hasAnyRecentSelfSync.mockReturnValue(false)
   })
 
@@ -226,5 +229,26 @@ describe('useDataChangeEvents', () => {
 
     unmount()
     window.removeEventListener('neomind:data-changed', onData)
+  })
+
+  it('refreshes global alerts on messages DataChanged and MessageCreated events', () => {
+    const { unmount } = render(<Host />)
+
+    act(() => {
+      emit('DataChanged', {
+        data: { domain: 'messages', path: '/api/messages/msg-1/false-positive' },
+      })
+      vi.advanceTimersByTime(450)
+    })
+    expect(fetchAlerts).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      emit('MessageCreated', { data: { id: 'msg-2' } })
+      emit('MessageCreated', { data: { id: 'msg-3' } })
+      vi.advanceTimersByTime(450)
+    })
+    expect(fetchAlerts).toHaveBeenCalledTimes(2)
+
+    unmount()
   })
 })

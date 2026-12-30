@@ -71,9 +71,11 @@ export class TauriCtGattChannel implements CtGattChannel {
   }
 
   private async ensureConn(): Promise<BleConnection> {
+    if (this.closed) throw new Error('Not connected')
     if (this.conn) return this.conn
     if (!this.deviceId) throw new Error('No device connected')
     const { connection } = await import('@mnlphlp/plugin-blec')
+    if (this.closed) throw new Error('Not connected')
     this.conn = connection(this.deviceId)
     return this.conn
   }
@@ -97,26 +99,41 @@ export class TauriCtGattChannel implements CtGattChannel {
   }
 
   async writeC2d(frame: Uint8Array): Promise<void> {
+    if (this.closed) throw new Error('Not connected')
     const conn = await this.ensureConn()
     await writeWithSecurityRetry(
-      () =>
-        conn.send(this.activeUuids.c2d, Array.from(frame), 'withResponse', this.activeUuids.service),
+      () => {
+        if (this.closed) return Promise.reject(new Error('Not connected'))
+        return conn.send(
+          this.activeUuids.c2d,
+          Array.from(frame),
+          'withResponse',
+          this.activeUuids.service,
+        )
+      },
       () => this.closed,
       (ms) => this.waitMs(ms),
     )
   }
 
   async subscribeD2c(handler: (frame: Uint8Array) => void): Promise<void> {
+    if (this.closed) throw new Error('Not connected')
     this.d2cHandler = handler
     const { connect } = await import('@mnlphlp/plugin-blec')
     const trySubscribeAnySpelling = async () => {
+      if (this.closed) throw new Error('Disconnected while reconnecting')
       const conn = await this.ensureConn()
       let firstCharErr: unknown = null
       for (const set of this.orderedUuidSets()) {
+        if (this.closed) throw new Error('Disconnected while reconnecting')
         try {
           await conn.subscribe(set.d2c, set.service, (data) => {
-            this.d2cHandler?.(new Uint8Array(data))
+            if (!this.closed) this.d2cHandler?.(new Uint8Array(data))
           })
+          if (this.closed) {
+            await conn.unsubscribe(set.d2c, set.service).catch(() => {})
+            throw new Error('Disconnected while reconnecting')
+          }
           this.activeUuids = set
           this.subscribed = true
           return
@@ -185,13 +202,18 @@ export class TauriCtGattChannel implements CtGattChannel {
           this.recoveryPromise = null
         }
       }
+      if (this.closed) {
+        throw new Error('Disconnected while reconnecting')
+      }
       await trySubscribeAnySpelling()
     }
   }
 
   async readMeta(): Promise<CtMetaInfo | null> {
+    if (this.closed) throw new Error('Not connected')
     const conn = await this.ensureConn()
     for (const set of this.orderedUuidSets()) {
+      if (this.closed) throw new Error('Not connected')
       try {
         const bytes = await conn.read(set.meta, set.service)
         this.activeUuids = set

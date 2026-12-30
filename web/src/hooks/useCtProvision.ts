@@ -490,6 +490,12 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
   const applyConfig = useCallback(
     async (opts: ApplyConfigOptions): Promise<SetConfigResult> => {
       let activeGen = opGenRef.current
+      const targetDeviceId = selectedScanRef.current?.id ?? null
+      const isCancelled = () =>
+        activeGen !== opGenRef.current ||
+        (channel === 'ble' &&
+          targetDeviceId !== null &&
+          selectedScanRef.current?.id !== targetDeviceId)
       if (!clientRef.current && channel !== 'ble') {
         const err = new Error('Not connected')
         setError(err.message)
@@ -500,11 +506,14 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       try {
         if (channel === 'ble' && (!connectedRef.current || !clientRef.current)) {
           const re = await reconnectBleInternal()
-          if (!re.cancelled) activeGen = re.gen
+          if (re.cancelled) throw new Error('Provisioning cancelled')
+          activeGen = re.gen
+          if (isCancelled()) throw new Error('Provisioning cancelled')
           if (!re.ok || !clientRef.current) {
             throw new Error(re.error || 'No device connected')
           }
         }
+        if (isCancelled()) throw new Error('Provisioning cancelled')
         const activeClient = clientRef.current
         if (!activeClient) throw new Error('Not connected')
         setProvisioningStep('writingConfig')
@@ -514,31 +523,33 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
         try {
           result = await withTimeout(activeClient.setConfig(pruned, CONFIG_SET_TIMEOUT_MS), CONFIG_SET_TIMEOUT_MS + 5_000, 'config.set')
         } catch (err) {
+          if (isCancelled()) throw new Error('Provisioning cancelled')
           if (channel !== 'ble' || !isCtDisconnectError(err, formatProvUserMessage)) throw err
           const re = await reconnectBleInternal()
-          if (!re.cancelled) activeGen = re.gen
+          if (re.cancelled) throw new Error('Provisioning cancelled')
+          activeGen = re.gen
+          if (isCancelled()) throw new Error('Provisioning cancelled')
           if (!re.ok || !clientRef.current) throw err
           clientForClose = clientRef.current
           result = await withTimeout(clientRef.current.setConfig(pruned, CONFIG_SET_TIMEOUT_MS), CONFIG_SET_TIMEOUT_MS + 5_000, 'config.set')
         }
-        if (activeGen !== opGenRef.current) return result
+        if (isCancelled()) throw new Error('Provisioning cancelled')
         setProvisioningStep('closing')
         try {
           await clientForClose.closeSession()
         } catch { /* Device may drop link after close — acceptable */ }
-        if (activeGen === opGenRef.current) {
-          setProvisioningStep('done')
-          setConnectedState(false)
-          clearBleRetain()
-          await disposeSession()
-        }
+        if (isCancelled()) throw new Error('Provisioning cancelled')
+        setProvisioningStep('done')
+        setConnectedState(false)
+        clearBleRetain()
+        await disposeSession()
         return result
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (activeGen === opGenRef.current) setError(msg)
+        if (!isCancelled()) setError(msg)
         throw err instanceof Error ? err : new Error(msg)
       } finally {
-        if (activeGen === opGenRef.current) {
+        if (!isCancelled()) {
           setProvisioning(false)
           setProvisioningStep(null)
         }

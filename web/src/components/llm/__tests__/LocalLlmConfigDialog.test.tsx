@@ -664,4 +664,164 @@ describe('LocalLlmConfigDialog', () => {
     expect(payload.capabilities).toBeUndefined()
     expect(payload.model).toBeUndefined()
   })
+
+  it('includes supports_streaming on probed Ollama/llama.cpp submits and refreshes on close after inline override', async () => {
+    vi.mocked(api.listLlamaCppServerInfo).mockResolvedValue({
+      status: 'ok',
+      health: { status: 'ok', latency_ms: 10 },
+      server: { model_name: 'qwen.gguf', n_ctx: 16384, total_slots: 1 },
+      capabilities: {
+        supports_streaming: true,
+        supports_multimodal: true,
+        supports_thinking: false,
+        supports_tools: true,
+        max_context: 16384,
+      },
+    })
+    vi.mocked(api.updateLlmBackendCapabilitiesOverride).mockResolvedValue({
+      id: 'llama-stream',
+      supports_multimodal: false,
+      multimodal_user_override: false,
+      multimodal_source: 'user_override',
+      message: 'ok',
+    })
+
+    const editing: PluginInstance & { capabilities?: unknown } = {
+      id: 'llama-stream',
+      name: 'Stream Server',
+      plugin_type: 'llamacpp',
+      enabled: true,
+      running: true,
+      config: { endpoint: 'http://127.0.0.1:8080', model: 'qwen.gguf' },
+      capabilities: {
+        supports_streaming: true,
+        supports_multimodal: true,
+        supports_thinking: false,
+        supports_tools: true,
+        max_context: 16384,
+      },
+    }
+
+    const { rerender } = render(
+      <LocalLlmConfigDialog
+        open
+        onOpenChange={onOpenChange}
+        backendType="llamacpp"
+        editingInstance={editing}
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('qwen.gguf')).toBeTruthy()
+    })
+
+    // Save sends supports_streaming: true from the live probe
+    fireEvent.click(screen.getByRole('button', { name: /save|Save/i }))
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledWith(
+        'llama-stream',
+        expect.objectContaining({
+          capabilities: expect.objectContaining({
+            supports_streaming: true,
+            supports_tools: true,
+          }),
+        }),
+      )
+    })
+
+    // Reopen, toggle inline Vision override, then close without Save → triggers onRefresh
+    onRefresh.mockClear()
+    rerender(
+      <LocalLlmConfigDialog
+        open={false}
+        onOpenChange={onOpenChange}
+        backendType="llamacpp"
+        editingInstance={editing}
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={onRefresh}
+      />,
+    )
+    rerender(
+      <LocalLlmConfigDialog
+        open
+        onOpenChange={onOpenChange}
+        backendType="llamacpp"
+        editingInstance={editing}
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={onRefresh}
+      />,
+    )
+    await waitFor(() => {
+      expect(screen.getByText('qwen.gguf')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('switch'))
+    await waitFor(() => {
+      expect(api.updateLlmBackendCapabilitiesOverride).toHaveBeenCalledTimes(1)
+    })
+    expect(onRefresh).not.toHaveBeenCalled()
+
+    rerender(
+      <LocalLlmConfigDialog
+        open={false}
+        onOpenChange={onOpenChange}
+        backendType="llamacpp"
+        editingInstance={editing}
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={onRefresh}
+      />,
+    )
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('preserves saved Decision badge when editing an offline decision server without changing endpoint', async () => {
+    vi.mocked(api.listLlamaCppServerInfo).mockRejectedValue(new Error('offline'))
+
+    const decisionEditing: PluginInstance & { capabilities?: unknown } = {
+      id: 'llama-decision-offline',
+      name: 'Offline Decision',
+      plugin_type: 'llamacpp',
+      enabled: true,
+      running: false,
+      config: { endpoint: 'http://127.0.0.1:29395', model: 'd1-2b.gguf' },
+      capabilities: {
+        supports_streaming: false,
+        supports_multimodal: true,
+        supports_thinking: false,
+        supports_tools: false,
+        decision: {
+          decision_only: true,
+          supports_vision: true,
+          max_ctx: 4096,
+          primitives: ['noul', 'choice'],
+        },
+        max_context: 4096,
+      },
+    }
+
+    render(
+      <LocalLlmConfigDialog
+        open
+        onOpenChange={onOpenChange}
+        backendType="llamacpp"
+        editingInstance={decisionEditing}
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(api.listLlamaCppServerInfo).toHaveBeenCalledTimes(1)
+    })
+    // Unchanged offline endpoint keeps the saved Decision badge visible
+    expect(screen.getByText(/cloudCapDecision|Decision/)).toBeTruthy()
+  })
 })

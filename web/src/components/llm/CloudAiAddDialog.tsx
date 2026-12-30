@@ -197,8 +197,14 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
           endpoint: endpoint.trim(),
           model: model.trim(),
           ...(keyProvided ? { api_key: keyProvided } : {}),
-          temperature: 0.7,
-          ...(protocol === 'openai' ? { top_p: 0.9 } : {}),
+          // Only apply default sampling parameters on create; omit on edit so
+          // custom backend temperature / top_p configured via API/CLI are preserved.
+          ...(!editing
+            ? {
+                temperature: 0.7,
+                ...(protocol === 'openai' ? { top_p: 0.9 } : {}),
+              }
+            : {}),
           ...(validCtx !== undefined ? { max_context: validCtx } : {}),
         },
         editing?.id

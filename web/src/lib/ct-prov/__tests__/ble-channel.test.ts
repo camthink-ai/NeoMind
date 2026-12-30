@@ -39,6 +39,11 @@ import {
   scanCtDevices,
   stopBleScan,
 } from '../ble-channel'
+import {
+  WebBluetoothCtGattChannel,
+  getStashedWebDevice,
+  setStashedWebDevice,
+} from '../ble-web-channel'
 
 describe('Tauri BLE channel lifecycle coordination', () => {
   beforeEach(() => {
@@ -581,5 +586,71 @@ describe('Tauri BLE channel lifecycle coordination', () => {
     await stopPromise
     expect(await rediscoverPromise).toBe(false)
     expect(blecMock.stopScan).toHaveBeenCalled()
+  })
+
+  it('does not resurrect a closed Tauri channel on writeC2d, readMeta, or subscribeD2c after disconnect', async () => {
+    const ch = await openCtGattChannel('DEV-CLOSED')
+    await ch.disconnect()
+    blecMock.connection.mockClear()
+
+    await expect(ch.writeC2d(new Uint8Array([1, 2, 3]))).rejects.toThrow('Not connected')
+    await expect(ch.readMeta()).rejects.toThrow('Not connected')
+    await expect(ch.subscribeD2c(() => {})).rejects.toThrow('Not connected')
+    expect(blecMock.connection).not.toHaveBeenCalled()
+  })
+
+  it('prevents a superseded WebBluetooth channel disconnect from tearing down a newer owner or clearing stashed device', async () => {
+    const listeners = new Map<string, Set<EventListener>>()
+    const gattDisconnect = vi.fn()
+    const fakeChar = {
+      writeValueWithResponse: vi.fn().mockResolvedValue(undefined),
+      startNotifications: vi.fn().mockResolvedValue(undefined),
+      stopNotifications: vi.fn().mockResolvedValue(undefined),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      readValue: vi.fn(),
+    }
+    const fakeService = {
+      getCharacteristic: vi.fn().mockResolvedValue(fakeChar),
+    }
+    const fakeServer = {
+      getPrimaryService: vi.fn().mockResolvedValue(fakeService),
+    }
+    const fakeDevice = {
+      id: 'WEB-DEV-1',
+      name: 'NE101-WEB',
+      gatt: {
+        connected: false,
+        connect: vi.fn().mockResolvedValue(fakeServer),
+        disconnect: gattDisconnect,
+      },
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(fn)
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        listeners.get(type)?.delete(fn)
+      }),
+    } as unknown as BluetoothDevice
+
+    setStashedWebDevice(fakeDevice)
+
+    const ch1 = new WebBluetoothCtGattChannel()
+    ch1.attachSelectedDevice(fakeDevice)
+    await ch1.connect('WEB-DEV-1', vi.fn())
+
+    const ch2 = new WebBluetoothCtGattChannel()
+    ch2.attachSelectedDevice(fakeDevice)
+    await ch2.connect('WEB-DEV-1', vi.fn())
+
+    // Stale ch1 disconnect must NOT tear down ch2's GATT link or wipe stashed device
+    ch1.disconnect()
+    expect(gattDisconnect).not.toHaveBeenCalled()
+    expect(getStashedWebDevice()).toBe(fakeDevice)
+
+    // Active owner ch2 disconnect tears down GATT and clears stashed device
+    ch2.disconnect()
+    expect(gattDisconnect).toHaveBeenCalledTimes(1)
+    expect(getStashedWebDevice()).toBeNull()
   })
 })

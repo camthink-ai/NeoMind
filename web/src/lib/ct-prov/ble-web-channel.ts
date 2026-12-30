@@ -98,6 +98,11 @@ export async function scanWebBluetooth(): Promise<CtScanDevice[]> {
   return [{ id: selected.id, name: selected.name, hasCtService: true }]
 }
 
+/** Track which WebBluetoothCtGattChannel currently owns a shared BluetoothDevice
+ *  so a late-settling/timed-out older channel cannot tear down a newer session's
+ *  GATT link or wipe the stashed device reference. */
+const activeWebDeviceOwner = new WeakMap<BluetoothDevice, WebBluetoothCtGattChannel>()
+
 export class WebBluetoothCtGattChannel implements CtGattChannel {
   mtu = 23
   private bleDevice: BluetoothDevice | null = null
@@ -121,8 +126,15 @@ export class WebBluetoothCtGattChannel implements CtGattChannel {
         ctProvWebBluetoothRequestOptions(),
       )
     }
-    const gatt = this.bleDevice.gatt
+    const dev = this.bleDevice
+    const gatt = dev.gatt
     if (!gatt) throw new Error('No GATT server')
+    activeWebDeviceOwner.set(dev, this)
+    const assertOwner = () => {
+      if (this.bleDevice !== dev || activeWebDeviceOwner.get(dev) !== this) {
+        throw new Error('Disconnected while connecting')
+      }
+    }
     if (gatt.connected) {
       try {
         gatt.disconnect()
@@ -130,13 +142,20 @@ export class WebBluetoothCtGattChannel implements CtGattChannel {
         /* ignore */
       }
       await new Promise((r) => setTimeout(r, 500))
+      assertOwner()
     }
     if (onDisconnect) {
-      this.disconnectListener = onDisconnect
-      this.bleDevice.addEventListener('gattserverdisconnected', onDisconnect)
+      const wrapped = () => {
+        if (activeWebDeviceOwner.get(dev) === this) {
+          onDisconnect()
+        }
+      }
+      this.disconnectListener = wrapped
+      dev.addEventListener('gattserverdisconnected', wrapped)
     }
     try {
       const server = await gatt.connect()
+      assertOwner()
       let service: BluetoothRemoteGATTService | null = null
       let matchedSet: CtUuidSet | null = null
       let lastErr: unknown = null
@@ -149,18 +168,26 @@ export class WebBluetoothCtGattChannel implements CtGattChannel {
           lastErr = err
         }
       }
+      assertOwner()
       if (!service || !matchedSet) {
         throw lastErr ?? new Error('CT-Prov service not found')
       }
-      this.c2d = await service.getCharacteristic(matchedSet.c2d)
-      this.d2c = await service.getCharacteristic(matchedSet.d2c)
+      const c2d = await service.getCharacteristic(matchedSet.c2d)
+      const d2c = await service.getCharacteristic(matchedSet.d2c)
+      let meta: BluetoothRemoteGATTCharacteristic | null = null
       try {
-        this.meta = await service.getCharacteristic(matchedSet.meta)
+        meta = await service.getCharacteristic(matchedSet.meta)
       } catch {
-        this.meta = null
+        meta = null
       }
+      assertOwner()
+      this.c2d = c2d
+      this.d2c = d2c
+      this.meta = meta
     } catch (err) {
-      this.disconnect()
+      // Preserve stashed device on connect failure so reconnect retries can reuse it;
+      // disconnect() also respects ownership so a superseded attempt never tears down a new session.
+      this.disconnectInternal(false)
       throw err
     }
   }
@@ -214,26 +241,37 @@ export class WebBluetoothCtGattChannel implements CtGattChannel {
   }
 
   disconnect(): void {
-    if (this.bleDevice && this.disconnectListener) {
-      this.bleDevice.removeEventListener('gattserverdisconnected', this.disconnectListener)
+    this.disconnectInternal(true)
+  }
+
+  private disconnectInternal(clearStash: boolean): void {
+    const dev = this.bleDevice
+    const isOwner = !dev || activeWebDeviceOwner.get(dev) === this
+    if (dev && this.disconnectListener) {
+      dev.removeEventListener('gattserverdisconnected', this.disconnectListener)
     }
     if (this.d2c && this.characteristicListener) {
       this.d2c.removeEventListener('characteristicvaluechanged', this.characteristicListener)
-      try {
-        void this.d2c.stopNotifications().catch(() => {
+      if (isOwner) {
+        try {
+          void this.d2c.stopNotifications().catch(() => {
+            /* ignore */
+          })
+        } catch {
           /* ignore */
-        })
+        }
+      }
+    }
+    if (dev && isOwner) {
+      activeWebDeviceOwner.delete(dev)
+      try {
+        dev.gatt?.disconnect()
       } catch {
         /* ignore */
       }
-    }
-    try {
-      this.bleDevice?.gatt?.disconnect()
-    } catch {
-      /* ignore */
-    }
-    if (this.bleDevice) {
-      clearStashedWebDeviceIfMatches(this.bleDevice.id)
+      if (clearStash) {
+        clearStashedWebDeviceIfMatches(dev.id)
+      }
     }
     this.bleDevice = null
     this.c2d = null

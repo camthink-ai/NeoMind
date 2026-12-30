@@ -254,4 +254,37 @@ describe("TransformHistoryDialog", () => {
     })
     expect(screen.getAllByText("cam-new").length).toBeGreaterThanOrEqual(1)
   })
+
+  it("normalizes Unix-second timestamps when falling back to ended_at - started_at duration", async () => {
+    getAutomationExecutions.mockResolvedValue({
+      automation_id: "tf-1",
+      count: 1,
+      executions: [
+        {
+          id: "exec-sec",
+          automation_id: "tf-1",
+          automation_type: "transform",
+          started_at: 1700000100,
+          ended_at: 1700000102,
+          status: "completed",
+          error: null,
+          output: {
+            device_id: "cam-sec",
+            metric_count: 1,
+          },
+        },
+      ],
+    })
+
+    render(
+      <TransformHistoryDialog
+        transform={SAMPLE_TRANSFORM}
+        open={true}
+        onOpenChange={() => {}}
+      />,
+    )
+
+    expect((await screen.findAllByText("cam-sec")).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText("2000ms").length).toBeGreaterThanOrEqual(1)
+  })
 })

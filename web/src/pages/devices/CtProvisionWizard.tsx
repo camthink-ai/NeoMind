@@ -4,7 +4,7 @@
  * BLE and SoftAP tabs own discover/join; this composition starts only after session open.
  */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Bluetooth,
@@ -364,6 +364,22 @@ export function CtProvisionWizard({
   const [webhookHeader, setWebhookHeader] = useState('')
   const [webhookFormError, setWebhookFormError] = useState<string | null>(null)
 
+  const mountedRef = useRef(true)
+  const applyRunIdRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      applyRunIdRef.current += 1
+    }
+  }, [])
+
+  const handleCancelReset = useCallback(() => {
+    applyRunIdRef.current += 1
+    onReset()
+  }, [onReset])
+
   const selectBrokerSource = useCallback((source: BrokerSource) => {
     setBrokerSource(source)
     setMqttFormError(null)
@@ -661,6 +677,8 @@ export function CtProvisionWizard({
       if (built) webhookPayload = built
     }
 
+    const runId = ++applyRunIdRef.current
+    const isApplyAborted = () => !mountedRef.current || applyRunIdRef.current !== runId
     setStep('applying')
     setRegisterError(null)
     setWifiScanError(null)
@@ -684,6 +702,7 @@ export function CtProvisionWizard({
           body: JSON.stringify({ ...provisionBody, resolve_only: true }),
         },
       )
+      if (isApplyAborted()) return
 
       const sendWifi = needsWifi && (wifiRequired || wifiSsid.length > 0)
       await ct.applyConfig({
@@ -696,6 +715,7 @@ export function CtProvisionWizard({
         cellular: cellularPayload,
         webhook: webhookPayload,
       })
+      if (isApplyAborted()) return
 
       try {
         const regResp = await fetchAPI<{ device_id: string; already_exists?: boolean }>(
@@ -705,15 +725,19 @@ export function CtProvisionWizard({
             body: JSON.stringify({ ...provisionBody, resolve_only: false }),
           },
         )
+        if (isApplyAborted()) return
         setDeviceId(regResp.device_id)
         if (regResp.already_exists) setIsReprovision(true)
       } catch (regErr) {
+        if (isApplyAborted()) return
         console.warn('[CT-Prov] Device registration failed (config.set succeeded):', regErr)
         setDeviceId(resp.device_id)
       }
 
+      if (isApplyAborted()) return
       setStep('done')
     } catch (err) {
+      if (isApplyAborted()) return
       console.error('[CT-Prov] Provisioning failed:', err)
       setRegisterError(provErrorCopy(t, err))
       setStep('failed')
@@ -766,7 +790,7 @@ export function CtProvisionWizard({
             {!ct.provisioningStep && t('devices:ctProv.applyingHint')}
           </p>
         </div>
-        <Button variant="outline" onClick={onReset} className="min-w-[140px]">
+        <Button variant="outline" onClick={handleCancelReset} className="min-w-[140px]">
           {t('common:cancel')}
         </Button>
       </CtProvisionCenter>

@@ -110,7 +110,19 @@ export function MobileNav() {
   )
   const logout = useStore((s) => s.logout)
   const alerts = useStore((s) => s.alerts)
+  const fetchAlerts = useStore((s) => s.fetchAlerts)
   const { open, setOpen } = useMobileNav()
+
+  // Mobile layout does not mount AlertsMenu; fetch and periodically poll alerts
+  // so the mobile nav drawer's unread messages badge stays current.
+  useEffect(() => {
+    if (!isMobile) return
+    void fetchAlerts()
+    const interval = setInterval(() => {
+      void fetchAlerts()
+    }, 60_000)
+    return () => clearInterval(interval)
+  }, [isMobile, fetchAlerts])
 
   // When the nav drawer opens, blur any focused input so the soft keyboard
   // starts dismissing immediately. iOS PWA's `interactive-widget=resizes-

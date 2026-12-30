@@ -261,4 +261,25 @@ describe('CloudAiAddDialog', () => {
     expect(preview.textContent).toContain('Tools')
     expect(screen.getByText(/992K/)).toBeTruthy()
   })
+
+  it('omits default temperature and top_p in edit mode so backend sampling overrides are preserved', async () => {
+    render(
+      <CloudAiAddDialog
+        open
+        onOpenChange={onOpenChange}
+        onSubmit={onSubmit}
+        editing={makeTarget({ max_context: 131072 })}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+    const submitted = onSubmit.mock.calls[0][0] as Record<string, unknown>
+    expect(submitted.max_context).toBe(131072)
+    expect(submitted).not.toHaveProperty('temperature')
+    expect(submitted).not.toHaveProperty('top_p')
+  })
 })

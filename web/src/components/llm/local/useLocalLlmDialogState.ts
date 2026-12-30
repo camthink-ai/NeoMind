@@ -72,6 +72,7 @@ export function useLocalLlmDialogState({
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
   const [detectedCapabilities, setDetectedCapabilities] = useState<DetectedCapabilities>({
+    supports_streaming: true,
     supports_multimodal: false,
     supports_thinking: true,
     supports_tools: true,
@@ -94,6 +95,10 @@ export function useLocalLlmDialogState({
   const selectedModelRef = useRef('')
   selectedModelRef.current = selectedModel
   const initialEndpointRef = useRef('')
+  const initialDecisionRef = useRef<DecisionCapabilities | null>(null)
+  const inlinePatchedRef = useRef(false)
+  const onRefreshRef = useRef(onRefresh)
+  onRefreshRef.current = onRefresh
   const prevOpenKeyRef = useRef<string | null>(null)
   const fetchSeqRef = useRef(0)
 
@@ -117,6 +122,7 @@ export function useLocalLlmDialogState({
             setCapabilitiesProbed(true)
             setDetectedCapabilities((prev) => ({
               ...prev,
+              supports_streaming: true,
               supports_multimodal: match.supports_multimodal,
               supports_thinking: match.supports_thinking,
               supports_tools: match.supports_tools,
@@ -127,6 +133,7 @@ export function useLocalLlmDialogState({
             setCapabilitiesProbed(false)
             if (!isEditing) {
               setDetectedCapabilities({
+                supports_streaming: true,
                 supports_multimodal: false,
                 supports_thinking: true,
                 supports_tools: true,
@@ -142,6 +149,7 @@ export function useLocalLlmDialogState({
           setCapabilitiesProbed(true)
           setDetectedCapabilities((prev) => ({
             ...prev,
+            supports_streaming: true,
             supports_multimodal: first.supports_multimodal,
             supports_thinking: first.supports_thinking,
             supports_tools: first.supports_tools,
@@ -159,6 +167,7 @@ export function useLocalLlmDialogState({
         setCapabilitiesProbed(false)
         if (!isEditing) {
           setDetectedCapabilities({
+            supports_streaming: true,
             supports_multimodal: false,
             supports_thinking: true,
             supports_tools: true,
@@ -194,6 +203,9 @@ export function useLocalLlmDialogState({
           setCapabilitiesProbed(true)
           setDetectedCapabilities((prev) => ({
             ...prev,
+            supports_streaming:
+              response.capabilities.supports_streaming ??
+              !response.capabilities.decision?.decision_only,
             supports_multimodal: response.capabilities.supports_multimodal,
             supports_thinking: response.capabilities.supports_thinking,
             supports_tools: response.capabilities.supports_tools,
@@ -209,13 +221,14 @@ export function useLocalLlmDialogState({
           setCapabilitiesProbed(false)
           if (!isEditing) {
             setDetectedCapabilities({
+              supports_streaming: true,
               supports_multimodal: false,
               supports_thinking: true,
               supports_tools: true,
               decision: null,
               max_context: 4096,
             })
-          } else {
+          } else if ((targetEndpoint ?? '').trim() !== initialEndpointRef.current.trim()) {
             setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
           }
         }
@@ -226,13 +239,14 @@ export function useLocalLlmDialogState({
         setCapabilitiesProbed(false)
         if (!isEditing) {
           setDetectedCapabilities({
+            supports_streaming: true,
             supports_multimodal: false,
             supports_thinking: true,
             supports_tools: true,
             decision: null,
             max_context: 4096,
           })
-        } else {
+        } else if ((targetEndpoint ?? '').trim() !== initialEndpointRef.current.trim()) {
           setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
         }
         handleErrorRef.current(err as Error, {
@@ -251,12 +265,20 @@ export function useLocalLlmDialogState({
   useEffect(() => {
     const openKey = open ? `${backendType}:${editingInstance?.id ?? 'new'}` : null
     if (openKey === prevOpenKeyRef.current) return
+    const wasOpen = prevOpenKeyRef.current !== null
     prevOpenKeyRef.current = openKey
     fetchSeqRef.current += 1
     setLoadingModels(false)
     setLoadingLlamacppInfo(false)
-    if (!open) return
+    if (!open) {
+      if (wasOpen && inlinePatchedRef.current) {
+        inlinePatchedRef.current = false
+        void onRefreshRef.current()
+      }
+      return
+    }
 
+    inlinePatchedRef.current = false
     setSubmitError(null)
     setNameError(null)
     setAdvancedOpen(false)
@@ -298,11 +320,17 @@ export function useLocalLlmDialogState({
       setCapabilitiesProbed(false)
       const caps = (editingInstance as { capabilities?: Record<string, unknown> }).capabilities
       if (caps) {
+        const savedDecision = (caps.decision as DecisionCapabilities | null | undefined) ?? null
+        initialDecisionRef.current = savedDecision
         setDetectedCapabilities({
+          supports_streaming:
+            caps.supports_streaming !== undefined
+              ? Boolean(caps.supports_streaming)
+              : !savedDecision?.decision_only,
           supports_multimodal: Boolean(caps.supports_multimodal),
           supports_thinking: Boolean(caps.supports_thinking),
           supports_tools: caps.supports_tools !== undefined ? Boolean(caps.supports_tools) : true,
-          decision: (caps.decision as DecisionCapabilities | null | undefined) ?? null,
+          decision: savedDecision,
           max_context:
             typeof caps.max_context === 'number' ? caps.max_context : isOllama ? 8192 : 4096,
           reasoning: caps.reasoning as ReasoningCapabilities | undefined,
@@ -314,7 +342,9 @@ export function useLocalLlmDialogState({
           pending: false,
         })
       } else {
+        initialDecisionRef.current = null
         setDetectedCapabilities({
+          supports_streaming: true,
           supports_multimodal: false,
           supports_thinking: true,
           supports_tools: true,
@@ -339,6 +369,7 @@ export function useLocalLlmDialogState({
     } else {
       const defEp = isOllama ? 'http://localhost:11434' : 'http://127.0.0.1:8080'
       initialEndpointRef.current = defEp
+      initialDecisionRef.current = null
       setName('')
       setNameDirty(false)
       setEndpoint(defEp)
@@ -353,6 +384,7 @@ export function useLocalLlmDialogState({
       setTopK('20')
       setCapabilitiesProbed(false)
       setDetectedCapabilities({
+        supports_streaming: true,
         supports_multimodal: false,
         supports_thinking: true,
         supports_tools: true,
@@ -380,6 +412,7 @@ export function useLocalLlmDialogState({
     setLlamacppProbeFailed(false)
     if (!isEditing) {
       setDetectedCapabilities({
+        supports_streaming: true,
         supports_multimodal: false,
         supports_thinking: true,
         supports_tools: true,
@@ -387,7 +420,11 @@ export function useLocalLlmDialogState({
         max_context: isOllama ? 8192 : 4096,
       })
     } else {
-      setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
+      const nextMatchesInitial = nextEndpoint.trim() === initialEndpointRef.current.trim()
+      setDetectedCapabilities((prev) => ({
+        ...prev,
+        decision: nextMatchesInitial ? initialDecisionRef.current : null,
+      }))
     }
   }
 
@@ -400,6 +437,7 @@ export function useLocalLlmDialogState({
     if (found) {
       setCapabilitiesProbed(true)
       setDetectedCapabilities({
+        supports_streaming: true,
         supports_multimodal: found.supports_multimodal,
         supports_thinking: found.supports_thinking,
         supports_tools: found.supports_tools,
@@ -418,6 +456,7 @@ export function useLocalLlmDialogState({
       setCapabilitiesProbed(false)
       if (!isEditing) {
         setDetectedCapabilities({
+          supports_streaming: true,
           supports_multimodal: false,
           supports_thinking: true,
           supports_tools: true,
@@ -451,6 +490,7 @@ export function useLocalLlmDialogState({
         pending: false,
       })
       setDetectedCapabilities((cur) => ({ ...cur, supports_multimodal: res.supports_multimodal }))
+      inlinePatchedRef.current = true
       showSuccess(t('plugins:llm.overrideSavedToast'))
     } catch (err) {
       setOverrideState(prev)
@@ -471,6 +511,7 @@ export function useLocalLlmDialogState({
     try {
       await api.updateLlmBackend(editingInstance.id, { thinking_effort: effort })
       setThinkingState({ effort, pending: false })
+      inlinePatchedRef.current = true
       showSuccess(t('plugins:llm.thinkingSavedToast'))
     } catch (err) {
       setThinkingState(prev)
@@ -514,7 +555,7 @@ export function useLocalLlmDialogState({
         : liveModel || savedModel
 
       const payload: Record<string, unknown> = {
-        endpoint: endpoint.trim(),
+        endpoint: isEditing && !endpointChanged ? initialEndpointRef.current : endpoint.trim(),
         temperature: tempVal,
         top_p: topPVal,
         top_k: topKVal,
@@ -546,6 +587,7 @@ export function useLocalLlmDialogState({
           }),
         })
       }
+      inlinePatchedRef.current = false
       onOpenChange(false)
       await onRefresh()
     } catch (err) {

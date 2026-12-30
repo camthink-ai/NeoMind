@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BrainCircuit, Eye } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -185,9 +185,17 @@ export function BuiltinEngineDialogs({
   const [vlmDialogSaving, setVlmDialogSaving] = useState(false)
   const [vlmDialogError, setVlmDialogError] = useState<string | null>(null)
 
-  // Seed main engine fields when opened.
+  const ctxSeededRef = useRef(false)
+  const vlmSeededRef = useRef(false)
+
+  // Seed main engine fields once per dialog open (ignore background 3s status polls).
   useEffect(() => {
-    if (!ctxOpen || !builtinStatus) return
+    if (!ctxOpen) {
+      ctxSeededRef.current = false
+      return
+    }
+    if (!builtinStatus || ctxSeededRef.current) return
+    ctxSeededRef.current = true
     const cur = builtinStatus.ctx_override ?? builtinStatus.ctx ?? builtinStatus.default_ctx ?? 32768
     const onPreset = BUILTIN_CTX_PRESETS.includes(cur)
     setCtxCustomMode(!onPreset)
@@ -201,9 +209,14 @@ export function BuiltinEngineDialogs({
     setCtxDialogError(null)
   }, [ctxOpen, builtinStatus])
 
-  // Seed companion VLM fields when opened.
+  // Seed companion VLM fields once per dialog open (preserve configured kv_cache).
   useEffect(() => {
-    if (!vlmOpen || !builtinStatus) return
+    if (!vlmOpen) {
+      vlmSeededRef.current = false
+      return
+    }
+    if (!builtinStatus || vlmSeededRef.current) return
+    vlmSeededRef.current = true
     const cur = builtinStatus.companion?.ctx ?? 32768
     const onPreset = BUILTIN_CTX_PRESETS.includes(cur)
     setVlmCustomMode(!onPreset)
@@ -212,7 +225,7 @@ export function BuiltinEngineDialogs({
     const pin = initGpuPin(builtinStatus.companion?.gpu_offload)
     setVlmNglMode(pin.mode)
     setVlmNglText(pin.text)
-    setVlmKvInput('q8_0')
+    setVlmKvInput(builtinStatus.companion?.kv_cache === 'f16' ? 'f16' : 'q8_0')
     setVlmDialogError(null)
   }, [vlmOpen, builtinStatus])
 

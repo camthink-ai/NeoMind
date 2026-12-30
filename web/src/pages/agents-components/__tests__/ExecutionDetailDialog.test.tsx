@@ -147,4 +147,68 @@ describe('ExecutionDetailDialog (new execution fields)', () => {
       expect(screen.getByText('Shared dashboard summary rendered safely.')).toBeTruthy()
     })
   })
+
+  it('clears previous execution content immediately when switching to a new executionId', async () => {
+    const firstExec: AgentExecutionDetail = {
+      id: 'exec-1',
+      agent_id: 'agent-1',
+      timestamp: '2026-11-30T08:00:00Z',
+      trigger_type: 'manual',
+      status: 'Completed',
+      duration_ms: 100,
+      decision_process: {
+        situation_analysis: '',
+        data_collected: [],
+        reasoning_steps: [],
+        decisions: [],
+        conclusion: 'First execution conclusion.',
+      },
+    }
+    let resolveSecond!: (val: AgentExecutionDetail) => void
+    const secondPromise = new Promise<AgentExecutionDetail>((resolve) => {
+      resolveSecond = resolve
+    })
+    mockGetExecution
+      .mockResolvedValueOnce(firstExec)
+      .mockReturnValueOnce(secondPromise)
+
+    const { rerender } = render(
+      <ExecutionDetailDialog
+        open
+        onOpenChange={vi.fn()}
+        agentId="agent-1"
+        executionId="exec-1"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('First execution conclusion.')).toBeTruthy()
+    })
+
+    // Switching executionId must clear stale conclusion while second fetch is pending
+    rerender(
+      <ExecutionDetailDialog
+        open
+        onOpenChange={vi.fn()}
+        agentId="agent-1"
+        executionId="exec-2"
+      />,
+    )
+    expect(screen.queryByText('First execution conclusion.')).toBeNull()
+
+    resolveSecond({
+      ...firstExec,
+      id: 'exec-2',
+      decision_process: {
+        situation_analysis: '',
+        data_collected: [],
+        reasoning_steps: [],
+        decisions: [],
+        conclusion: 'Second execution conclusion.',
+      },
+    })
+    await waitFor(() => {
+      expect(screen.getByText('Second execution conclusion.')).toBeTruthy()
+    })
+  })
 })

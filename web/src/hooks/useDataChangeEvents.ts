@@ -204,6 +204,9 @@ export function useDataChangeEvents() {
             case 'dashboards':
               void s.fetchDashboards()
               break
+            case 'messages':
+              void s.fetchAlerts?.()
+              break
           }
 
           // Always bump so page-local loaders (useDataVersion) refetch too
@@ -239,9 +242,22 @@ export function useDataChangeEvents() {
       void s.loadBackends()
     })
 
+    // Live backend message/alert creation (rules, AI-Agent notifications, IM)
+    // updates the global unread alert badge without waiting for the 60s poll.
+    let messageAlertsTimer: ReturnType<typeof setTimeout> | null = null
+    const offMessageCreated = conn.on('MessageCreated', () => {
+      if (messageAlertsTimer) clearTimeout(messageAlertsTimer)
+      messageAlertsTimer = setTimeout(() => {
+        messageAlertsTimer = null
+        void useStore.getState().fetchAlerts?.()
+      }, DEBOUNCE_MS)
+    })
+
     return () => {
       off()
       offBuiltin()
+      offMessageCreated()
+      if (messageAlertsTimer) clearTimeout(messageAlertsTimer)
       timerMap.forEach((t) => clearTimeout(t))
       timerMap.clear()
       metaMap.clear()

@@ -34,6 +34,7 @@ export interface LlamaCppServerInfo {
 }
 
 export interface DetectedCapabilities {
+  supports_streaming: boolean
   supports_multimodal: boolean
   supports_thinking: boolean
   supports_tools: boolean

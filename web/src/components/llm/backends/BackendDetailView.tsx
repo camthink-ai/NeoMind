@@ -368,6 +368,10 @@ export function BackendDetailView({
                                 api_key_configured: Boolean(
                                   (instance as { api_key_configured?: boolean }).api_key_configured
                                 ),
+                                max_context:
+                                  typeof caps?.max_context === 'number' && caps.max_context > 0
+                                    ? caps.max_context
+                                    : undefined,
                               })
                               setCloudAddOpen(true)
                             } else {

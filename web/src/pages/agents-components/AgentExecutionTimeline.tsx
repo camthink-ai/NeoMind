@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useIsMobile } from "@/hooks/useMobile"
 import { resolveImageSrc } from "@/lib/imageUtils"
@@ -106,15 +106,17 @@ function extractImagesFromData(data: DataCollected[]): Array<{ source: string; i
       }
       if (typeof v === 'object') {
         const obj = v as Record<string, unknown>
+        let matchedUrl = false
         for (const key of ['image_url', 'url', 'src']) {
           const val = obj[key]
           if (typeof val === 'string' && (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('/'))) {
             // /api/images/ paths need the server origin outside same-origin builds
             images.push({ source: `${item.source}.${key}`, image: resolveImageSrc(val) ?? val })
+            matchedUrl = true
             break
           }
         }
-        if (images.length === 0) {
+        if (!matchedUrl) {
           for (const key of ['image', 'image_base64', 'src', 'data', 'value', 'base64', 'image_data']) {
             const val = obj[key]
             if (typeof val === 'string' && isBase64Image(val)) {
@@ -152,6 +154,12 @@ export function AgentExecutionTimeline({
   const [expandedExecutions, setExpandedExecutions] = useState<Set<string>>(new Set())
   const [executionDetails, setExecutionDetails] = useState<Record<string, AgentExecutionDetail>>({})
   const [loadingDetails, setLoadingDetails] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    setExpandedExecutions(new Set())
+    setExecutionDetails({})
+    setLoadingDetails(new Set())
+  }, [agentId])
 
   const toggleExecution = async (executionId: string) => {
     const newExpanded = new Set(expandedExecutions)

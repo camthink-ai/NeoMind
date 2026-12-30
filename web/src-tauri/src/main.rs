@@ -494,8 +494,10 @@ pub fn run() {
                 tauri::RunEvent::Reopen { .. } => {
                     show_main_window(app_handle);
                 }
-                // Handle exit request from OS (taskbar right-click, Alt+F4, etc.)
-                tauri::RunEvent::ExitRequested { .. } => {
+                // Handle exit requests (tray Quit, Alt+F4) AND direct OS termination
+                // (macOS Cmd+Q / Quit menu / Dock Quit emit RunEvent::Exit directly without
+                // firing ExitRequested). clean_shutdown is idempotent.
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
                     // Perform clean shutdown before exiting
                     clean_shutdown(app_handle);
                     // Allow the exit to proceed

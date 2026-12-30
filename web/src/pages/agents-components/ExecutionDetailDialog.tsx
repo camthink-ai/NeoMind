@@ -186,11 +186,21 @@ export function ExecutionDetailDialog({
   useEffect(() => {
     if (!open) {
       setPreviewImage(null)
+      setExecution(null)
+      setExpandedDataIndices(new Set())
+      setLoading(false)
       return
     }
-    if (!agentId || !executionId) return
+    if (!agentId || !executionId) {
+      setExecution(null)
+      setExpandedDataIndices(new Set())
+      return
+    }
 
     let cancelled = false
+    setExecution(null)
+    setExpandedDataIndices(new Set())
+    setPreviewImage(null)
     const loadExecution = async () => {
       setLoading(true)
       try {
@@ -198,6 +208,7 @@ export function ExecutionDetailDialog({
         if (!cancelled) setExecution(data)
       } catch (error) {
         if (!cancelled) {
+          setExecution(null)
           handleErrorRef.current(error, { operation: 'Load execution', showToast: false })
         }
       } finally {
