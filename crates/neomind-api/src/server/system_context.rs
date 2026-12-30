@@ -250,8 +250,10 @@ pub async fn summarize_chat_context(
     // English-only deployments.
     let prompt = format!(
         "Analyze the conversation logs below. Summarize in 2-3 bullet points (each starting with \"- \") \
-         the topics the user focuses on and their usage preferences. Total length must stay under 200 \
-         characters. Write in the same language as the user's messages. No extra explanations.\n\n{}",
+         the business topics the user focuses on and their high-level usage preferences. Do NOT record \
+         internal CLI flags, tool names, or agent execution modes (such as free/focused/structured or \
+         plan-preview). Total length must stay under 200 characters. Write in the same language as the \
+         user's messages. No extra explanations.\n\n{}",
         all_messages
     );
 

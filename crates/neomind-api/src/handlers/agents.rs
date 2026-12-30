@@ -1475,8 +1475,9 @@ pub fn preview_draft(draft: AgentSpecDraft) -> Result<AgentPlanPreviewResponse, 
 /// POST /api/agents/plan-preview — static EffectivePlan, zero external reads.
 pub async fn plan_preview(
     State(state): State<ServerState>,
-    Json(req): Json<AgentPlanPreviewRequest>,
+    Json(mut req): Json<AgentPlanPreviewRequest>,
 ) -> HandlerResult<AgentPlanPreviewResponse> {
+    populate_missing_event_inputs(&mut req.draft);
     let spec = transient_spec_from_draft(req.draft);
     let plan = plan_from_spec(&spec);
     if plan.external_read_counts.total() != 0 {
@@ -1998,6 +1999,135 @@ async fn maybe_autoselect_vlm_backend(
     None
 }
 
+/// When an event-triggered draft names concrete `device`/`extension`/`ai`
+/// sources in `trigger.filter` (`sources`/`any`/`all` or flat `device_id`) but
+/// leaves `input.requirements` empty, auto-populate matching input requirements
+/// so event-driven agents actually receive the triggering device's data/images.
+fn populate_missing_event_inputs(draft: &mut AgentSpecDraft) {
+    use neomind_ai_agent::model::{
+        FreshnessPolicy, InputModality, InputRequirement, InputSourceRef, MissingPolicy,
+        TriggerSpec,
+    };
+    if !draft.input.requirements.is_empty() {
+        return;
+    }
+    let TriggerSpec::Event { filter } = &draft.trigger else {
+        return;
+    };
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut seen_sources = std::collections::HashSet::new();
+
+    let mut push_source = |source_type: &str, id: &str, field: Option<&str>| {
+        let id = id.trim();
+        if id.is_empty() || id.eq_ignore_ascii_case("all") || id == "*" {
+            return;
+        }
+        let field_norm = field.map(str::trim).filter(|f| !f.is_empty() && *f != "*");
+        let dedup = format!(
+            "{}:{}:{}",
+            source_type.to_ascii_lowercase(),
+            id,
+            field_norm.unwrap_or("*")
+        );
+        if !seen_sources.insert(dedup) {
+            return;
+        }
+        let (base_key, source, operation, result_type) =
+            match source_type.to_ascii_lowercase().as_str() {
+                "device" => match field_norm {
+                    Some(f) => (
+                        format!("{id}:{f}"),
+                        InputSourceRef::DeviceMetric {
+                            device_id: id.to_string(),
+                            field: f.to_string(),
+                        },
+                        None,
+                        InputModality::Metric,
+                    ),
+                    None => (
+                        id.to_string(),
+                        InputSourceRef::WholeDevice {
+                            device_id: id.to_string(),
+                        },
+                        None,
+                        InputModality::StructuredJson,
+                    ),
+                },
+                "extension" => (
+                    match field_norm {
+                        Some(op) => format!("ext:{id}:{op}"),
+                        None => format!("ext:{id}"),
+                    },
+                    InputSourceRef::ExtensionInstance { id: id.to_string() },
+                    field_norm.map(str::to_string),
+                    InputModality::StructuredJson,
+                ),
+                "ai" | "agent" => {
+                    let f = field_norm.unwrap_or("*");
+                    (
+                        format!("ai:{id}:{f}"),
+                        InputSourceRef::UpstreamAi {
+                            agent_id: id.to_string(),
+                            field: f.to_string(),
+                        },
+                        None,
+                        InputModality::StructuredJson,
+                    )
+                }
+                _ => return,
+            };
+
+        let mut key = base_key.clone();
+        let mut suffix = 2usize;
+        while !seen_keys.insert(key.clone()) {
+            key = format!("{base_key}_{suffix}");
+            suffix += 1;
+        }
+        draft.input.requirements.push(InputRequirement {
+            key,
+            source,
+            operation,
+            params: serde_json::json!({}),
+            timeout_secs: 10,
+            result_type,
+            freshness: FreshnessPolicy::Any,
+            on_missing: MissingPolicy::ReportStale,
+            auth_scope: None,
+        });
+    };
+
+    if let Some(obj) = filter.as_object() {
+        if let Some(dev_id) = obj.get("device_id").and_then(|v| v.as_str()) {
+            let field = obj.get("field").and_then(|v| v.as_str());
+            push_source("device", dev_id, field);
+        }
+        for key in ["sources", "any", "all"] {
+            if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+                for entry in arr {
+                    let Some(eobj) = entry.as_object() else {
+                        continue;
+                    };
+                    let stype = eobj
+                        .get("type")
+                        .or_else(|| eobj.get("source_type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("device");
+                    let id = eobj
+                        .get("id")
+                        .or_else(|| eobj.get("device_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let field = eobj
+                        .get("field")
+                        .or_else(|| eobj.get("metric"))
+                        .and_then(|v| v.as_str());
+                    push_source(stype, id, field);
+                }
+            }
+        }
+    }
+}
+
 /// Create a new AI Agent.
 #[utoipa::path(
     post,
@@ -2013,6 +2143,7 @@ pub async fn create_agent(
     Json(mut draft): Json<AgentSpecDraft>,
 ) -> HandlerResult<AgentSpecResponse> {
     let rt = state.require_clean_slate().await?;
+    populate_missing_event_inputs(&mut draft);
     let autoselect_note = maybe_autoselect_vlm_backend(&state, &mut draft).await;
     let (agent, effective_plan) = rt.create(draft).map_err(map_agent_error)?;
     let (channel_readiness, mut warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
@@ -3968,5 +4099,51 @@ mod tests {
         assert!(is_vision_field_name("front_camera_image"));
         assert!(!is_vision_field_name("temperature"));
         assert!(!is_vision_field_name("door_open"));
+    }
+
+    #[test]
+    fn populate_missing_event_inputs_binds_concrete_sources_and_preserves_explicit() {
+        use neomind_ai_agent::model::{
+            InputContract, InputSourceRef, NotifyPolicy, OutputContract, PacingPolicy, ToolPolicy,
+            TriggerSpec,
+        };
+
+        let mut draft = AgentSpecDraft {
+            name: "cam-event".into(),
+            description: None,
+            user_prompt: "Inspect camera 9999".into(),
+            trigger: TriggerSpec::Event {
+                filter: json!({
+                    "sources": [
+                        {"type": "device", "id": "9999"},
+                        {"type": "device", "id": "all"},
+                        {"type": "device", "id": "sensor-1", "field": "temp"}
+                    ]
+                }),
+            },
+            pacing: PacingPolicy::default(),
+            input: InputContract::default(),
+            tool_policy: ToolPolicy::Disabled,
+            output: OutputContract::default(),
+            notify: NotifyPolicy::default(),
+            controlled_actions: vec![],
+            llm_backend_id: None,
+            preset: None,
+        };
+        populate_missing_event_inputs(&mut draft);
+        assert_eq!(draft.input.requirements.len(), 2);
+        assert!(matches!(
+            &draft.input.requirements[0].source,
+            InputSourceRef::WholeDevice { device_id } if device_id == "9999"
+        ));
+        assert!(matches!(
+            &draft.input.requirements[1].source,
+            InputSourceRef::DeviceMetric { device_id, field } if device_id == "sensor-1" && field == "temp"
+        ));
+
+        // Explicit non-empty inputs must not be overwritten or appended to.
+        let prev_len = draft.input.requirements.len();
+        populate_missing_event_inputs(&mut draft);
+        assert_eq!(draft.input.requirements.len(), prev_len);
     }
 }

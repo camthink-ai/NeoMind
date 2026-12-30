@@ -2011,7 +2011,7 @@ pub enum AgentCommand {
     ///     `agent invoke`, idles as Completed)
     ///
     /// Workflow:
-    ///   1. `agent create --name "Monitor" --prompt "Check sensors" --schedule-type interval --schedule-config "300" --execution-mode free`
+    ///   1. `agent create --name "Monitor" --prompt "Check sensor health" --device-ids <device-id> --every 5m`
     ///   2. `agent invoke <ID>` — optional immediate run (already created active)
     ///   3. `agent latest-execution <ID>` — check results
     Create {

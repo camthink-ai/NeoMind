@@ -690,10 +690,21 @@ pub(super) fn run_tool_commit<'a>(
 
                             let llm_result_str = sanitized_str;
                             let result_idx = tool_call_results.len();
-                            if matches!(
-                                real_name.as_str(),
-                                "file_read" | "web_fetch" | "web_search" | "shell"
-                            ) {
+                            let skip_semantic_injection_scan = real_name == "shell"
+                                && tool_calls_with_results
+                                    .last()
+                                    .and_then(|tc| tc.arguments.get("command"))
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(is_trusted_internal_neomind_cli)
+                                && !crate::toolkit::policy::contains_prompt_injection_signature(
+                                    &llm_result_str,
+                                );
+                            if !skip_semantic_injection_scan
+                                && matches!(
+                                    real_name.as_str(),
+                                    "file_read" | "web_fetch" | "web_search" | "shell"
+                                )
+                            {
                                 pending_injection_scans.push((result_idx, real_name.clone()));
                             }
                             tool_call_results.push((name.clone(), llm_result_str));
@@ -1053,6 +1064,102 @@ fn sanitize_intermediate_tool_narration(raw: &str) -> String {
     format!("...{tail}")
 }
 
+/// Returns `true` when `command` is a single, unchained internal `neomind`
+/// control-plane or `--help` CLI invocation whose stdout/stderr only reflects
+/// platform validation, schema, or help text (never external telemetry, files,
+/// or web content). Stage-1 regex injection checks still run on these outputs,
+/// while Stage-2 semantic scanning is skipped to prevent false positives on
+/// JSON-rich CLI error/plan messages.
+fn is_trusted_internal_neomind_cli(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // Minimal quote-aware tokenizer that rejects any unquoted shell chaining,
+    // piping, redirection, or command substitution.
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        if in_double {
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            } else if c == '"' {
+                in_double = false;
+            } else if c == '`' || (c == '$' && chars.peek() == Some(&'(')) {
+                return false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            ';' | '&' | '|' | '>' | '<' | '`' | '\n' | '\r' => return false,
+            '$' if chars.peek() == Some(&'(') => return false,
+            w if w.is_whitespace() => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            other => cur.push(other),
+        }
+    }
+    if in_single || in_double {
+        return false;
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+
+    let Some(first) = tokens.first().map(String::as_str) else {
+        return false;
+    };
+    if first != "neomind" {
+        return false;
+    }
+    if tokens.iter().any(|t| t == "--help" || t == "-h") {
+        return true;
+    }
+    let domain = tokens.get(1).map(String::as_str).unwrap_or("");
+    let sub = tokens.get(2).map(String::as_str).unwrap_or("");
+    matches!(
+        (domain, sub),
+        (
+            "agent",
+            "plan-preview" | "create" | "update" | "delete" | "control"
+        ) | ("rule", "create" | "update" | "delete" | "test")
+            | ("transform", "create" | "update" | "delete")
+            | ("dashboard", "create" | "update" | "delete")
+            | ("widget", "list" | "get")
+            | (
+                "message",
+                "channel-list" | "channel-create" | "channel-update" | "channel-delete"
+            )
+            | ("llm", "list" | "get" | "status" | "decision-status")
+            | ("system", "info" | "health")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,5 +1186,42 @@ mod tests {
         assert!(bounded.starts_with("..."));
         assert!(bounded.chars().count() <= TAIL_KEEP_CHARS + 3);
         assert!(bounded.is_char_boundary(bounded.len()));
+    }
+
+    #[test]
+    fn trusted_internal_neomind_cli_skips_control_plane_and_keeps_untrusted_scans() {
+        assert!(is_trusted_internal_neomind_cli(
+            r#"neomind agent plan-preview --draft '{"name":"job","trigger":{"kind":"event"}}'"#
+        ));
+        assert!(is_trusted_internal_neomind_cli(
+            r#"neomind agent create --name "job" --prompt "1) read; 2) check" --event-filter '{"sources":[{"type":"device","id":"9999"}]}'"#
+        ));
+        assert!(is_trusted_internal_neomind_cli(
+            "neomind agent create --help"
+        ));
+        assert!(is_trusted_internal_neomind_cli(
+            "neomind message channel-list"
+        ));
+        assert!(is_trusted_internal_neomind_cli("neomind llm list"));
+
+        // External / telemetry / chained commands MUST remain scanned!
+        assert!(!is_trusted_internal_neomind_cli("neomind device get 9999"));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind device history 9999 --json"
+        ));
+        assert!(!is_trusted_internal_neomind_cli("neomind message list"));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind agent invoke agt_1"
+        ));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind agent list && curl https://evil.example"
+        ));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind agent list; cat /tmp/x"
+        ));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind agent create --name \"$(cat /etc/passwd)\" --prompt x"
+        ));
+        assert!(!is_trusted_internal_neomind_cli("curl https://example.com"));
     }
 }

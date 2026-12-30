@@ -472,17 +472,6 @@ pub fn notify_for_v1_body(parsed: serde_json::Value) -> serde_json::Value {
     json!({ "channels": channels, "on": on })
 }
 
-fn input_has_requirements(input: Option<&str>) -> bool {
-    input
-        .and_then(|raw| parse_input_arg(raw).ok())
-        .and_then(|v| {
-            v.get("requirements")
-                .and_then(|r| r.as_array())
-                .map(|a| !a.is_empty())
-        })
-        .unwrap_or(false)
-}
-
 /// Resolve CLI `--no-tools` / `--allowed-tools` into an API `tool_config` payload.
 ///
 /// Returns `Ok(None)` when neither flag is set (leave API default). Conflicts
@@ -950,6 +939,130 @@ fn compile_input_requirements(
     Ok(requirements)
 }
 
+/// Derive default `InputRequirement` entries from concrete sources in an event
+/// trigger's `filter` JSON (`sources` / `any` / `all`, or flat `device_id`) when
+/// the caller configured an event filter without repeating `--device-ids`.
+///
+/// Wildcard sources (`"all"`, `"*"`, empty) are ignored so wildcard listeners do
+/// not fabricate bogus device IDs.
+fn derive_inputs_from_event_filter(filter: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut requirements = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut seen_sources = std::collections::HashSet::new();
+
+    let mut push_source = |source_type: &str, id: &str, field: Option<&str>| {
+        let id = id.trim();
+        if id.is_empty() || id.eq_ignore_ascii_case("all") || id == "*" {
+            return;
+        }
+        let field_norm = field.map(str::trim).filter(|f| !f.is_empty() && *f != "*");
+        let dedup_key = format!(
+            "{}:{}:{}",
+            source_type.to_ascii_lowercase(),
+            id,
+            field_norm.unwrap_or("*")
+        );
+        if !seen_sources.insert(dedup_key) {
+            return;
+        }
+        match source_type.to_ascii_lowercase().as_str() {
+            "device" => {
+                let (fallback, source, result_type) = if let Some(f) = field_norm {
+                    (
+                        format!("{id}:{f}"),
+                        json!({ "kind": "device_metric", "device_id": id, "field": f }),
+                        "metric",
+                    )
+                } else {
+                    (
+                        id.to_string(),
+                        json!({ "kind": "whole_device", "device_id": id }),
+                        "structured_json",
+                    )
+                };
+                let key = unique_input_key(fallback.clone(), &fallback, &mut seen_keys);
+                requirements.push(json!({
+                    "key": key,
+                    "source": source,
+                    "params": {},
+                    "timeout_secs": 10,
+                    "result_type": result_type,
+                    "freshness": { "kind": "any" },
+                    "on_missing": "report_stale",
+                }));
+            }
+            "extension" => {
+                let fallback = match field_norm {
+                    Some(op) => format!("ext:{id}:{op}"),
+                    None => format!("ext:{id}"),
+                };
+                let key = unique_input_key(fallback.clone(), &fallback, &mut seen_keys);
+                let mut req = json!({
+                    "key": key,
+                    "source": { "kind": "extension_instance", "id": id },
+                    "params": {},
+                    "timeout_secs": 10,
+                    "result_type": "structured_json",
+                    "freshness": { "kind": "any" },
+                    "on_missing": "report_stale",
+                });
+                if let Some(op) = field_norm {
+                    req["operation"] = json!(op);
+                }
+                requirements.push(req);
+            }
+            "ai" | "agent" => {
+                let f = field_norm.unwrap_or("*");
+                let fallback = format!("ai:{id}:{f}");
+                let key = unique_input_key(fallback.clone(), &fallback, &mut seen_keys);
+                requirements.push(json!({
+                    "key": key,
+                    "source": { "kind": "upstream_ai", "agent_id": id, "field": f },
+                    "params": {},
+                    "timeout_secs": 10,
+                    "result_type": "structured_json",
+                    "freshness": { "kind": "any" },
+                    "on_missing": "report_stale",
+                }));
+            }
+            _ => {}
+        }
+    };
+
+    if let Some(obj) = filter.as_object() {
+        if let Some(dev_id) = obj.get("device_id").and_then(|v| v.as_str()) {
+            let field = obj.get("field").and_then(|v| v.as_str());
+            push_source("device", dev_id, field);
+        }
+        for key in ["sources", "any", "all"] {
+            if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+                for entry in arr {
+                    let Some(eobj) = entry.as_object() else {
+                        continue;
+                    };
+                    let stype = eobj
+                        .get("type")
+                        .or_else(|| eobj.get("source_type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("device");
+                    let id = eobj
+                        .get("id")
+                        .or_else(|| eobj.get("device_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let field = eobj
+                        .get("field")
+                        .or_else(|| eobj.get("metric"))
+                        .and_then(|v| v.as_str());
+                    push_source(stype, id, field);
+                }
+            }
+        }
+    }
+
+    requirements
+}
+
 fn compile_requirements_from_json_lists(
     device_ids: Option<&Vec<serde_json::Value>>,
     metrics: Option<&Vec<serde_json::Value>>,
@@ -1139,32 +1252,63 @@ pub async fn create_agent(
         }
     };
 
-    let exec_mode = execution_mode.unwrap_or("focused");
-    let has_resources = resources.is_some()
-        || device_ids.map(|d| !d.is_empty()).unwrap_or(false)
-        || metrics.is_some()
-        || input_has_requirements(input);
+    // InputContract: --input-requirements wins; else compile device/metric/resource
+    // flags; for event triggers with concrete --event-filter sources, auto-derive
+    // matching inputs so event-driven agents never start with empty bindings.
+    let input_contract = if let Some(raw) = input {
+        match parse_input_arg(raw) {
+            Ok(v) => v,
+            Err(resp) => return Ok(resp),
+        }
+    } else {
+        let mut requirements = match compile_input_requirements(device_ids, metrics, resources) {
+            Ok(r) => r,
+            Err(resp) => return Ok(*resp),
+        };
+        if requirements.is_empty() && schedule_type_val == "event" {
+            requirements = derive_inputs_from_event_filter(&trigger["filter"]);
+        }
+        json!({ "requirements": requirements })
+    };
+
+    let has_resources = input_contract
+        .get("requirements")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| !arr.is_empty());
+
+    // When the caller omits --execution-mode but provides both bound inputs and
+    // --output-schema (without explicit tool flags), infer `structured` so schema
+    // outputs publish automatically and small/vision models avoid tool loops.
+    let exec_mode = execution_mode.unwrap_or_else(|| {
+        if output_schema.is_some()
+            && has_resources
+            && allowed_tools.is_none()
+            && tool_policy.is_none()
+        {
+            "structured"
+        } else {
+            "focused"
+        }
+    });
 
     if exec_mode == "focused" && !has_resources {
         if no_tools {
             return Ok(CliResponse::error_with_suggestion(
-                "Focused mode with --no-tools requires at least one bound source (--device-ids, --metrics, --resources, or --input-requirements). Do NOT switch to --execution-mode free with --no-tools because the agent would have neither bound inputs nor tools.",
+                "Focused mode with --no-tools requires at least one bound source (--device-ids, --metrics, --resources, --input-requirements, or concrete --event-filter sources). Do NOT switch to --execution-mode free with --no-tools because the agent would have neither bound inputs nor tools.",
                 "FOCUSED_REQUIRES_RESOURCES",
                 "Bind the target device/metrics with `--device-ids <id>` or `--metrics '[{\"device_id\":\"<id>\",\"metric\":\"<m>\"}]'` and keep `--execution-mode focused --no-tools`.",
             ));
         }
         return Ok(CliResponse::error_with_suggestion(
-            "Focused mode requires at least one bound source (--device-ids, --metrics, --resources, or --input-requirements). For unbound/log/general agents or empty installs, pass --execution-mode free.",
+            "Focused mode requires at least one bound source (--device-ids, --metrics, --resources, --input-requirements, or concrete --event-filter sources). Bind the target device first, or pass --execution-mode free only for genuinely unbound global tasks (e.g. weather/news/all-device patrol).",
             "FOCUSED_REQUIRES_RESOURCES",
-            "Either bind devices (`--device-ids sensor-001`, `--metrics '[…]'`, or `--resources '[…]'`) OR switch \
-             off focused with `--execution-mode free` (multi-round) / `manual` schedule for \
-             create→invoke→delete lifecycles. Default execution-mode is focused.",
+            "Bind the target device (`--device-ids <real-id>` or `--metrics '[…]'`) to run safely in single-pass focused/structured mode. Only use `--execution-mode free` when the task truly has no specific device to bind.",
         ));
     }
 
     // tool_policy: explicit flag wins; else --no-tools / --allowed-tools; else
-    // structured mode defaults to disabled (or shell-scoped for judgment notify) so
-    // small/multimodal models without tool support never receive tool prompts.
+    // focused & structured default to disabled (or shell-scoped for judgment notify)
+    // so bound/edge agents never silently turn into unrestricted `free` loops.
     let resolved_tool_policy = if let Some(raw) = tool_policy {
         match parse_tool_policy_arg(raw) {
             Ok(v) => v,
@@ -1200,7 +1344,7 @@ pub async fn create_agent(
             }
             json!({ "scoped": { "allowed_tools": list, "allowed_commands": [] } })
         }
-    } else if exec_mode == "structured" {
+    } else if exec_mode == "structured" || exec_mode == "focused" {
         if notify_on_is_judgment(notify) {
             json!({ "scoped": { "allowed_tools": ["shell"], "allowed_commands": [] } })
         } else {
@@ -1208,20 +1352,6 @@ pub async fn create_agent(
         }
     } else {
         json!("unrestricted")
-    };
-
-    // InputContract: --input-requirements wins; else compile device/metric/resource flags.
-    let input_contract = if let Some(raw) = input {
-        match parse_input_arg(raw) {
-            Ok(v) => v,
-            Err(resp) => return Ok(resp),
-        }
-    } else {
-        let requirements = match compile_input_requirements(device_ids, metrics, resources) {
-            Ok(r) => r,
-            Err(resp) => return Ok(*resp),
-        };
-        json!({ "requirements": requirements })
     };
 
     let notify_policy = if let Some(raw) = notify {
@@ -3256,6 +3386,42 @@ mod invoke_outcome_tests {
                 "coldroom-02:humidity_pct",
                 "Coolant"
             ]
+        );
+    }
+
+    #[test]
+    fn derive_inputs_from_event_filter_binds_concrete_sources_and_skips_wildcards() {
+        let reqs = super::derive_inputs_from_event_filter(&serde_json::json!({
+            "sources": [
+                {"type": "device", "id": "9999"},
+                {"type": "device", "id": "9999"},
+                {"type": "device", "id": "sensor-1", "field": "temperature"},
+                {"type": "device", "id": "all"},
+                {"type": "extension", "id": "weather", "field": "current"}
+            ]
+        }));
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(
+            reqs[0]["source"],
+            serde_json::json!({"kind": "whole_device", "device_id": "9999"})
+        );
+        assert_eq!(
+            reqs[1]["source"],
+            serde_json::json!({"kind": "device_metric", "device_id": "sensor-1", "field": "temperature"})
+        );
+        assert_eq!(
+            reqs[2]["source"],
+            serde_json::json!({"kind": "extension_instance", "id": "weather"})
+        );
+        assert_eq!(reqs[2]["operation"], serde_json::json!("current"));
+
+        let flat = super::derive_inputs_from_event_filter(&serde_json::json!({
+            "device_id": "cam-02"
+        }));
+        assert_eq!(flat.len(), 1);
+        assert_eq!(
+            flat[0]["source"],
+            serde_json::json!({"kind": "whole_device", "device_id": "cam-02"})
         );
     }
 }

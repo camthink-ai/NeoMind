@@ -1845,12 +1845,14 @@ mod tests {
             true,
             None,
             true,
+            false,
         );
         let peeked = resolve_override_decision_runtime_inner(
             "http://127.0.0.1:29395",
             "d1-2b",
             true,
             None,
+            false,
             false,
         );
         neomind_core::decision::restore_global_policy(&prev);

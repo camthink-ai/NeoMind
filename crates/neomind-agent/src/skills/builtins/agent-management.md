@@ -118,11 +118,11 @@ Cron timezone is separate from the expression — pass `--timezone` (e.g. `Asia/
 
 | Mode | Default Memory | Tool Policy | What happens | When to Use & Suitable Models |
 |------|----------------|-------------|--------------|-------------------------------|
-| `focused` (default) | `Assistant` (recent journal) | `Disabled` or `Scoped` (`--allowed-tools shell`) | Single-pass on bound data | Summaries / anomaly checks (`--device-ids`/`--metrics`/`--commands` required). Fits **1.7B–4B edge models** or vision models. |
-| `free` | `Assistant` (recent journal) | `Unrestricted` (or `Scoped`) | Multi-round ReAct tools | Open cross-device patrol & multi-step ops; bindings optional. Needs **`supports_tools: true`** (recommended **7B+ / cloud**, or Tool Graph-guided edge models). |
-| `structured` | `Tool` (stateless per-input) | `Disabled` (`--no-tools`) | One constrained JSON inference → `ai:{id}:{field}` | High-frequency schema labels / counts / risk enums (`--output-schema` + bindings required). Ideal for **small non-thinking models & VLMs (`supports_tools: false` OK)**. |
+| `focused` (default) | `Assistant` (recent journal) | `Disabled` (default) or `Scoped` (`--allowed-tools shell`) | Single-pass on bound data | Summaries / anomaly checks (`--device-ids`/`--metrics`/`--commands`, or concrete `--event-filter` sources which auto-bind inputs). Fits **1.7B–4B edge models** or vision models. |
+| `free` | `Assistant` (recent journal) | `Unrestricted` (or `Scoped`) | Multi-round ReAct tools | ONLY for genuinely unbound cross-device / external-web tasks (e.g. weather, news, all-device patrol). Never use `free` for single-device or camera analysis — bind the device in `focused`/`structured` instead. |
+| `structured` | `Tool` (stateless per-input) | `Disabled` (`--no-tools`) | One constrained JSON inference → `ai:{id}:{field}` | High-frequency schema labels / counts / risk enums (`--output-schema` + bound inputs; auto-inferred when `--output-schema` is paired with bound device/`--event-filter`). Ideal for **small non-thinking models & VLMs (`supports_tools: false` OK)**. |
 
-Default focused without bindings → `FOCUSED_REQUIRES_RESOURCES`. Unbound create→invoke→delete → `--execution-mode free`. Override memory explicitly via `memory_mode` (`tool` vs `assistant`) only if needed.
+Default focused without bindings → `FOCUSED_REQUIRES_RESOURCES` (bind real `--device-ids`/`--metrics` or concrete `--event-filter` sources first; use `--execution-mode free` only for genuinely unbound global tasks). Override memory explicitly via `memory_mode` (`tool` vs `assistant`) only if needed.
 
 ### Output Contract (structured)
 
@@ -326,31 +326,34 @@ neomind agent send-message <ID> 'Directive' --message-type instruction
 
 ## Workflows
 
-### Interval-Based Monitoring Agent
+### Interval-Based Device Monitoring Agent (Recommended: bound `focused`)
 
 ```bash
-# 1. Create agent that runs every 5 minutes (active immediately)
+# 1. Bind real device IDs from `neomind device list` (single-pass, tools disabled by default)
 neomind agent create \
   --name 'Battery Monitor' \
-  --prompt 'Check all devices battery levels. List devices below 20%. Send warning if any found.' \
+  --prompt 'Check bound device battery levels. Alert if battery drops below 20%.' \
   --every 5m \
-  --execution-mode free
+  --device-ids '<real-device-id>' \
+  --notify '{"channels":["IM"],"on":"alert"}'
 
 # 2. Check results after a few minutes
 neomind agent latest-execution <AGENT_ID>
 ```
 
-### Cron-Based Daily Report
+### Cron-Based Global Report (Unbound cross-device / external-web only)
 
 ```bash
-# Daily at 9:00 AM (active immediately)
+# Daily at 9:00 AM (use --execution-mode free ONLY when no specific device can be bound)
 neomind agent create \
   --name 'Morning Report' \
   --prompt 'Summarize all device statuses. Count online/offline. Report anomalies from last 24 hours.' \
   --schedule-type cron \
   --schedule-config '0 9 * * *' \
   --timezone 'Asia/Shanghai' \
-  --execution-mode free
+  --execution-mode free \
+  --allowed-tools shell \
+  --notify '{"channels":["IM"],"on":"always"}'
 ```
 
 ### On-Demand Analysis Agent
@@ -359,25 +362,28 @@ neomind agent create \
 # Manual trigger — runs only when invoked
 neomind agent create \
   --name 'Device Analyzer' \
-  --prompt 'Analyze the provided input and generate a detailed report.' \
+  --prompt 'Analyze the bound device data and generate a detailed report.' \
   --schedule-type manual \
-  --execution-mode free
+  --device-ids '<real-device-id>'
 
 # Run whenever needed
-neomind agent invoke <AGENT_ID> 'Analyze temperature trends for sensor-001'
+neomind agent invoke <AGENT_ID> 'Analyze temperature trends'
 ```
 
 ### Event-Driven Agent (Triggered by Device Data)
 
-Event agents execute automatically when device data arrives. Use `--event-filter` with a JSON string to limit which data sources trigger execution.
+Event agents execute automatically when device data arrives. Concrete devices in `--event-filter` automatically bind as inputs (still prefer passing `--device-ids` explicitly when combining multiple devices or metrics).
 
 ```bash
-# Runs when bound device data arrives
+# Runs when bound device data arrives (single-pass, zero tool hallucination)
 neomind agent create \
-  --name 'Data Logger' \
-  --prompt 'Log incoming device data and check for anomalies.' \
+  --name 'Camera Safety Inspector' \
+  --prompt 'Describe the image and flag fire or suspicious people.' \
   --schedule-type event \
-  --device-ids sensor-001
+  --device-ids '<camera-id>' \
+  --event-filter '{"sources":[{"type":"device","id":"<camera-id>"}]}' \
+  --output-schema '[{"name":"image_text","type":"text","description":"Image description","write_targets":[{"target":{"kind":"device","device_id":"<camera-id>"},"metric":"ai_image_text"}]},{"name":"risk_flag","type":"boolean","description":"True if fire or hazard detected","write_targets":[{"target":{"kind":"device","device_id":"<camera-id>"},"metric":"ai_alert_flag"}]}]' \
+  --notify '{"channels":["IM"],"on":"alert"}'
 
 # Runs only when specific devices report (with filter)
 neomind agent create \

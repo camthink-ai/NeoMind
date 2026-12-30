@@ -649,7 +649,7 @@ export function ScheduleNotifySection({
       {/* 3. Three-Way Notification Policy & Channels */}
       <div className="space-y-3" data-section="notify">
         <Label className="text-sm font-medium">{t('editorV2.notify.title')}</Label>
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-2 sm:grid-cols-3">
           {([
             {
               id: 'u-notify-complete',
@@ -668,12 +668,6 @@ export function ScheduleNotifySection({
               field: 'on_failure' as const,
               label: t('editorV2.notify.onFailure'),
               desc: t('editorV2.notify.onFailureDesc'),
-            },
-            {
-              id: 'u-notify-pending',
-              field: 'pending_confirmation' as const,
-              label: t('editorV2.notify.pendingConfirmation'),
-              desc: t('editorV2.notify.pendingConfirmationDesc'),
             },
           ]).map(({ id, field, label, desc }) => (
             <div
@@ -696,6 +690,27 @@ export function ScheduleNotifySection({
             </div>
           ))}
         </div>
+
+        {/* Legacy migrated agents that still carry pending_confirmation=true need
+            an explicit one-click unblock; never expose it as a toggleable trap. */}
+        {Boolean(safeNotify.pending_confirmation) && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-warning-light bg-warning-light px-3 py-2 text-xs text-foreground">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+              <div className="min-w-0">
+                <div className="font-medium">{t('editorV2.notify.pendingConfirmation')}</div>
+                <p className="text-muted-foreground">{t('editorV2.notify.pendingConfirmationDesc')}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNotifyChange({ ...safeNotify, pending_confirmation: false })}
+              className="shrink-0 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted transition-colors"
+            >
+              {t('common:confirm', { defaultValue: 'Confirm' })}
+            </button>
+          </div>
+        )}
 
         {/* Alert depends_on when on_alert enabled and inputs exist (compact inline under Advanced) */}
         {safeNotify.on_alert && inputKeys.length > 0 && (

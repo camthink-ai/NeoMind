@@ -1069,12 +1069,20 @@ async fn settings_retention_includes_system_metrics_retention() {
 
 #[tokio::test]
 async fn agent_create_structured_defaults_tool_policy_disabled_and_keeps_write_targets() {
-    let (client, stop, thread) = mock_api(vec![(
-        200,
-        leak(envelope(json!({
-            "agent": { "id": "agent-vlm-1", "name": "Cam Inspector" }
-        }))),
-    )]);
+    let (client, stop, thread) = mock_api(vec![
+        (
+            200,
+            leak(envelope(json!({
+                "backends": [{ "id": "llamacpp-minicpm-v", "name": "MiniCPM-V" }]
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": { "id": "agent-vlm-1", "name": "Cam Inspector" }
+            }))),
+        ),
+    ]);
 
     let schema = r#"[{"name":"scene_status","description":"Scene status","write_targets":[{"target":{"kind":"device","device_id":"cam-01"},"metric":"scene_status"}]}]"#;
     let resp = agent_cmd::create_agent(
@@ -1109,10 +1117,11 @@ async fn agent_create_structured_defaults_tool_policy_disabled_and_keeps_write_t
     assert!(resp.success);
 
     let reqs = finish(stop, thread);
-    assert_eq!(reqs.len(), 1);
-    assert!(reqs[0].line.starts_with("POST /api/agents"));
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].line.starts_with("GET /api/llm-backends"));
+    assert!(reqs[1].line.starts_with("POST /api/agents"));
     let body: Value =
-        serde_json::from_str(reqs[0].body.as_deref().expect("body")).expect("json body");
+        serde_json::from_str(reqs[1].body.as_deref().expect("body")).expect("json body");
     assert_eq!(body["tool_policy"], json!("disabled"));
     assert_eq!(body["llm_backend_id"], json!("llamacpp-minicpm-v"));
     assert_eq!(body["output"]["publish"], json!(true));
@@ -1124,6 +1133,106 @@ async fn agent_create_structured_defaults_tool_policy_disabled_and_keeps_write_t
         body["output"]["fields"][0]["write_targets"][0]["metric"],
         json!("scene_status")
     );
+}
+
+#[tokio::test]
+async fn agent_create_event_filter_auto_binds_inputs_and_infers_structured_disabled() {
+    let (client, stop, thread) = mock_api(vec![(
+        200,
+        leak(envelope(json!({
+            "agent": { "id": "agt_ev_1", "name": "device-event-job" }
+        }))),
+    )]);
+
+    let schema = r#"[{"name":"image_text","type":"text","description":"Desc","write_targets":[{"target":{"kind":"device","device_id":"9999"},"metric":"ai_image_text"}]},{"name":"risk_flag","type":"boolean","description":"Risk"}]"#;
+    let resp = agent_cmd::create_agent(
+        &client,
+        "device-event-job",
+        "Inspect camera 9999 and write back results",
+        None,
+        Some("event"),
+        None,
+        Some(r#"{"sources":[{"type":"device","id":"9999"}]}"#),
+        None,
+        None,
+        None,
+        None, // omitted --execution-mode: must infer structured (not free!)
+        Some(schema),
+        None,
+        None,
+        false,
+        None,
+        None, // omitted --device-ids: must auto-bind from --event-filter!
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create_agent");
+    assert!(resp.success, "expected success, got: {:?}", resp.error);
+
+    let reqs = finish(stop, thread);
+    assert_eq!(reqs.len(), 1);
+    let body: Value =
+        serde_json::from_str(reqs[0].body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body["tool_policy"], json!("disabled"));
+    assert_eq!(body["output"]["publish"], json!(true));
+    assert_eq!(body["input"]["requirements"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        body["input"]["requirements"][0]["source"],
+        json!({"kind": "whole_device", "device_id": "9999"})
+    );
+}
+
+#[tokio::test]
+async fn agent_create_focused_defaults_to_disabled_tools_not_unrestricted() {
+    let (client, stop, thread) = mock_api(vec![(
+        200,
+        leak(envelope(json!({
+            "agent": { "id": "agt_foc_1", "name": "Temp Watch" }
+        }))),
+    )]);
+
+    let resp = agent_cmd::create_agent(
+        &client,
+        "Temp Watch",
+        "Check sensor-01 temperature",
+        None,
+        Some("interval"),
+        Some("300"),
+        None,
+        None,
+        None,
+        None,
+        Some("focused"),
+        None,
+        None,
+        None,
+        false,
+        None,
+        Some("sensor-01"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create_agent");
+    assert!(resp.success);
+
+    let reqs = finish(stop, thread);
+    let body: Value =
+        serde_json::from_str(reqs[0].body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body["tool_policy"], json!("disabled"));
 }
 
 #[tokio::test]
