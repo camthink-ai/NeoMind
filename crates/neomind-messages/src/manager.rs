@@ -226,10 +226,62 @@ impl MessageManager {
         }
     }
 
+    async fn mark_digest_entries_resolved(
+        &self,
+        group_entries: &[crate::im_outreach_sysone::DigestEntry],
+        flushed_channel: Option<&str>,
+    ) {
+        for entry in group_entries {
+            if let Some(ref mid_str) = entry.message_id
+                && let Ok(mid) = MessageId::from_string(mid_str)
+            {
+                let flushed_msg = {
+                    let mut msgs = self.messages.write().await;
+                    if let Some(existing) = msgs.get_mut(&mid) {
+                        let mut all_channels_flushed = true;
+                        if let Some(ch) = flushed_channel
+                            && let Some(meta_obj) =
+                                existing.metadata.as_mut().and_then(|v| v.as_object_mut())
+                            && let Some(arr) = meta_obj
+                                .get_mut("pending_digest_channels")
+                                .and_then(|v| v.as_array_mut())
+                        {
+                            arr.retain(|v| v.as_str() != Some(ch));
+                            all_channels_flushed = arr.is_empty();
+                        } else if flushed_channel.is_none()
+                            && let Some(meta_obj) =
+                                existing.metadata.as_mut().and_then(|v| v.as_object_mut())
+                            && let Some(arr) = meta_obj
+                                .get_mut("pending_digest_channels")
+                                .and_then(|v| v.as_array_mut())
+                        {
+                            arr.clear();
+                        }
+                        if all_channels_flushed
+                            && !existing.tags.iter().any(|t| t == "sysone:digest_flushed")
+                        {
+                            existing.tags.push("sysone:digest_flushed".to_string());
+                        }
+                        Some(existing.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(m) = flushed_msg
+                    && let Some(store) = self.storage.read().await.clone()
+                {
+                    let _ = store.insert_async(Self::message_to_stored(&m)).await;
+                }
+            }
+        }
+    }
+
     /// Flush all queued Pillar M digest entries as consolidated outbound notification(s),
     /// grouping strictly by originating IM channel (never broadcasting one channel's
     /// deferred alerts to another), preserving the highest severity per group,
-    /// truncating safely under IM message limits, and re-queueing only failed groups.
+    /// truncating safely under IM message limits, pruning expired (>24h) or deleted-channel
+    /// entries, avoiding duplicate in-app spam on disabled/rejected/failing channels, and
+    /// re-queueing only temporarily undeliverable groups.
     pub async fn flush_outreach_digest(&self) -> Result<Option<(Message, DeliveryReport)>> {
         let entries: Vec<_> = {
             let mut q = self.digest_queue.write().await;
@@ -239,12 +291,23 @@ impl MessageManager {
             q.drain(..).collect()
         };
 
+        let cutoff = chrono::Utc::now() - chrono::Duration::hours(24);
+        let (live_entries, expired_entries): (Vec<_>, Vec<_>) =
+            entries.into_iter().partition(|e| e.timestamp >= cutoff);
+        if !expired_entries.is_empty() {
+            self.mark_digest_entries_resolved(&expired_entries, None)
+                .await;
+        }
+        if live_entries.is_empty() {
+            return Ok(None);
+        }
+
         let mut per_channel: std::collections::BTreeMap<
             String,
             Vec<crate::im_outreach_sysone::DigestEntry>,
         > = std::collections::BTreeMap::new();
         let mut unscoped: Vec<crate::im_outreach_sysone::DigestEntry> = Vec::new();
-        for entry in entries {
+        for entry in live_entries {
             if entry.target_channels.is_empty() {
                 unscoped.push(entry);
             } else {
@@ -328,59 +391,83 @@ impl MessageManager {
                 "digest_count": count,
                 "dedup_key": unique_dedup,
             }));
+
+            // Pre-flight target channel check before persisting a new in-app digest row:
+            // - Deleted channels are pruned permanently (including `pending_digest_channels`).
+            // - Disabled or filter-rejected channels re-queue silently without spamming messages.redb.
+            enum ChannelPreflight {
+                Deliver,
+                DropDeleted,
+                RequeueSilently,
+            }
+            let preflight = {
+                let channels = self.channels.read().await;
+                if let Some(ref ch) = flushed_channel {
+                    if channels.get(ch).await.is_none() {
+                        ChannelPreflight::DropDeleted
+                    } else if !channels.is_enabled_effective(ch).await
+                        || !channels.get_filter(ch).await.matches(&digest)
+                    {
+                        ChannelPreflight::RequeueSilently
+                    } else {
+                        ChannelPreflight::Deliver
+                    }
+                } else {
+                    let names = channels.list_names().await;
+                    if names.is_empty() {
+                        ChannelPreflight::DropDeleted
+                    } else {
+                        let mut any_deliverable = false;
+                        for name in &names {
+                            if channels.is_enabled_effective(name).await
+                                && channels.get_filter(name).await.matches(&digest)
+                            {
+                                any_deliverable = true;
+                                break;
+                            }
+                        }
+                        if any_deliverable {
+                            ChannelPreflight::Deliver
+                        } else {
+                            ChannelPreflight::RequeueSilently
+                        }
+                    }
+                }
+            };
+            match preflight {
+                ChannelPreflight::DropDeleted => {
+                    self.mark_digest_entries_resolved(&group_entries, flushed_channel.as_deref())
+                        .await;
+                    continue;
+                }
+                ChannelPreflight::RequeueSilently => {
+                    failed_entries.extend(group_entries);
+                    continue;
+                }
+                ChannelPreflight::Deliver => {}
+            }
+
             match self.try_create_message(digest).await {
                 Ok((msg, report)) => {
                     combined_report.attempted |= report.attempted;
                     combined_report.delivered_any |= report.delivered_any;
                     combined_report.failures.extend(report.failures);
-                    // Re-queue whenever nothing was actually delivered (including
-                    // temporarily disabled or filter-rejected channels where
-                    // `attempted == false`) so deferred messages are never dropped.
                     if !report.delivered_any {
+                        // Roll back the undelivered in-app digest row so transient send
+                        // failures never accumulate duplicate digest spam across cycles.
+                        self.messages.write().await.remove(&msg.id);
+                        if let Some(store) = self.storage.read().await.clone() {
+                            let _ = store.delete_async(msg.id.to_string()).await;
+                        }
                         failed_entries.extend(group_entries);
                     } else {
-                        for entry in &group_entries {
-                            if let Some(ref mid_str) = entry.message_id
-                                && let Ok(mid) = MessageId::from_string(mid_str)
-                            {
-                                let flushed_msg = {
-                                    let mut msgs = self.messages.write().await;
-                                    if let Some(existing) = msgs.get_mut(&mid) {
-                                        let mut all_channels_flushed = true;
-                                        if let Some(ref ch) = flushed_channel
-                                            && let Some(meta_obj) = existing
-                                                .metadata
-                                                .as_mut()
-                                                .and_then(|v| v.as_object_mut())
-                                            && let Some(arr) = meta_obj
-                                                .get_mut("pending_digest_channels")
-                                                .and_then(|v| v.as_array_mut())
-                                        {
-                                            arr.retain(|v| v.as_str() != Some(ch.as_str()));
-                                            all_channels_flushed = arr.is_empty();
-                                        }
-                                        if all_channels_flushed
-                                            && !existing
-                                                .tags
-                                                .iter()
-                                                .any(|t| t == "sysone:digest_flushed")
-                                        {
-                                            existing.tags.push("sysone:digest_flushed".to_string());
-                                        }
-                                        Some(existing.clone())
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if let Some(m) = flushed_msg
-                                    && let Some(store) = self.storage.read().await.clone()
-                                {
-                                    let _ = store.insert(&Self::message_to_stored(&m));
-                                }
-                            }
-                        }
+                        self.mark_digest_entries_resolved(
+                            &group_entries,
+                            flushed_channel.as_deref(),
+                        )
+                        .await;
+                        last_msg = Some(msg);
                     }
-                    last_msg = Some(msg);
                 }
                 Err(e) => {
                     failed_entries.extend(group_entries);
@@ -3674,10 +3761,91 @@ mod retry_and_dedup_regression_tests {
             "cross-channel leak detected"
         );
 
-        // Only team_b's failed entry must remain queued.
+        // Only team_b's failed entry must remain queued, and its failed attempt must not
+        // leave a duplicate undelivered digest message stored in-app.
         let q = manager.digest_queue.read().await;
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].title, "SecretB");
         assert_eq!(q[0].target_channels, vec!["team_b".to_string()]);
+        drop(q);
+        assert_eq!(
+            manager.messages.read().await.len(),
+            1,
+            "only the delivered team_a digest should remain persisted in-app"
+        );
+    }
+
+    #[tokio::test]
+    async fn flush_outreach_digest_prunes_deleted_and_expired_and_skips_disabled_without_spam() {
+        struct DisabledChannel;
+        #[async_trait::async_trait]
+        impl MessageChannel for DisabledChannel {
+            fn name(&self) -> &str {
+                "disabled_ch"
+            }
+            fn channel_type(&self) -> &str {
+                "telegram"
+            }
+            fn is_enabled(&self) -> bool {
+                false
+            }
+            async fn send(&self, _msg: &Message) -> Result<()> {
+                panic!("disabled channel must never be sent to")
+            }
+        }
+
+        let manager = MessageManager::new();
+        {
+            let registry = manager.channels().await;
+            registry
+                .write()
+                .await
+                .register(Arc::new(DisabledChannel))
+                .await;
+        }
+        {
+            let mut q = manager.digest_queue.write().await;
+            // Expired entry (> 24h old)
+            q.push_back(crate::im_outreach_sysone::DigestEntry {
+                timestamp: chrono::Utc::now() - chrono::Duration::hours(30),
+                severity: "warning".into(),
+                source: "src-old".into(),
+                title: "Stale".into(),
+                summary: "expired".into(),
+                target_channels: vec!["disabled_ch".into()],
+                message_id: None,
+            });
+            // Deleted channel entry
+            q.push_back(crate::im_outreach_sysone::DigestEntry {
+                timestamp: chrono::Utc::now(),
+                severity: "warning".into(),
+                source: "src-del".into(),
+                title: "Gone".into(),
+                summary: "channel deleted".into(),
+                target_channels: vec!["deleted_ch".into()],
+                message_id: None,
+            });
+            // Disabled channel entry (should re-queue silently with 0 stored messages)
+            q.push_back(crate::im_outreach_sysone::DigestEntry {
+                timestamp: chrono::Utc::now(),
+                severity: "warning".into(),
+                source: "src-dis".into(),
+                title: "Paused".into(),
+                summary: "channel disabled".into(),
+                target_channels: vec!["disabled_ch".into()],
+                message_id: None,
+            });
+        }
+
+        let res = manager.flush_outreach_digest().await.unwrap();
+        assert!(res.is_none(), "no digest delivered -> must return None");
+        assert_eq!(
+            manager.messages.read().await.len(),
+            0,
+            "disabled/deleted/expired flush must create zero in-app digest messages"
+        );
+        let q = manager.digest_queue.read().await;
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].title, "Paused");
     }
 }

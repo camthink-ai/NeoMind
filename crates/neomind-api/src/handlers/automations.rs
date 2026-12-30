@@ -258,7 +258,7 @@ pub async fn list_automations_handler(
                 let matched = match target.as_str() {
                     "extension" => actual
                         .as_deref()
-                        .is_some_and(|o| o.starts_with("extension:")),
+                        .is_some_and(|o| o == "extension" || o.starts_with("extension:")),
                     "user" => actual.is_none() || actual.as_deref() == Some("user"),
                     _ => actual.as_deref() == Some(target.as_str()),
                 };
@@ -409,6 +409,8 @@ pub async fn create_automation_handler(
         obj.insert("updated_at".to_string(), json!(now));
         if let Some(origin) = req_origin {
             obj.insert("origin".to_string(), json!(origin));
+        } else {
+            obj.remove("origin");
         }
     }
 

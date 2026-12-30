@@ -557,7 +557,7 @@ pub async fn update_systemone_policy_handler(
             .flush_outreach_digest()
             .await
             .map_err(|e| ErrorResponse::internal(format!("Failed to flush digest: {e}")))?
-            .is_some()
+            .is_some_and(|(_, report)| report.delivered_any)
     } else {
         false
     };

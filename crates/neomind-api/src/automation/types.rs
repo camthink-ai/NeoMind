@@ -853,15 +853,18 @@ fn js_references_image_data(code: &str) -> bool {
     let mut in_quote: Option<u8> = None;
     let mut last_sig_byte: Option<u8> = None;
     let mut last_ident = String::new();
+    let mut ident_after_dot = false;
+    let mut saw_newline = false;
 
     let is_ident_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
-    let can_start_regex = |sig: Option<u8>, ident: &str| -> bool {
+    let can_start_regex = |sig: Option<u8>, ident: &str, after_dot: bool| -> bool {
         match sig {
             None => true,
             Some(
                 b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b'}' | b';'
                 | b'\n' | b'+' | b'-' | b'*' | b'%' | b'^' | b'~' | b'<' | b'>',
             ) => true,
+            Some(_) if after_dot => false,
             Some(_) => matches!(
                 ident,
                 "return"
@@ -880,6 +883,66 @@ fn js_references_image_data(code: &str) -> bool {
             ),
         }
     };
+    // Probe whether `/` at `start` starts a same-line regex literal (used after ASI newlines).
+    let looks_like_same_line_regex = |start: usize| -> bool {
+        let mut j = start + 1;
+        let mut in_class = false;
+        let mut closed = false;
+        while j < bytes.len() {
+            let rb = bytes[j];
+            if rb == b'\\' && j + 1 < bytes.len() {
+                if bytes[j + 1] == b'\n' || bytes[j + 1] == b'\r' {
+                    return false;
+                }
+                j += 2;
+                continue;
+            }
+            if rb == b'\n' || rb == b'\r' {
+                return false;
+            }
+            if rb == b'[' {
+                in_class = true;
+            } else if rb == b']' {
+                in_class = false;
+            } else if rb == b'/' && !in_class {
+                closed = j > start + 1;
+                j += 1;
+                break;
+            }
+            j += 1;
+        }
+        if !closed {
+            return false;
+        }
+        while j < bytes.len()
+            && matches!(
+                bytes[j],
+                b'd' | b'g' | b'i' | b'm' | b's' | b'u' | b'v' | b'y'
+            )
+        {
+            j += 1;
+        }
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+            j += 1;
+        }
+        j >= bytes.len()
+            || matches!(
+                bytes[j],
+                b'.' | b';'
+                    | b','
+                    | b')'
+                    | b']'
+                    | b'}'
+                    | b'\n'
+                    | b'\r'
+                    | b'?'
+                    | b':'
+                    | b'&'
+                    | b'|'
+                    | b'='
+                    | b'!'
+            )
+    };
 
     while i < bytes.len() {
         let b = bytes[i];
@@ -894,6 +957,8 @@ fn js_references_image_data(code: &str) -> bool {
                 stripped.push(b' ');
                 last_sig_byte = Some(q);
                 last_ident.clear();
+                ident_after_dot = false;
+                saw_newline = false;
             } else {
                 stripped.push(b' ');
             }
@@ -911,6 +976,8 @@ fn js_references_image_data(code: &str) -> bool {
                 stripped.push(b' ');
                 last_sig_byte = Some(b'`');
                 last_ident.clear();
+                ident_after_dot = false;
+                saw_newline = false;
                 i += 1;
                 continue;
             }
@@ -920,6 +987,8 @@ fn js_references_image_data(code: &str) -> bool {
                 stripped.push(b' ');
                 last_sig_byte = Some(b'{');
                 last_ident.clear();
+                ident_after_dot = false;
+                saw_newline = false;
                 i += 2;
                 continue;
             }
@@ -951,15 +1020,37 @@ fn js_references_image_data(code: &str) -> bool {
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    saw_newline = true;
+                }
                 i += 1;
             }
             i = (i + 2).min(bytes.len());
             stripped.push(b' ');
             continue;
         }
+        // Handle postfix `++` / `--` (e.g. `i++ / 2`) so the following `/` is treated
+        // as division rather than the start of a regex literal.
+        if (b == b'+' || b == b'-') && i + 1 < bytes.len() && bytes[i + 1] == b {
+            let is_postfix = !saw_newline
+                && last_sig_byte.is_some_and(|prev| {
+                    is_ident_char(prev) || matches!(prev, b')' | b']' | b'\'' | b'"' | b'`')
+                });
+            stripped.push(b);
+            stripped.push(b);
+            last_ident.clear();
+            ident_after_dot = false;
+            saw_newline = false;
+            last_sig_byte = Some(if is_postfix { b')' } else { b });
+            i += 2;
+            continue;
+        }
         // Skip JS regex literal `/pattern/flags` so quotes inside regex (e.g. `/'/g`)
         // do not toggle string-literal mode and swallow subsequent `__imageData`.
-        if b == b'/' && can_start_regex(last_sig_byte, &last_ident) {
+        if b == b'/'
+            && (can_start_regex(last_sig_byte, &last_ident, ident_after_dot)
+                || (saw_newline && looks_like_same_line_regex(i)))
+        {
             i += 1;
             let mut in_char_class = false;
             while i < bytes.len() {
@@ -986,6 +1077,8 @@ fn js_references_image_data(code: &str) -> bool {
             stripped.push(b' ');
             last_sig_byte = Some(b')');
             last_ident.clear();
+            ident_after_dot = false;
+            saw_newline = false;
             continue;
         }
 
@@ -1006,15 +1099,22 @@ fn js_references_image_data(code: &str) -> bool {
 
         if is_ident_char(b) {
             if !last_sig_byte.is_some_and(is_ident_char) {
+                ident_after_dot = last_sig_byte == Some(b'.');
                 last_ident.clear();
             }
             last_ident.push(b as char);
             last_sig_byte = Some(b);
+            saw_newline = false;
         } else if !b.is_ascii_whitespace() {
             last_ident.clear();
+            ident_after_dot = false;
             last_sig_byte = Some(b);
-        } else if b == b'\n' && matches!(last_sig_byte, Some(b';') | None) {
-            last_sig_byte = Some(b'\n');
+            saw_newline = false;
+        } else if b == b'\n' {
+            saw_newline = true;
+            if matches!(last_sig_byte, Some(b';') | None) {
+                last_sig_byte = Some(b'\n');
+            }
         }
 
         stripped.push(b);
@@ -1233,6 +1333,20 @@ mod tests {
         ));
         assert!(!js_references_image_data(
             "const re = /__imageData/g; return re.test(input.text);"
+        ));
+        // Postfix ++/-- followed by division, dot-preceded keyword property division,
+        // and ASI newline regex vs multi-line division.
+        assert!(js_references_image_data(
+            "let i = 1; return i++ / __imageData.length;"
+        ));
+        assert!(js_references_image_data(
+            "return input.in / __imageData.length;"
+        ));
+        assert!(!js_references_image_data(
+            "const x = 1\n/__imageData/g.test(input.text)"
+        ));
+        assert!(js_references_image_data(
+            "const ratio = a\n  / __imageData.length\n  / 2;\nreturn ratio;"
         ));
     }
 }

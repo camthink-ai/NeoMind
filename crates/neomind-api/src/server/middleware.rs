@@ -287,6 +287,15 @@ fn data_change_domain(path: &str) -> Option<String> {
         // Preview/dry-run endpoints never persist data or mutate automations/rules.
         "automations" if path.ends_with("/test") || path.ends_with("/test-code") => None,
         "rules" if path.ends_with("/test") => None,
+        // Stateless LLM inference / decision endpoints never mutate LLM backends.
+        "llm"
+            if matches!(
+                path.trim_end_matches('/'),
+                "/api/llm/decision" | "/api/llm/decision/batch" | "/api/llm/generate"
+            ) =>
+        {
+            None
+        }
         "devices"
         | "device-types"
         | "automations"
@@ -387,6 +396,14 @@ mod data_change_tests {
             None
         );
         assert_eq!(data_change_domain("/api/rules/r1/test"), None);
+        // stateless LLM inference / decision endpoints never emit DataChanged
+        assert_eq!(data_change_domain("/api/llm/decision"), None);
+        assert_eq!(data_change_domain("/api/llm/decision/batch"), None);
+        assert_eq!(data_change_domain("/api/llm/generate"), None);
+        assert_eq!(
+            data_change_domain("/api/llm/backends"),
+            Some("llm".to_string())
+        );
         // auth / events / telemetry / chat-ws never emit
         assert_eq!(data_change_domain("/api/auth/login"), None);
         assert_eq!(data_change_domain("/api/events/publish"), None);

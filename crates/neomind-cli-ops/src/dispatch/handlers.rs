@@ -33,6 +33,49 @@ pub(crate) fn parse_component_ids_arg(raw: &str) -> Result<serde_json::Value> {
 
 const MAX_TRANSFORM_BODY_FILE_BYTES: u64 = 1024 * 1024;
 
+fn read_bounded_regular_file(
+    path: &std::path::Path,
+    flag_name: &str,
+    max_bytes: u64,
+) -> Result<String> {
+    use std::io::Read;
+    // Check path metadata before opening so FIFOs/sockets/devices cannot block `File::open`.
+    let meta = std::fs::metadata(path)
+        .map_err(|e| anyhow::anyhow!("failed to inspect {flag_name} '{}': {e}", path.display()))?;
+    if !meta.is_file() {
+        anyhow::bail!("{flag_name} '{}' must be a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!(
+            "{flag_name} '{}' is too large ({} bytes; max {} bytes)",
+            path.display(),
+            meta.len(),
+            max_bytes
+        );
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| anyhow::anyhow!("failed to open {flag_name} '{}': {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| anyhow::anyhow!("failed to inspect {flag_name} '{}': {e}", path.display()))?;
+    if !fmeta.is_file() {
+        anyhow::bail!("{flag_name} '{}' must be a regular file", path.display());
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| anyhow::anyhow!("failed to read {flag_name} '{}': {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        anyhow::bail!(
+            "{flag_name} '{}' is too large (> {} bytes)",
+            path.display(),
+            max_bytes
+        );
+    }
+    String::from_utf8(buf)
+        .map_err(|e| anyhow::anyhow!("{flag_name} '{}' is not valid UTF-8: {e}", path.display()))
+}
+
 fn parse_transform_body_object(
     raw: Option<&str>,
     body_file: Option<&std::path::Path>,
@@ -41,22 +84,7 @@ fn parse_transform_body_object(
     let body_str = if let Some(s) = raw.filter(|s| !s.trim().is_empty()) {
         s
     } else if let Some(path) = body_file {
-        let meta = std::fs::metadata(path).map_err(|e| {
-            anyhow::anyhow!("failed to inspect --body-file '{}': {e}", path.display())
-        })?;
-        if !meta.is_file() {
-            anyhow::bail!("--body-file '{}' must be a regular file", path.display());
-        }
-        if meta.len() > MAX_TRANSFORM_BODY_FILE_BYTES {
-            anyhow::bail!(
-                "--body-file '{}' is too large ({} bytes; max {} bytes)",
-                path.display(),
-                meta.len(),
-                MAX_TRANSFORM_BODY_FILE_BYTES
-            );
-        }
-        owned_raw = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("failed to read --body-file '{}': {e}", path.display()))?;
+        owned_raw = read_bounded_regular_file(path, "--body-file", MAX_TRANSFORM_BODY_FILE_BYTES)?;
         if owned_raw.trim().is_empty() {
             anyhow::bail!("--body-file '{}' is empty", path.display());
         }
@@ -161,8 +189,7 @@ fn resolve_transform_code(
         )?));
     }
     if let Some(path) = code_file {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("failed to read --code-file '{}': {e}", path.display()))?;
+        let text = read_bounded_regular_file(path, "--code-file", MAX_TRANSFORM_BODY_FILE_BYTES)?;
         return Ok(Some(ensure_non_empty_transform_code(
             text,
             &format!("--code-file '{}'", path.display()),
@@ -2630,6 +2657,21 @@ mod handler_helper_tests {
         assert!(big_err.contains("too large"), "{big_err}");
 
         assert!(super::parse_transform_body_object(None, Some(&dir)).is_err());
+
+        // `--code-file` must enforce the same regular-file and 1 MiB bounds as `--body-file`.
+        let good_code = dir.join("good.js");
+        std::fs::write(&good_code, "return { ok: 1 };").unwrap();
+        assert_eq!(
+            super::resolve_transform_code(None, Some(&good_code), None, &None)
+                .unwrap()
+                .as_deref(),
+            Some("return { ok: 1 };")
+        );
+        let big_code_err = super::resolve_transform_code(None, Some(&too_big), None, &None)
+            .unwrap_err()
+            .to_string();
+        assert!(big_code_err.contains("too large"), "{big_code_err}");
+        assert!(super::resolve_transform_code(None, Some(&dir), None, &None).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

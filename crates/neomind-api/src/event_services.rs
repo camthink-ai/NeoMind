@@ -81,6 +81,9 @@ struct PendingDeviceBatch {
 struct DeviceInFlightSlot {
     pending: Option<PendingDeviceBatch>,
     last_seq: u64,
+    active_had_new_image: bool,
+    latest_raw_data: Option<serde_json::Value>,
+    latest_device_type: Option<String>,
 }
 
 /// Per-device latest-frame-wins coordinator.
@@ -106,16 +109,28 @@ impl DeviceInFlightCoordinator {
             if batch.seq < slot.last_seq {
                 // Late-resuming task carrying an older snapshot: preserve any
                 // image-dirty signal without overwriting newer `raw_data`.
-                if batch.had_new_image
-                    && let Some(ref mut existing) = slot.pending
-                {
-                    existing.had_new_image = true;
+                if batch.had_new_image {
+                    if let Some(ref mut existing) = slot.pending {
+                        existing.had_new_image = true;
+                    } else if !slot.active_had_new_image {
+                        // Active worker started from a newer non-image heartbeat;
+                        // schedule a follow-up pass with the latest snapshot and
+                        // `had_new_image = true` so the vision transform still runs.
+                        slot.pending = Some(PendingDeviceBatch {
+                            raw_data: slot.latest_raw_data.clone().unwrap_or(batch.raw_data),
+                            device_type: slot.latest_device_type.clone().or(batch.device_type),
+                            had_new_image: true,
+                            seq: slot.last_seq,
+                        });
+                    }
                 }
                 return None;
             }
             let had_new_image =
                 slot.pending.as_ref().is_some_and(|p| p.had_new_image) || batch.had_new_image;
             slot.last_seq = batch.seq;
+            slot.latest_raw_data = Some(batch.raw_data.clone());
+            slot.latest_device_type = batch.device_type.clone();
             slot.pending = Some(PendingDeviceBatch {
                 raw_data: batch.raw_data,
                 device_type: batch.device_type,
@@ -129,6 +144,9 @@ impl DeviceInFlightCoordinator {
                 DeviceInFlightSlot {
                     pending: None,
                     last_seq: batch.seq,
+                    active_had_new_image: batch.had_new_image,
+                    latest_raw_data: Some(batch.raw_data.clone()),
+                    latest_device_type: batch.device_type.clone(),
                 },
             );
             Some(batch)
@@ -139,6 +157,9 @@ impl DeviceInFlightCoordinator {
         let mut map = self.state.lock();
         if let Some(slot) = map.get_mut(device_id) {
             if let Some(next) = slot.pending.take() {
+                slot.active_had_new_image = next.had_new_image;
+                slot.latest_raw_data = Some(next.raw_data.clone());
+                slot.latest_device_type = next.device_type.clone();
                 return Some(next);
             }
             map.remove(device_id);
@@ -270,6 +291,10 @@ impl TransformEventService {
                     parking_lot::Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>,
                 > = std::sync::Arc::new(parking_lot::Mutex::new(HashMap::new()));
                 let mut timer_gen: u64 = 0;
+                // Global monotonic sequence counter so evicting a device from
+                // `device_debounce_state` at `MAX_TRACKED_DEVICES` never resets `seq`
+                // below an in-flight worker's `slot.last_seq`.
+                let mut global_seq: u64 = 0;
 
                 // Throttle map for execution-stat persistence: transform_id -> last persist instant.
                 // The first execution of a transform flushes immediately (so last_executed appears
@@ -356,8 +381,12 @@ impl TransformEventService {
                                     seq: 0,
                                 }
                             });
+                            global_seq = global_seq.wrapping_add(1);
+                            if global_seq == 0 {
+                                global_seq = 1;
+                            }
                             entry.dirty = true;
-                            entry.seq = entry.seq.wrapping_add(1);
+                            entry.seq = global_seq;
                             if is_image {
                                 entry.image_dirty = true;
                             }
@@ -1038,5 +1067,45 @@ mod tests {
             vec![(2, true)],
             "sleeping timer gen 1 must be cancelled without losing had_new_image"
         );
+    }
+
+    #[test]
+    fn late_resuming_image_batch_enqueues_followup_when_active_worker_had_no_image() {
+        let coord = DeviceInFlightCoordinator::default();
+        // Newer non-image heartbeat (seq=2) begins first.
+        let active = coord
+            .try_begin_or_enqueue(
+                "cam-1",
+                PendingDeviceBatch {
+                    raw_data: serde_json::json!({ "values": { "battery": 95, "img": "data:image/jpeg;base64,..." } }),
+                    device_type: Some("ne101_camera".into()),
+                    had_new_image: false,
+                    seq: 2,
+                },
+            )
+            .expect("heartbeat starts active worker");
+        assert!(!active.had_new_image);
+
+        // Older image batch (seq=1) resumes late while slot.pending is None.
+        let coalesced = coord.try_begin_or_enqueue(
+            "cam-1",
+            PendingDeviceBatch {
+                raw_data: serde_json::json!({ "values": { "battery": 94, "img": "old" } }),
+                device_type: Some("ne101_camera".into()),
+                had_new_image: true,
+                seq: 1,
+            },
+        );
+        assert!(coalesced.is_none());
+
+        // Worker finishes seq=2 and MUST pick up a follow-up batch with latest raw_data
+        // (battery=95) and had_new_image=true so vision transforms are not skipped.
+        let followup = coord
+            .take_next_or_finish("cam-1")
+            .expect("must schedule vision follow-up");
+        assert!(followup.had_new_image);
+        assert_eq!(followup.seq, 2);
+        assert_eq!(followup.raw_data["values"]["battery"], 95);
+        assert!(coord.take_next_or_finish("cam-1").is_none());
     }
 }
