@@ -2,11 +2,12 @@
 
 Zero-code-intrusion benchmark designed to test `d1-2B` (or any `/v1/systemone` multimodal decision companion) **before** wiring new primitives into NeoMind's production Rust paths.
 
-## Tracks (260 Total Cases)
+## Tracks (320 Total Cases)
 
 | Track | File | Cases | Target NeoMind Integration | Key Metrics & Go/No-Go Gates |
 |---|---|---:|---|---|
 | **Track 1 (`locate`)** | `track1_locate_boxes.json` | **80** | `vision` tool `locate` via `box`/`boxes` + ROI crop | `IoU@0.5 >= 0.65`, `Absent FP <= 0.15`, `Format Valid >= 0.99`, `Speedup vs VLM >= 3.0x` |
+| **Track 1B (`visual_qa`)** | `track1b_visual_qa.json` | **60** | Unified structured visual QA (`noul` / `choice` / `multiple:true` / 1-shot batched bundle + RK3572 zero-VLM mode) | `Single-Choice Acc >= 0.85` (24), `Multi-Label Micro-F1 >= 0.80` (20, incl. 5 empty scenes), `1-Shot Bundle Sub-Q Acc >= 0.85` (16, incl. `VQA-B15` prompt-injection trap), `Format Valid >= 0.99`, `Speedup vs VLM >= 3.0x` |
 | **Track 2 (`number_score`)** | `track2_number_score.json` | **100** | `structured_sysone.rs` `Number`/`Score` + OCR boundary | `B1 Visual Count MAE <= 0.50`, `B2 Score Spearman >= 0.80` & `Monotonicity >= 90% (9 pairs)`, `B3 Telemetry >= 85%`, `B4 OCR Boundary` (4 tiers: `simple_digital`, `analog_dial`, `multi_field_hmi`, `multi_digit_meter`) |
 | **Track 3 (`rule_verify`)** | `track3_rule_shortcircuit.json` | **80** | `RuleCondition::Decision` short-circuit verification | `C1 Short-Circuit = 0/20 calls (0ms)`, `C2 True Hazard FN <= 5%`, `C3 False-Alarm Suppression >= 60%`, 2 prompt-injection traps |
 
