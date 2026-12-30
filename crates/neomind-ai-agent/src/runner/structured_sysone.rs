@@ -55,7 +55,11 @@ fn structured_fastpath_enabled_by_env() -> bool {
 }
 
 fn looks_like_visual_ocr_task(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    let lower: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if matches!(c, '_' | '-') { ' ' } else { c })
+        .collect();
     const EN_TOKENS: &[&str] = &[
         "ocr",
         "water meter",
@@ -192,7 +196,20 @@ fn evidence_fits_fastpath_caps(evidence: &EvidenceReport) -> bool {
 pub fn is_structured_sysone_eligible(
     spec: &AgentSpec,
     evidence: &EvidenceReport,
+    prior_turns: &[ConversationTurn],
+) -> bool {
+    is_structured_sysone_eligible_with_caller(spec, evidence, prior_turns, None)
+}
+
+/// Variant of [`is_structured_sysone_eligible`] accepting an explicit signal for
+/// whether the caller supplied interactive free-text input (`caller.content`).
+/// Event-triggered runs attach structured `SameReport` metadata (`content: None`)
+/// and pass `Some(false)` so they remain eligible for the fast-path.
+pub fn is_structured_sysone_eligible_with_caller(
+    spec: &AgentSpec,
+    evidence: &EvidenceReport,
     _prior_turns: &[ConversationTurn],
+    has_interactive_caller_text: Option<bool>,
 ) -> bool {
     if !matches!(spec.tool_policy, ToolPolicy::Disabled) {
         return false;
@@ -214,7 +231,9 @@ pub fn is_structured_sysone_eligible(
     if !spec.output.fields.iter().all(field_is_decision_eligible) {
         return false;
     }
-    if super::prompt_builder::has_caller_input_marker(&spec.user_prompt) {
+    let interactive_caller = has_interactive_caller_text
+        .unwrap_or_else(|| super::prompt_builder::has_caller_input_marker(&spec.user_prompt));
+    if interactive_caller {
         return false;
     }
     if spec.user_prompt.chars().count() > MAX_FASTPATH_PROMPT_CHARS {
@@ -701,6 +720,25 @@ pub async fn try_structured_sysone(
     decision_resolver: Option<&DecisionRuntimeResolver>,
     alert_enabled: bool,
 ) -> Option<RunOutcome> {
+    try_structured_sysone_with_caller(
+        spec,
+        evidence,
+        prior_turns,
+        decision_resolver,
+        alert_enabled,
+        None,
+    )
+    .await
+}
+
+pub async fn try_structured_sysone_with_caller(
+    spec: &AgentSpec,
+    evidence: &EvidenceReport,
+    prior_turns: &[ConversationTurn],
+    decision_resolver: Option<&DecisionRuntimeResolver>,
+    alert_enabled: bool,
+    has_interactive_caller_text: Option<bool>,
+) -> Option<RunOutcome> {
     let schema_eligible = matches!(spec.tool_policy, ToolPolicy::Disabled)
         && spec.controlled_actions.is_empty()
         && !spec.output.fields.is_empty()
@@ -709,7 +747,12 @@ pub async fn try_structured_sysone(
     if !schema_eligible {
         return None;
     }
-    if !is_structured_sysone_eligible(spec, evidence, prior_turns) {
+    if !is_structured_sysone_eligible_with_caller(
+        spec,
+        evidence,
+        prior_turns,
+        has_interactive_caller_text,
+    ) {
         let non_fresh: Vec<&str> = evidence
             .items
             .iter()
@@ -718,7 +761,7 @@ pub async fn try_structured_sysone(
             .collect();
         tracing::info!(
             agent_id = %spec.id,
-            caller_input = super::prompt_builder::has_caller_input_marker(&spec.user_prompt),
+            caller_input = has_interactive_caller_text.unwrap_or_else(|| super::prompt_builder::has_caller_input_marker(&spec.user_prompt)),
             items = evidence.items.len(),
             missing_keys = ?evidence.missing_keys,
             non_fresh = ?non_fresh,
@@ -1355,5 +1398,36 @@ mod tests {
             !outcome.alert_criteria_met,
             "__sysone_alert=false must take precedence over enum status=warning"
         );
+    }
+
+    #[test]
+    fn ocr_guard_normalizes_snake_and_kebab_case_and_event_caller_stays_eligible() {
+        assert!(looks_like_visual_ocr_task("meter_reading"));
+        assert!(looks_like_visual_ocr_task("pressure-gauge"));
+        assert!(looks_like_visual_ocr_task("license_plate_num"));
+        assert!(!looks_like_visual_ocr_task("person_count"));
+
+        let mut event_spec = base_spec(vec![OutputField {
+            name: "is_alert".into(),
+            depends_on: vec!["temp".into()],
+            description: Some("breach flag".into()),
+            field_type: Some(OutputFieldType::Boolean),
+            write_targets: vec![],
+        }]);
+        event_spec.user_prompt =
+            "Check temp\n## Caller Input\nSource: device:cold-1\nData: {\"report_id\":\"cold-1:1\"}"
+                .into();
+        assert!(is_structured_sysone_eligible_with_caller(
+            &event_spec,
+            &fresh_evidence(),
+            &[],
+            Some(false),
+        ));
+        assert!(!is_structured_sysone_eligible_with_caller(
+            &event_spec,
+            &fresh_evidence(),
+            &[],
+            Some(true),
+        ));
     }
 }

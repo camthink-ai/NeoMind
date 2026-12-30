@@ -210,6 +210,14 @@ pub fn is_patrol_gate_eligible_with_history(
     if matches!(spec.trigger, crate::model::TriggerSpec::Manual) {
         return false;
     }
+    if spec
+        .llm_backend_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return false;
+    }
     if !spec.notify.on_alert || spec.notify.on_complete {
         return false;
     }

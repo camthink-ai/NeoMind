@@ -265,7 +265,6 @@ impl ActiveGatewayRegistry {
         self.primary_key
             .as_deref()
             .and_then(|k| self.entries.get(k))
-            .or_else(|| self.entries.values().last())
             .cloned()
     }
 
@@ -274,7 +273,12 @@ impl ActiveGatewayRegistry {
             self.entries.shift_remove(&key);
         } else {
             while self.entries.len() >= MAX_ACTIVE_GATEWAYS {
-                if let Some((evicted, _)) = self.entries.shift_remove_index(0)
+                let evict_idx = self
+                    .entries
+                    .keys()
+                    .position(|k| self.primary_key.as_deref() != Some(k.as_str()))
+                    .unwrap_or(0);
+                if let Some((evicted, _)) = self.entries.shift_remove_index(evict_idx)
                     && self.primary_key.as_deref() == Some(evicted.as_str())
                 {
                     self.primary_key = None;
@@ -282,7 +286,7 @@ impl ActiveGatewayRegistry {
             }
         }
         self.entries.insert(key.clone(), gw);
-        if mark_primary || self.primary_key.is_none() {
+        if mark_primary {
             self.primary_key = Some(key);
         }
     }
@@ -300,7 +304,7 @@ impl ActiveGatewayRegistry {
             .as_deref()
             .is_some_and(|pk| pk.starts_with(prefix))
         {
-            self.primary_key = self.entries.keys().last().cloned();
+            self.primary_key = None;
         }
     }
 
@@ -1096,10 +1100,10 @@ impl DecisionRuntime for DecisionGateway {
             if let Some(t) = orig_timeout_ms {
                 let rem_ms = t.saturating_sub(call_started.elapsed().as_millis() as u64);
                 if rem_ms == 0 {
-                    let err = DecisionError::Timeout(t);
-                    self.record_circuit_outcome(is_probe, call_epoch, Some(&err));
-                    outcome_guard.disarm();
-                    return Err(err);
+                    // Local queue-wait timeout before dispatch must not trip the upstream circuit
+                    // breaker; dropping `outcome_guard` with `dispatched == false` also releases
+                    // any in-flight probe slot cleanly.
+                    return Err(DecisionError::Timeout(t));
                 }
                 match tokio::time::timeout(
                     Duration::from_millis(rem_ms),
@@ -1110,10 +1114,7 @@ impl DecisionRuntime for DecisionGateway {
                     Ok(Ok(p)) => Some(p),
                     Ok(Err(_)) => return Err(DecisionError::Unavailable("gateway_closed".into())),
                     Err(_) => {
-                        let err = DecisionError::Timeout(t);
-                        self.record_circuit_outcome(is_probe, call_epoch, Some(&err));
-                        outcome_guard.disarm();
-                        return Err(err);
+                        return Err(DecisionError::Timeout(t));
                     }
                 }
             } else {
@@ -1154,10 +1155,7 @@ impl DecisionRuntime for DecisionGateway {
         } else if let Some(t) = orig_timeout_ms {
             let rem_ms = t.saturating_sub(call_started.elapsed().as_millis() as u64);
             if rem_ms == 0 {
-                let err = DecisionError::Timeout(t);
-                self.record_circuit_outcome(is_probe, call_epoch, Some(&err));
-                outcome_guard.disarm();
-                return Err(err);
+                return Err(DecisionError::Timeout(t));
             }
             match tokio::time::timeout(
                 Duration::from_millis(rem_ms),
@@ -1168,10 +1166,7 @@ impl DecisionRuntime for DecisionGateway {
                 Ok(Ok(p)) => p,
                 Ok(Err(_)) => return Err(DecisionError::Unavailable("gateway_closed".into())),
                 Err(_) => {
-                    let err = DecisionError::Timeout(t);
-                    self.record_circuit_outcome(is_probe, call_epoch, Some(&err));
-                    outcome_guard.disarm();
-                    return Err(err);
+                    return Err(DecisionError::Timeout(t));
                 }
             }
         } else {
@@ -2020,10 +2015,108 @@ mod tests {
         );
 
         remove_shared_gateways_for_instance("test-primary-gw");
-        assert_ne!(
-            active_gateway_slot().read().primary_key.as_deref(),
-            Some(p_key)
+        assert!(
+            active_gateway_slot().read().primary_key.is_none(),
+            "removing primary must not silently promote a secondary gateway"
         );
         remove_shared_gateways_for_instance("test-secondary-gw");
+    }
+
+    #[test]
+    fn secondary_gateway_eviction_never_evicts_active_primary() {
+        let mut reg = ActiveGatewayRegistry::new();
+        let mk_gw = |name: &str| {
+            Arc::new(DecisionGateway::new(
+                Arc::new(FlakyMock {
+                    model: name.into(),
+                    delay_ms: 0,
+                    fail_remaining: AtomicUsize::new(0),
+                    calls: AtomicUsize::new(0),
+                }),
+                GatewayConfig::default(),
+            ))
+        };
+
+        reg.insert("inst|primary|u|d1-2b".into(), mk_gw("primary"), true);
+        for i in 0..(MAX_ACTIVE_GATEWAYS + 4) {
+            reg.insert(
+                format!("inst|sec-{i}|u|aux"),
+                mk_gw(&format!("sec-{i}")),
+                false,
+            );
+        }
+
+        assert_eq!(reg.entries.len(), MAX_ACTIVE_GATEWAYS);
+        assert_eq!(reg.primary_key.as_deref(), Some("inst|primary|u|d1-2b"));
+        assert_eq!(
+            reg.primary().map(|g| g.model_name().to_string()).as_deref(),
+            Some("primary")
+        );
+
+        // Removing primary clears primary_key rather than promoting a secondary.
+        reg.remove_by_prefix("inst|primary|");
+        assert!(reg.primary_key.is_none());
+        assert!(reg.primary().is_none());
+    }
+
+    #[tokio::test]
+    async fn local_p1_queue_timeout_does_not_trip_circuit_breaker() {
+        let mock = Arc::new(FlakyMock {
+            model: "healthy-slow".into(),
+            delay_ms: 150,
+            fail_remaining: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+        });
+        let gw = Arc::new(DecisionGateway::new(
+            mock,
+            GatewayConfig {
+                total_slots: 1,
+                reserved_high_prio_slots: 1,
+                cb_failure_threshold: 2,
+                cache_ttl_ms: 0,
+                ..Default::default()
+            },
+        ));
+
+        // Occupy the single non-P0 slot with one healthy in-flight P1 call.
+        let holder = {
+            let g = gw.clone();
+            tokio::spawn(async move {
+                g.decide(mk_req(
+                    "check",
+                    "holder",
+                    super::super::DecisionRequestMeta::p1("api_decision"),
+                ))
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        // Trigger >= cb_failure_threshold local queue-wait timeouts on P1.
+        for i in 0..3 {
+            let mut req = mk_req(
+                "check",
+                &format!("queued-{i}"),
+                super::super::DecisionRequestMeta::p1("api_decision"),
+            );
+            req.timeout_ms = Some(15);
+            let err = gw.decide(req).await.expect_err("should time out in queue");
+            assert!(matches!(err, DecisionError::Timeout(_)));
+        }
+
+        // Circuit must remain Closed so P0 safety lane still succeeds immediately.
+        assert_eq!(gw.stats_snapshot().circuit_state, CircuitState::Closed);
+        let p0 = gw
+            .decide(mk_req(
+                "prompt_injection",
+                "safe",
+                super::super::DecisionRequestMeta::p0("injection_guard", true),
+            ))
+            .await;
+        assert!(
+            p0.is_ok(),
+            "P0 must succeed when only local P1 queue timed out"
+        );
+        assert!(holder.await.unwrap().is_ok());
     }
 }

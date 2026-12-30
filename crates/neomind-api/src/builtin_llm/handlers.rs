@@ -1552,13 +1552,16 @@ async fn import_rknn3_from_dir(
         default_ctx: ctx,
         max_ctx: Some(ctx),
         default_thinking,
-        min_ram_mb: if device_id
-            .as_deref()
-            .is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
-        {
-            768
+        min_ram_mb: if is_rknn3_native_device(device_id.as_deref()) {
+            if is_decision_companion {
+                1280
+            } else if is_vlm_companion {
+                1024
+            } else {
+                768
+            }
         } else {
-            512
+            0
         },
         notes: format!("Rockchip RKNPU3 local package ({})", src.display()),
         recommended: false,
@@ -2284,13 +2287,18 @@ pub async fn status_handler(
                                 .and_then(|rk| rk.vision)
                                 .is_some_and(|p| p.exists())
                     });
+                let reported_parallel = if c.manifest.is_rknn3() {
+                    1
+                } else {
+                    cfg.decision_parallel.clamp(1, 16)
+                };
                 json!({
                     "model_id": c.manifest.id,
                     "name": c.display_name,
                     "port": cfg.decision_port,
                     "running": health_check(cfg.decision_port).await,
                     "ctx": inst_ctx,
-                    "parallel": cfg.decision_parallel.clamp(1, 16),
+                    "parallel": reported_parallel,
                     "primitives": primitives,
                     "supports_vision": supports_vision,
                     "gpu_offload": super::vram::last_decision_on(cfg.decision_port),
@@ -4043,10 +4051,18 @@ async fn spawn_decision_companion_server(
         return Err(CompanionSkip::NotInstalled);
     }
 
-    let parallel_slots = cfg.decision_parallel.clamp(1, 16);
-    let ctx = cfg
-        .decision_ctx
-        .unwrap_or_else(|| (installed.default_ctx.max(512) as usize).max(4096 * parallel_slots));
+    let parallel_slots = if installed.manifest.is_rknn3() {
+        1
+    } else {
+        cfg.decision_parallel.clamp(1, 16)
+    };
+    let ctx = cfg.decision_ctx.unwrap_or_else(|| {
+        if installed.manifest.is_rknn3() {
+            installed.default_ctx.max(512) as usize
+        } else {
+            (installed.default_ctx.max(512) as usize).max(4096 * parallel_slots)
+        }
+    });
     let (model_path, mmproj, rknn3_has_vision, ngl, ubatch_size, rknn3) =
         if installed.manifest.is_rknn3() {
             let Some(rk) = installed.manifest.rknn3_package_paths(&mdir) else {

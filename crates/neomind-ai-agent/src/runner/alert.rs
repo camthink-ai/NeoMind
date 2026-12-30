@@ -216,6 +216,11 @@ pub fn alert_from_model_text(text: &str) -> bool {
 /// alert claim.
 pub fn alert_from_structured_result(value: &serde_json::Value) -> Option<bool> {
     let obj = value.as_object()?;
+    let get_ci = |target: &str| {
+        obj.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(target))
+            .map(|(_, v)| v)
+    };
     for key in [
         "alert",
         "is_alert",
@@ -227,12 +232,12 @@ pub fn alert_from_structured_result(value: &serde_json::Value) -> Option<bool> {
         "has_alert",
         "has_anomaly",
     ] {
-        if let Some(b) = obj.get(key).and_then(|v| v.as_bool()) {
+        if let Some(b) = get_ci(key).and_then(|v| v.as_bool()) {
             return Some(b);
         }
     }
     for key in ["status", "verdict", "level", "severity"] {
-        if let Some(raw) = obj.get(key).and_then(|v| v.as_str()) {
+        if let Some(raw) = get_ci(key).and_then(|v| v.as_str()) {
             let norm = raw.trim().to_ascii_lowercase();
             match norm.as_str() {
                 "alert" | "abnormal" | "critical" | "warning" | "alarm" | "anomaly" | "error"
@@ -440,6 +445,26 @@ mod tests {
         assert_eq!(
             extract_upper_threshold_from_prompt("温度超过阈值 80°C 告警"),
             Some(80.0)
+        );
+    }
+
+    #[test]
+    fn alert_from_structured_result_matches_keys_case_insensitively() {
+        assert_eq!(
+            alert_from_structured_result(&serde_json::json!({ "Alert": true })),
+            Some(true)
+        );
+        assert_eq!(
+            alert_from_structured_result(&serde_json::json!({ "Is_Alert": false })),
+            Some(false)
+        );
+        assert_eq!(
+            alert_from_structured_result(&serde_json::json!({ "Status": "Critical" })),
+            Some(true)
+        );
+        assert_eq!(
+            alert_from_structured_result(&serde_json::json!({ "SEVERITY": "Normal" })),
+            Some(false)
         );
     }
 }

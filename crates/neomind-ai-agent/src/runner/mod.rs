@@ -29,6 +29,19 @@ use tokio_util::sync::CancellationToken;
 use crate::error::Result;
 use crate::model::{AgentExecutionRecord, AgentSpec, EvidenceReport};
 
+/// Execution context passed from [`crate::AgentService`] into [`AgentRunner`].
+#[derive(Debug, Clone, Default)]
+pub struct RunContext {
+    pub dry_run: bool,
+    pub is_probe: bool,
+    pub submit_source: Option<crate::coordinator::SubmitSource>,
+    /// `Some(true)` when caller supplied non-empty free-text `caller.content`,
+    /// `Some(false)` when invoked via service with no interactive caller text
+    /// (e.g. event-triggered `SameReport` metadata `CallerInput`), or `None` for
+    /// direct runner calls that should infer from `has_caller_input_marker`.
+    pub has_interactive_caller_text: Option<bool>,
+}
+
 #[async_trait]
 pub trait AgentRunner: Send + Sync {
     async fn run(
@@ -50,6 +63,27 @@ pub trait AgentRunner: Send + Sync {
         cancel: CancellationToken,
     ) -> Result<RunOutcome> {
         self.run(spec, evidence, execution_id, cancel).await
+    }
+
+    /// Run with full [`RunContext`] provenance (defaults to [`Self::run_with_history`]).
+    async fn run_with_context(
+        &self,
+        spec: &AgentSpec,
+        evidence: &EvidenceReport,
+        execution_id: &str,
+        prior_turns: &[crate::ports::ConversationTurn],
+        ctx: RunContext,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome> {
+        self.run_with_history(
+            spec,
+            evidence,
+            execution_id,
+            prior_turns,
+            ctx.dry_run || ctx.is_probe,
+            cancel,
+        )
+        .await
     }
 }
 

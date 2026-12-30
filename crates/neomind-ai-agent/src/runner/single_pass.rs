@@ -12,7 +12,7 @@ use super::structured::{
     clean_model_response, extract_json_for_fields, project_output_fields,
     structured_system_addon_with_alert,
 };
-use super::{AgentRunner, RunOutcome, build_evidence_prompt_with_media};
+use super::{AgentRunner, RunContext, RunOutcome, build_evidence_prompt_with_media};
 use crate::error::Result;
 use crate::model::{AgentSpec, EvidenceDetail, EvidenceQuality, EvidenceReport, ToolPolicy};
 use crate::ports::{LlmPort, LlmRequest};
@@ -66,11 +66,44 @@ impl AgentRunner for SinglePassRunner {
         &self,
         spec: &AgentSpec,
         evidence: &EvidenceReport,
-        _execution_id: &str,
+        execution_id: &str,
         prior_turns: &[crate::ports::ConversationTurn],
         dry_run: bool,
         cancel: CancellationToken,
     ) -> Result<RunOutcome> {
+        self.run_with_context(
+            spec,
+            evidence,
+            execution_id,
+            prior_turns,
+            RunContext {
+                dry_run,
+                ..Default::default()
+            },
+            cancel,
+        )
+        .await
+    }
+
+    async fn run_with_context(
+        &self,
+        spec: &AgentSpec,
+        evidence: &EvidenceReport,
+        _execution_id: &str,
+        prior_turns: &[crate::ports::ConversationTurn],
+        ctx: RunContext,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome> {
+        let effective_dry_run = ctx.dry_run || ctx.is_probe;
+        let interactive_caller = ctx
+            .has_interactive_caller_text
+            .unwrap_or_else(|| super::prompt_builder::has_caller_input_marker(&spec.user_prompt));
+        let has_explicit_backend = spec
+            .llm_backend_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+
         let (tools_enabled, allowed_tools, allowed_commands) = match &spec.tool_policy {
             ToolPolicy::Disabled => (false, None, Vec::new()),
             ToolPolicy::Scoped {
@@ -96,11 +129,18 @@ impl AgentRunner for SinglePassRunner {
             });
         }
 
-        // Pre-LLM patrol gate: skip main LLM inference when an alert-only agent's
-        // fresh non-vision telemetry evidence is confidently nominal.
-        // Bypass on dry-run / recovery probes so `/test` and error probes actually
-        // exercise the configured main LLM backend.
-        if !dry_run {
+        // Pre-LLM patrol gate: skip main LLM inference when a scheduled alert-only
+        // agent's fresh non-vision telemetry evidence is confidently nominal.
+        // Bypass on dry-run, recovery probes, explicit manual triggers, interactive
+        // caller text, or agents pinned to a specific LLM backend.
+        let allow_patrol_gate = !effective_dry_run
+            && !interactive_caller
+            && !has_explicit_backend
+            && matches!(
+                ctx.submit_source,
+                None | Some(crate::coordinator::SubmitSource::Schedule)
+            );
+        if allow_patrol_gate {
             let model_hint = self
                 .decision_resolver
                 .as_ref()
@@ -142,18 +182,15 @@ impl AgentRunner for SinglePassRunner {
         // Optional System One structured fast-path for pure enum/boolean/score/bounded_int
         // schemas: silently returns None (0 LLM overhead) when no decision model is installed.
         // Bypass on dry-run / recovery probes and when an agent pins an explicit LLM backend.
-        if !dry_run
-            && spec
-                .llm_backend_id
-                .as_deref()
-                .map(str::trim)
-                .is_none_or(str::is_empty)
-            && let Some(outcome) = super::structured_sysone::try_structured_sysone(
+        if !effective_dry_run
+            && !has_explicit_backend
+            && let Some(outcome) = super::structured_sysone::try_structured_sysone_with_caller(
                 spec,
                 evidence,
                 prior_turns,
                 self.decision_resolver.as_ref(),
                 alert_enabled,
+                ctx.has_interactive_caller_text,
             )
             .await
         {
@@ -212,7 +249,7 @@ impl AgentRunner for SinglePassRunner {
                     allowed_tools,
                     allowed_commands,
                     expect_json,
-                    dry_run,
+                    dry_run: effective_dry_run,
                     managed_notify_enabled,
                     history_turns: prior_turns.to_vec(),
                     images,
@@ -603,5 +640,64 @@ mod patrol_gate_runner_tests {
                 .system
                 .contains("do NOT run `neomind message send`")
         );
+    }
+
+    #[tokio::test]
+    async fn manual_submit_and_pinned_backend_bypass_patrol_gate() {
+        let llm = Arc::new(CountingLlm(AtomicUsize::new(0)));
+        let runner = SinglePassRunner::new(llm.clone()).with_decision_resolver(Arc::new(|| {
+            Some(Arc::new(StubDecision {
+                p_anomaly: 0.01,
+                severity: "normal",
+            }))
+        }));
+
+        // Manual invocation of a periodic patrol agent must run main LLM.
+        let manual_out = runner
+            .run_with_context(
+                &patrol_spec(),
+                &fresh_ev("temp=-18.4C"),
+                "e-manual",
+                &[],
+                RunContext {
+                    dry_run: false,
+                    is_probe: false,
+                    submit_source: Some(crate::coordinator::SubmitSource::Manual),
+                    has_interactive_caller_text: Some(false),
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(
+            manual_out.status_hint,
+            Some(crate::model::ExecutionStatus::Skipped)
+        );
+        assert_eq!(llm.0.load(Ordering::SeqCst), 1);
+
+        // Pinned `llm_backend_id` on a scheduled patrol agent must also bypass patrol_gate.
+        let mut pinned_spec = patrol_spec();
+        pinned_spec.llm_backend_id = Some("ollama-qwen".into());
+        let pinned_out = runner
+            .run_with_context(
+                &pinned_spec,
+                &fresh_ev("temp=-18.4C"),
+                "e-pinned",
+                &[],
+                RunContext {
+                    dry_run: false,
+                    is_probe: false,
+                    submit_source: Some(crate::coordinator::SubmitSource::Schedule),
+                    has_interactive_caller_text: Some(false),
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(
+            pinned_out.status_hint,
+            Some(crate::model::ExecutionStatus::Skipped)
+        );
+        assert_eq!(llm.0.load(Ordering::SeqCst), 2);
     }
 }

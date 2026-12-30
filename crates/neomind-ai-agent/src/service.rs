@@ -261,14 +261,24 @@ impl AgentApplicationService {
         }
 
         let run_spec = build_run_spec(&spec, &options);
+        let has_interactive_caller_text = options
+            .caller
+            .as_ref()
+            .and_then(|c| c.content.as_deref())
+            .is_some_and(|s| !s.trim().is_empty());
         let run_result = self
             .runner
-            .run_with_history(
+            .run_with_context(
                 &run_spec,
                 &evidence,
                 &execution_id,
                 &options.memory_context.prior_turns,
-                true,
+                crate::runner::RunContext {
+                    dry_run: true,
+                    is_probe: false,
+                    submit_source: None,
+                    has_interactive_caller_text: Some(has_interactive_caller_text),
+                },
                 CancellationToken::new(),
             )
             .await;
@@ -376,6 +386,13 @@ impl AgentApplicationService {
         if matches!(runtime.status, AgentStatus::Paused | AgentStatus::Stopped) && !dry_run {
             return Err(AgentError::NotRunnable(format!("{:?}", runtime.status)));
         }
+        // Scheduled/event wake-ups on an Error-state agent act as recovery probes:
+        // bypass System One patrol/structured shortcuts, suppress external side effects,
+        // and advance `next_probe_at` on skip/failure so Error agents never spin every 60s.
+        let is_probe = is_probe
+            || (!dry_run
+                && matches!(runtime.status, AgentStatus::Error)
+                && !matches!(source, Some(crate::coordinator::SubmitSource::Manual)));
         let cancel_guard = self.store.runtime_state().track_run(id);
         let cancel = cancel_guard.token();
 
@@ -425,6 +442,14 @@ impl AgentApplicationService {
                     rt.updated_at = exec.finished_at;
                     let _ = self.store.set_runtime(rt);
                 }
+            } else if !dry_run
+                && is_probe
+                && let Ok(mut rt) = self.store.get_runtime(id)
+                && rt.status == AgentStatus::Error
+            {
+                rt.next_probe_at = Some(self.clock.now_ms().saturating_add(300_000));
+                rt.updated_at = self.clock.now_ms();
+                let _ = self.store.set_runtime(rt);
             }
             return Ok(RunResponse {
                 dry_run,
@@ -441,17 +466,27 @@ impl AgentApplicationService {
 
         // Run-local prompt only — never mutate the stored AgentSpec.
         let run_spec = build_run_spec(&spec, &options);
+        let has_interactive_caller_text = options
+            .caller
+            .as_ref()
+            .and_then(|c| c.content.as_deref())
+            .is_some_and(|s| !s.trim().is_empty());
 
         // Recovery probes must bypass System One patrol/structured shortcuts (and
         // refrain from mutating tools) so they genuinely verify main LLM recovery.
         let run_result = self
             .runner
-            .run_with_history(
+            .run_with_context(
                 &run_spec,
                 &evidence,
                 &execution_id,
                 &options.memory_context.prior_turns,
-                dry_run || is_probe,
+                crate::runner::RunContext {
+                    dry_run,
+                    is_probe,
+                    submit_source: source,
+                    has_interactive_caller_text: Some(has_interactive_caller_text),
+                },
                 cancel.clone(),
             )
             .await;
@@ -1728,5 +1763,204 @@ mod tests {
             }],
         };
         assert!(validate_output_contract(&bad_bounds).is_err());
+    }
+
+    #[tokio::test]
+    async fn error_state_scheduled_probe_bypasses_patrol_gate_suppresses_notify_and_recovers() {
+        use crate::coordinator::SubmitSource;
+        use crate::model::{
+            ExecutionStatus, FreshnessPolicy, InputContract, InputModality, InputRequirement,
+            InputSourceRef, MissingPolicy, NotifyPolicy, OutputContract, PacingPolicy, TriggerSpec,
+        };
+        use crate::ports::{
+            LlmBackendCapabilities, LlmPort, LlmRequest, LlmResponse, SourceReadResult,
+        };
+        use crate::runner::SinglePassRunner;
+        use neomind_core::decision::{
+            DecisionAnswer, DecisionCapabilities, DecisionError, DecisionRequest, DecisionResponse,
+            DecisionRuntime, IndexMap, infer_decision_primitives_for_model,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingLlm(AtomicUsize);
+
+        #[async_trait::async_trait]
+        impl LlmPort for CountingLlm {
+            async fn resolve_backend(
+                &self,
+                _backend_id: Option<&str>,
+            ) -> Result<LlmBackendCapabilities> {
+                Ok(LlmBackendCapabilities {
+                    multimodal: false,
+                    tools: false,
+                    model: "spark".into(),
+                })
+            }
+
+            async fn complete(
+                &self,
+                _request: LlmRequest,
+                _cancel: tokio_util::sync::CancellationToken,
+            ) -> Result<LlmResponse> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(LlmResponse {
+                    text: "Recovered check.\nVerdict: criteria met".into(),
+                    alert_criteria_met: true,
+                    tool_calls: Vec::new(),
+                })
+            }
+        }
+
+        struct AlwaysNominalDecision;
+
+        #[async_trait::async_trait]
+        impl DecisionRuntime for AlwaysNominalDecision {
+            async fn decide(
+                &self,
+                _req: DecisionRequest,
+            ) -> std::result::Result<DecisionResponse, DecisionError> {
+                let mut answers = IndexMap::new();
+                answers.insert(
+                    "need_investigation".into(),
+                    DecisionAnswer::Noul { noul: 0.01 },
+                );
+                answers.insert(
+                    "severity".into(),
+                    DecisionAnswer::Choice {
+                        choice: "normal".into(),
+                        choices: None,
+                        probabilities: IndexMap::new(),
+                        confidence: Some(0.99),
+                    },
+                );
+                Ok(DecisionResponse {
+                    id: Some("d1".into()),
+                    model: "d1-2b".into(),
+                    answers,
+                    usage: None,
+                    latency_ms: 4,
+                })
+            }
+
+            fn capabilities(&self) -> DecisionCapabilities {
+                DecisionCapabilities {
+                    decision_only: true,
+                    supports_vision: false,
+                    max_ctx: Some(4096),
+                    primitives: infer_decision_primitives_for_model("d1-2b"),
+                }
+            }
+
+            fn model_name(&self) -> &str {
+                "d1-2b"
+            }
+        }
+
+        let now = 1_700_000_000_000_i64;
+        let h = build_harness(now);
+        h.sources.set_device(
+            "cold-1",
+            "temp",
+            SourceReadResult {
+                source_id: "device:cold-1:temp".into(),
+                observed_at: Some(now),
+                valid_window: None,
+                value: serde_json::json!("temp=-18.4C"),
+                binding_proof: "ok".into(),
+            },
+        );
+        let llm = Arc::new(CountingLlm(AtomicUsize::new(0)));
+        let runner = Arc::new(
+            SinglePassRunner::new(llm.clone())
+                .with_decision_resolver(Arc::new(|| Some(Arc::new(AlwaysNominalDecision)))),
+        );
+        let svc = AgentApplicationService {
+            store: h.store.clone(),
+            input: crate::input::InputPipeline::new(h.sources.clone(), h.clock.clone()),
+            runner,
+            clock: h.clock.clone(),
+            side_effects: crate::side_effects::SideEffectBoundary {
+                store: h.store.clone(),
+                notifier: crate::side_effects::Notifier::new(h.notify.clone()),
+                side_effects: h.writes.clone(),
+                clock: h.clock.clone(),
+            },
+            notify_counter: h.notify.clone(),
+            write_counter: h.writes.clone(),
+        };
+
+        let (spec, _) = svc
+            .create(AgentSpecDraft {
+                name: "Coldroom Patrol".into(),
+                description: None,
+                user_prompt: "Alert when temperature > -12C".into(),
+                llm_backend_id: None,
+                preset: None,
+                trigger: TriggerSpec::Interval { every_secs: 60 },
+                pacing: PacingPolicy::default(),
+                input: InputContract {
+                    requirements: vec![InputRequirement {
+                        key: "temp".into(),
+                        source: InputSourceRef::DeviceMetric {
+                            device_id: "cold-1".into(),
+                            field: "temp".into(),
+                        },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        auth_scope: None,
+                        timeout_secs: 5,
+                        result_type: InputModality::Text,
+                        freshness: FreshnessPolicy::Any,
+                        on_missing: MissingPolicy::Skip,
+                    }],
+                },
+                tool_policy: ToolPolicy::Disabled,
+                output: OutputContract::default(),
+                notify: NotifyPolicy {
+                    on_alert: true,
+                    on_complete: false,
+                    channels: vec!["ops".into()],
+                    ..Default::default()
+                },
+                controlled_actions: Vec::new(),
+            })
+            .unwrap();
+
+        // 1. Manual invoke on an Active periodic agent must bypass patrol_gate and hit main LLM.
+        let manual_resp = svc.invoke(&spec.id).await.unwrap();
+        assert_eq!(
+            manual_resp.execution.as_ref().unwrap().status,
+            ExecutionStatus::Completed
+        );
+        assert_eq!(llm.0.load(Ordering::SeqCst), 1);
+
+        // 2. Force agent into Error with an overdue `next_probe_at`.
+        let mut rt = svc.runtime(&spec.id).unwrap();
+        rt.status = AgentStatus::Error;
+        rt.stats.consecutive_failures = 3;
+        rt.next_probe_at = Some(now - 1_000);
+        h.store.set_runtime(rt).unwrap();
+
+        let notify_before = h.notify.count();
+        let probe_resp = svc
+            .invoke_with_source(&spec.id, SubmitSource::Schedule)
+            .await
+            .unwrap();
+        let probe_exec = probe_resp.execution.expect("probe execution");
+        assert!(probe_exec.is_probe, "Error scheduled run must set is_probe");
+        assert_eq!(
+            probe_exec.status,
+            ExecutionStatus::Completed,
+            "probe must bypass patrol_gate and exercise main LLM"
+        );
+        assert_eq!(llm.0.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            h.notify.count(),
+            notify_before,
+            "recovery probe must suppress external notify side effects"
+        );
+        let recovered_rt = svc.runtime(&spec.id).unwrap();
+        assert_eq!(recovered_rt.status, AgentStatus::Active);
+        assert!(recovered_rt.next_probe_at.is_none());
     }
 }
