@@ -34,7 +34,8 @@ pub use systemone::{
     DEFAULT_SYSTEMONE_MAX_IMAGE_DIM, DEFAULT_SYSTEMONE_TIMEOUT, DecisionProbeOutcome,
     SystemOneClient, SystemOneConfig, is_rknn3_props_fields, parse_models_decision_capabilities,
     parse_props_is_rknn3, probe_decision_capabilities, probe_decision_capabilities_with_client,
-    probe_props_is_rknn3, probe_props_is_rknn3_with_client,
+    probe_props_is_rknn3, probe_props_is_rknn3_with_client, resolve_env_decision_runtime,
+    resolve_override_decision_runtime, resolve_shared_decision_runtime,
 };
 
 /// Idle-bounded byte-stream read for backend HTTP SSE consumption.

@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next"
 import { AlertTriangle, Bell, BellRing, Check, CheckCheck, Info } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useStore } from "@/store"
+import { isUnreadAlert } from "@/store/selectors/alertSelectors"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -49,10 +50,7 @@ export function AlertsMenu({
   }, [fetchAlerts])
 
   const unreadCount = useMemo(
-    () =>
-      alerts.filter(
-        (a) => !a.acknowledged && a.status !== "resolved" && a.status !== "acknowledged"
-      ).length,
+    () => alerts.filter(isUnreadAlert).length,
     [alerts]
   )
 
@@ -152,7 +150,7 @@ export function AlertsMenu({
               className="gap-1 text-muted-foreground hover:text-foreground"
               onClick={() =>
                 alerts
-                  .filter((a) => !a.acknowledged)
+                  .filter(isUnreadAlert)
                   .forEach((a) => handleAcknowledgeAlert(a.id))
               }
             >
@@ -178,8 +176,7 @@ export function AlertsMenu({
         ) : (
           <div className="flex-1 overflow-y-auto">
             {alerts.slice(0, 10).map((alert) => {
-              const isUnread =
-                !alert.acknowledged && alert.status !== "resolved" && alert.status !== "acknowledged"
+              const isUnread = isUnreadAlert(alert)
               const sev = getSeverityConfig(alert.severity)
               const SevIcon = sev.icon
               return (

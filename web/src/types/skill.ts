@@ -49,6 +49,7 @@ export interface MatchResult {
   anti_triggered_keywords: string[]
   included_in_budget: boolean
   body_preview: string
+  reranked_by_sysone?: boolean
 }
 
 export interface MatchTestResponse {

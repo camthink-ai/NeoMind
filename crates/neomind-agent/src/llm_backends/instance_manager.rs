@@ -1253,6 +1253,29 @@ impl LlmBackendInstanceManager {
         &self,
         preferred_id: Option<&str>,
     ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
+        self.resolve_decision_runtime_inner(preferred_id, true)
+    }
+
+    /// Read-only inspection helper that ignores `global_enabled` / `runtime_detached`
+    /// flags so status endpoints can report the configured model and calibration profile.
+    pub fn peek_decision_runtime(
+        &self,
+        preferred_id: Option<&str>,
+    ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
+        self.resolve_decision_runtime_inner(preferred_id, false)
+    }
+
+    fn resolve_decision_runtime_inner(
+        &self,
+        preferred_id: Option<&str>,
+        enforce_policy_gates: bool,
+    ) -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> {
+        if enforce_policy_gates
+            && (!neomind_core::decision::is_systemone_globally_enabled()
+                || neomind_core::decision::is_decision_runtime_detached())
+        {
+            return None;
+        }
         let inst = if let Some(pid) = preferred_id.filter(|s| !s.trim().is_empty()) {
             if let Some(found) = self
                 .get_instance(pid)
@@ -1290,7 +1313,12 @@ impl LlmBackendInstanceManager {
                 .or_else(|| all.iter().find(|i| i.capabilities.supports_decision()))?
                 .clone()
         };
-        let endpoint = inst.endpoint.clone()?;
+        let endpoint = inst
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())?
+            .to_string();
         if let Some(cached) = self.decision_runtime_cache.get(&inst.id) {
             return Some(cached.value().clone());
         }
@@ -1305,6 +1333,16 @@ impl LlmBackendInstanceManager {
                 primitives: d.primitives.clone(),
             })
             .unwrap_or_default();
+        let key_hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            inst.api_key.as_deref().unwrap_or("").hash(&mut hasher);
+            hasher.finish()
+        };
+        let cache_key = format!(
+            "inst|{}|{}|{}|rknn3={}|u={}|k={:x}",
+            inst.id, endpoint, inst.model, inst.is_rknn3, inst.updated_at, key_hash
+        );
         let mut cfg = super::backends::systemone::SystemOneConfig::new(endpoint, inst.model);
         cfg.api_key = inst.api_key;
         cfg.max_image_dim = if inst.is_rknn3 {
@@ -1313,9 +1351,10 @@ impl LlmBackendInstanceManager {
             super::backends::systemone::DEFAULT_SYSTEMONE_MAX_IMAGE_DIM
         };
         cfg.capabilities = caps;
-        let client = super::backends::systemone::SystemOneClient::new(cfg)
+        let raw = super::backends::systemone::SystemOneClient::new(cfg)
             .ok()
             .map(|c| Arc::new(c) as Arc<dyn neomind_core::decision::DecisionRuntime>)?;
+        let client = neomind_core::decision::wrap_with_shared_gateway(&cache_key, raw);
         self.decision_runtime_cache
             .insert(inst.id.clone(), client.clone());
         Some(client)
@@ -1400,6 +1439,7 @@ impl LlmBackendInstanceManager {
                 abstain_below: None,
                 set_size: None,
                 timeout_ms: None,
+                meta: neomind_core::decision::DecisionRequestMeta::default(),
             };
 
             return match neomind_core::decision::DecisionRuntime::decide(&client, req).await {

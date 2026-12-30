@@ -44,6 +44,7 @@
 pub mod channels;
 pub mod error;
 pub mod im_bridge;
+pub mod im_outreach_sysone;
 pub mod manager;
 pub mod message;
 

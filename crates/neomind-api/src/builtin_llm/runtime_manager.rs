@@ -494,12 +494,49 @@ pub fn last_download_error() -> Option<String> {
         .clone()
 }
 
+/// Pure tag selector for the model-download `min_runtime` gate.
+///
+/// Unlike [`current_active_tag`] (which reports what is currently on disk for
+/// upgrade-event payloads), `Decision::TryPinThenBundled` will automatically
+/// download `compiled_pin` on next spawn, so the download gate evaluates
+/// against `compiled_pin` rather than blocking upgrades on a stale bundled
+/// binary.
+fn download_gate_tag_for_decision(
+    decision: &Decision,
+    bundled_tag: Option<String>,
+    compiled_pin: &str,
+) -> Option<String> {
+    match decision {
+        Decision::Cache { tag, .. } => Some(tag.clone()),
+        Decision::Bundled(_) => bundled_tag,
+        Decision::TryPinThenBundled(_) | Decision::TryPin => Some(compiled_pin.to_string()),
+    }
+}
+
 /// The runtime tag resolution would hand to a spawn right now — the public
 /// form used by the model-download gate (`min_runtime`). `None` = active
 /// runtime has no parseable version (never blocks: gate on known data only).
 pub async fn active_runtime_tag(data_dir: &Path) -> Option<String> {
     let variant = effective_variant();
-    current_active_tag(data_dir, variant).await
+    let bundled_path = find_runtime_server_for_variant(variant).ok();
+    let bundled_tag = match &bundled_path {
+        Some(p) => bundled_tag(p).await,
+        None => None,
+    };
+    let best = entries_for_variant(data_dir, variant).into_iter().next();
+    let compiled_pin = llama_pin_for(std::env::consts::OS, std::env::consts::ARCH, variant);
+    let decision = pick_runtime(
+        best,
+        bundled_path.map(|p| (p, bundled_tag.clone())),
+        compiled_pin,
+    );
+    let effective_pin_tag = if matches!(decision, Decision::TryPinThenBundled(_) | Decision::TryPin)
+    {
+        effective_pin(variant).await.tag
+    } else {
+        compiled_pin.to_string()
+    };
+    download_gate_tag_for_decision(&decision, bundled_tag, &effective_pin_tag)
 }
 
 /// Pure gate: does the active runtime satisfy a model's `min_runtime`?
@@ -1330,6 +1367,16 @@ mod tests {
     fn matrix_bundled_below_pin_tries_download_then_falls_back() {
         let d = pick_runtime(None, bundled(Some("b10545")), "b11609");
         assert!(matches!(d, Decision::TryPinThenBundled(_)));
+        // Download gate should evaluate against the compiled pin that spawn will auto-fetch,
+        // not the stale bundled binary, so upgrading installs can download d1-2b (>= b13377).
+        let gate_tag = download_gate_tag_for_decision(&d, Some("b10545".into()), "b13683");
+        assert_eq!(gate_tag.as_deref(), Some("b13683"));
+        assert!(runtime_gate(gate_tag.as_deref(), "b13377").is_ok());
+
+        // Platform override pin (e.g. linux/aarch64 -> b11609) must gate out d1-2b (min b13377).
+        let override_tag = download_gate_tag_for_decision(&d, Some("b10545".into()), "b11609");
+        assert_eq!(override_tag.as_deref(), Some("b11609"));
+        assert!(runtime_gate(override_tag.as_deref(), "b13377").is_err());
         // ...but a pin-floored cache still beats it.
         let d = pick_runtime(cache("b11609"), bundled(Some("b10545")), "b11609");
         assert!(matches!(d, Decision::Cache { .. }));

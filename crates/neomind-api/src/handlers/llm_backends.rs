@@ -457,25 +457,34 @@ pub async fn create_backend_handler(
                     error = %e,
                     "Failed to get Ollama capabilities via API, using name-based detection"
                 );
-                // Fallback to name-based detection
-                let mut caps = req
-                    .capabilities
-                    .unwrap_or_else(|| LlmBackendInstance::default_capabilities(&backend_type));
-                adjust_capabilities_for_model(&req.model, &mut caps);
-                caps
+                // Preserve explicit caller-provided capabilities; otherwise fall back to name-based detection.
+                if let Some(mut caps) = req.capabilities {
+                    if caps.multimodal_user_override.is_some() && caps.multimodal_source.is_none() {
+                        caps.multimodal_source = Some("user".to_string());
+                    }
+                    caps
+                } else {
+                    let mut caps = LlmBackendInstance::default_capabilities(&backend_type);
+                    adjust_capabilities_for_model(&req.model, &mut caps);
+                    caps
+                }
             }
         }
-    } else {
-        // For non-Ollama backends, use provided capabilities or defaults with name-based adjustment
-        let mut caps = req
-            .capabilities
-            .unwrap_or_else(|| LlmBackendInstance::default_capabilities(&backend_type));
-        let pre_decision = caps.decision.clone();
-        adjust_capabilities_for_model(&req.model, &mut caps);
-        if pre_decision.is_some() {
-            caps.decision = pre_decision;
+    } else if let Some(mut caps) = req.capabilities {
+        // Explicit capabilities supplied by the caller (e.g. VLM companion with
+        // `supports_tools: false` and `supports_multimodal: true`) must be honored
+        // rather than overwritten by model-name heuristics.
+        if caps.multimodal_user_override.is_some() && caps.multimodal_source.is_none() {
+            caps.multimodal_source = Some("user".to_string());
+        }
+        if caps.decision.is_some() {
             normalize_decision_only_capabilities(&mut caps);
         }
+        caps
+    } else {
+        // No explicit capabilities supplied: use backend defaults + model-name refinement.
+        let mut caps = LlmBackendInstance::default_capabilities(&backend_type);
+        adjust_capabilities_for_model(&req.model, &mut caps);
         caps
     };
     // Best-effort `/v1/models` probe for external `/v1/systemone` decision backends
@@ -2533,9 +2542,281 @@ pub struct DecisionApiResponse {
     pub latency_ms: u64,
 }
 
+/// Summary of a configured decision-capable backend returned by `GET /api/llm/decision/status`.
+#[derive(utoipa::ToSchema, Debug, Serialize)]
+pub struct DecisionBackendSummary {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub decision_only: bool,
+    pub supports_vision: bool,
+    pub is_builtin: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub healthy: Option<bool>,
+}
+
+/// Availability and capability snapshot for System One (`/v1/systemone`).
+///
+/// Always returns HTTP 200 with `available: false` when no decision model is
+/// installed or enabled so callers can probe cleanly without error handling.
+#[derive(utoipa::ToSchema, Debug, Serialize)]
+pub struct DecisionStatusResponse {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub globally_enabled: bool,
+    pub detached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_ctx: Option<usize>,
+    pub primitives: Vec<String>,
+    pub configured_backends: Vec<DecisionBackendSummary>,
+}
+
+/// One item inside `POST /api/llm/decision/batch`.
+#[derive(utoipa::ToSchema, Debug, Deserialize)]
+pub struct DecisionBatchItem {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub state: serde_json::Value,
+    #[schema(value_type = Object)]
+    pub questions:
+        neomind_core::decision::IndexMap<String, neomind_core::decision::DecisionQuestion>,
+    #[serde(default, alias = "files")]
+    #[schema(value_type = Vec<Object>)]
+    pub images: Vec<neomind_core::decision::DecisionImageInput>,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub score_readout: Option<String>,
+    #[serde(default)]
+    pub abstain_below: Option<f32>,
+    #[serde(default)]
+    pub set_size: Option<u32>,
+}
+
+/// Request payload for `POST /api/llm/decision/batch`.
+#[derive(utoipa::ToSchema, Debug, Deserialize)]
+pub struct DecisionBatchApiRequest {
+    #[serde(default)]
+    pub backend_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub items: Vec<DecisionBatchItem>,
+    /// Bounded concurrency for parallel System One execution (`1..=4`, further
+    /// bounded by available gateway P2 slots).
+    #[serde(default)]
+    pub concurrency: Option<usize>,
+}
+
+/// Single item result in `POST /api/llm/decision/batch`.
+#[derive(utoipa::ToSchema, Debug, Serialize)]
+pub struct DecisionBatchItemResult {
+    pub index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub answers: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Response payload for `POST /api/llm/decision/batch`.
+#[derive(utoipa::ToSchema, Debug, Serialize)]
+pub struct DecisionBatchApiResponse {
+    pub model: String,
+    pub total: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub latency_ms: u64,
+    pub results: Vec<DecisionBatchItemResult>,
+}
+
+fn resolve_decision_runtime_with_fallback(
+    backend_id: Option<&str>,
+) -> Result<std::sync::Arc<dyn neomind_core::decision::DecisionRuntime>, ErrorResponse> {
+    let explicit = backend_id.map(str::trim).filter(|s| !s.is_empty());
+    let runtime = if let Some(pid) = explicit {
+        get_manager()?.resolve_decision_runtime(Some(pid))
+    } else {
+        get_manager()
+            .ok()
+            .and_then(|m| m.resolve_decision_runtime(None))
+            .or_else(neomind_agent::llm_backends::resolve_shared_decision_runtime)
+    };
+    runtime.ok_or_else(|| {
+        let msg = if !neomind_core::decision::is_systemone_globally_enabled() {
+            "System One decision engine is globally disabled".to_string()
+        } else if neomind_core::decision::is_decision_runtime_detached() {
+            "System One decision runtime is temporarily detached".to_string()
+        } else if let Some(pid) = explicit {
+            format!("Decision backend '{pid}' not found or does not support /v1/systemone")
+        } else {
+            "No /v1/systemone decision backend configured or running".to_string()
+        };
+        ErrorResponse::new(
+            "SYSTEMONE_NOT_CONFIGURED",
+            msg,
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        )
+    })
+}
+
+fn format_decision_answers(
+    answers_in: neomind_core::decision::IndexMap<String, neomind_core::decision::DecisionAnswer>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut answers = serde_json::Map::new();
+    for (k, ans) in answers_in {
+        let certainty = ans.certainty();
+        let mut obj = serde_json::to_value(&ans).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("certainty".to_string(), serde_json::json!(certainty));
+        }
+        answers.insert(k, obj);
+    }
+    answers
+}
+
+/// Probe System One (`/v1/systemone`) availability and capabilities.
+///
+/// Always returns HTTP 200 so callers (CLI, Extensions, UI, AI Agents) can check
+/// whether a decision model is installed before invoking `/api/llm/decision`.
+#[utoipa::path(
+    get,
+    path = "/api/llm/decision/status",
+    tag = "llm-backends",
+    responses(
+        (status = 200, description = "Decision engine availability", body = DecisionStatusResponse),
+    )
+)]
+pub async fn decision_status_handler(
+    State(_state): State<ServerState>,
+) -> HandlerResult<serde_json::Value> {
+    let globally_enabled = neomind_core::decision::is_systemone_globally_enabled();
+    let detached = neomind_core::decision::is_decision_runtime_detached();
+    let configured_backends: Vec<DecisionBackendSummary> = get_manager()
+        .ok()
+        .map(|m| {
+            m.list_instances()
+                .into_iter()
+                .filter(|i| i.capabilities.supports_decision())
+                .map(|i| {
+                    let dec = i.capabilities.decision.as_ref();
+                    DecisionBackendSummary {
+                        id: i.id.clone(),
+                        name: i.name,
+                        model: neomind_core::decision::sanitize_decision_model_name(&i.model, None),
+                        decision_only: dec.map(|d| d.decision_only).unwrap_or(false),
+                        supports_vision: dec
+                            .map(|d| d.supports_vision)
+                            .unwrap_or(i.capabilities.supports_multimodal),
+                        is_builtin: i.is_builtin,
+                        healthy: m.get_health_status(&i.id),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let runtime = if globally_enabled && !detached {
+        get_manager()
+            .ok()
+            .and_then(|m| m.resolve_decision_runtime(None))
+            .or_else(neomind_agent::llm_backends::resolve_shared_decision_runtime)
+    } else {
+        None
+    };
+
+    let body = if let Some(rt) = runtime {
+        let caps = rt.capabilities();
+        let model = neomind_core::decision::sanitize_decision_model_name(rt.model_name(), None);
+        DecisionStatusResponse {
+            available: true,
+            reason: None,
+            globally_enabled,
+            detached,
+            model: Some(model),
+            decision_only: Some(caps.decision_only),
+            supports_vision: Some(caps.supports_vision),
+            max_ctx: caps.max_ctx,
+            primitives: caps.primitives,
+            configured_backends,
+        }
+    } else {
+        let reason = if !globally_enabled {
+            "globally_disabled"
+        } else if detached {
+            "runtime_detached"
+        } else {
+            "no_decision_backend"
+        };
+        DecisionStatusResponse {
+            available: false,
+            reason: Some(reason.to_string()),
+            globally_enabled,
+            detached,
+            model: None,
+            decision_only: None,
+            supports_vision: None,
+            max_ctx: None,
+            primitives: Vec::new(),
+            configured_backends,
+        }
+    };
+    ok(serde_json::to_value(body).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+fn global_decision_batch_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
+fn summarize_decision_error(err: &neomind_core::decision::DecisionError) -> String {
+    match err {
+        neomind_core::decision::DecisionError::InvalidRequest(msg) => msg.clone(),
+        neomind_core::decision::DecisionError::UnsupportedModel(msg) => {
+            if msg.to_ascii_lowercase().contains("image") {
+                "Decision model does not support image inputs".to_string()
+            } else {
+                "Decision model does not support this request".to_string()
+            }
+        }
+        neomind_core::decision::DecisionError::Timeout(ms) => {
+            format!("Decision request timed out after {ms}ms")
+        }
+        neomind_core::decision::DecisionError::Unavailable(msg)
+            if matches!(
+                msg.as_str(),
+                "gateway_load_shed_p2" | "circuit_breaker_open" | "global_disabled"
+            ) =>
+        {
+            msg.clone()
+        }
+        neomind_core::decision::DecisionError::Unavailable(_) => {
+            "Decision backend is temporarily unavailable".to_string()
+        }
+        neomind_core::decision::DecisionError::Http { status, .. } => {
+            format!("Decision backend returned HTTP {status}")
+        }
+        neomind_core::decision::DecisionError::InvalidResponse(_) => {
+            "Decision backend returned an invalid response".to_string()
+        }
+    }
+}
+
 /// Run a structured `/v1/systemone` decision request against the resolved
 /// decision backend (explicit `backend_id`, user-configured decision backend,
-/// or `builtin-decision-*` companion).
+/// `builtin-decision-*` companion, or `NEOMIND_SYSTEMONE_ENDPOINT` env fallback).
 #[utoipa::path(
     post,
     path = "/api/llm/decision",
@@ -2557,14 +2838,18 @@ pub async fn decision_handler(
             "questions must not be empty".to_string(),
         ));
     }
-    let manager = get_manager()?;
-    let runtime = manager
-        .resolve_decision_runtime(req.backend_id.as_deref())
-        .ok_or_else(|| {
-            ErrorResponse::service_unavailable(
-                "No /v1/systemone decision backend configured or running".to_string(),
-            )
-        })?;
+    if req.images.len() > neomind_core::decision::MAX_DECISION_IMAGES {
+        return Err(ErrorResponse::bad_request(format!(
+            "images exceeds maximum of {} items",
+            neomind_core::decision::MAX_DECISION_IMAGES
+        )));
+    }
+    let runtime = resolve_decision_runtime_with_fallback(req.backend_id.as_deref())?;
+    if !req.images.is_empty() && !runtime.capabilities().supports_vision {
+        return Err(ErrorResponse::bad_request(
+            "Decision model does not support image inputs".to_string(),
+        ));
+    }
     let runtime_model = runtime.model_name().to_string();
     let images = req
         .images
@@ -2581,7 +2866,8 @@ pub async fn decision_handler(
         score_readout: req.score_readout,
         abstain_below: req.abstain_below,
         set_size: req.set_size,
-        timeout_ms: None,
+        timeout_ms: Some(15_000),
+        meta: neomind_core::decision::DecisionRequestMeta::p1("api_decision"),
     };
     neomind_core::decision::validate_decision_request(&dec_req)
         .map_err(ErrorResponse::bad_request)?;
@@ -2589,28 +2875,31 @@ pub async fn decision_handler(
         neomind_core::decision::DecisionError::InvalidRequest(msg) => {
             ErrorResponse::bad_request(msg)
         }
-        neomind_core::decision::DecisionError::Unavailable(msg) => {
-            ErrorResponse::service_unavailable(msg)
+        neomind_core::decision::DecisionError::Unavailable(ref msg)
+            if matches!(
+                msg.as_str(),
+                "gateway_load_shed_p2" | "circuit_breaker_open" | "global_disabled"
+            ) =>
+        {
+            ErrorResponse::service_unavailable(msg.clone())
         }
-        neomind_core::decision::DecisionError::UnsupportedModel(msg) => {
-            ErrorResponse::bad_request(msg)
+        neomind_core::decision::DecisionError::Unavailable(_) => {
+            ErrorResponse::service_unavailable(summarize_decision_error(&e))
         }
-        other => ErrorResponse::new(
-            "BAD_GATEWAY",
-            other.to_string(),
-            axum::http::StatusCode::BAD_GATEWAY,
-        ),
+        neomind_core::decision::DecisionError::UnsupportedModel(_) => {
+            ErrorResponse::bad_request(summarize_decision_error(&e))
+        }
+        other => {
+            tracing::warn!(error = %other, "Decision backend call failed");
+            ErrorResponse::new(
+                "BAD_GATEWAY",
+                summarize_decision_error(&other),
+                axum::http::StatusCode::BAD_GATEWAY,
+            )
+        }
     })?;
 
-    let mut answers = serde_json::Map::new();
-    for (k, ans) in resp.answers {
-        let certainty = ans.certainty();
-        let mut obj = serde_json::to_value(&ans).unwrap_or_else(|_| serde_json::json!({}));
-        if let Some(map) = obj.as_object_mut() {
-            map.insert("certainty".to_string(), serde_json::json!(certainty));
-        }
-        answers.insert(k, obj);
-    }
+    let answers = format_decision_answers(resp.answers);
     let model = neomind_core::decision::sanitize_decision_model_name(
         &resp.model,
         Some(runtime_model.as_str()),
@@ -2621,6 +2910,185 @@ pub async fn decision_handler(
         answers,
         usage: resp.usage,
         latency_ms: resp.latency_ms,
+    };
+    ok(serde_json::to_value(body).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+/// Run a bounded batch of `/v1/systemone` decision requests concurrently through
+/// the shared `DecisionGateway` (circuit breaker, shedding, and single-flight).
+#[utoipa::path(
+    post,
+    path = "/api/llm/decision/batch",
+    tag = "llm-backends",
+    request_body = DecisionBatchApiRequest,
+    responses(
+        (status = 200, description = "Batch decision results", body = DecisionBatchApiResponse),
+        (status = 400, description = "Invalid batch request"),
+        (status = 503, description = "No decision backend configured"),
+    )
+)]
+pub async fn decision_batch_handler(
+    State(_state): State<ServerState>,
+    Json(req): Json<DecisionBatchApiRequest>,
+) -> HandlerResult<serde_json::Value> {
+    use futures::StreamExt;
+
+    const MAX_BATCH_ITEMS: usize = 32;
+    const MAX_BATCH_TOTAL_IMAGES: usize = 16;
+    const BATCH_ITEM_TIMEOUT_MS: u64 = 10_000;
+    if req.items.is_empty() {
+        return Err(ErrorResponse::bad_request(
+            "items must not be empty".to_string(),
+        ));
+    }
+    if req.items.len() > MAX_BATCH_ITEMS {
+        return Err(ErrorResponse::bad_request(format!(
+            "items exceeds maximum batch size ({MAX_BATCH_ITEMS})"
+        )));
+    }
+    let total_images: usize = req.items.iter().map(|i| i.images.len()).sum();
+    if total_images > MAX_BATCH_TOTAL_IMAGES {
+        return Err(ErrorResponse::bad_request(format!(
+            "batch total images ({total_images}) exceeds maximum ({MAX_BATCH_TOTAL_IMAGES})"
+        )));
+    }
+    let runtime = resolve_decision_runtime_with_fallback(req.backend_id.as_deref())?;
+    let runtime_model = runtime.model_name().to_string();
+    let clean_model = neomind_core::decision::sanitize_decision_model_name(&runtime_model, None);
+    let gateway_p2_slots = neomind_core::decision::global_gateway_p2_slots().clamp(1, 4);
+    let concurrency = req
+        .concurrency
+        .unwrap_or(gateway_p2_slots)
+        .clamp(1, gateway_p2_slots);
+    let total = req.items.len();
+    let model_override = req.model;
+    let started = std::time::Instant::now();
+
+    let mut results: Vec<DecisionBatchItemResult> =
+        futures::stream::iter(req.items.into_iter().enumerate().map(|(index, item)| {
+            let rt = runtime.clone();
+            let model_override = model_override.clone();
+            async move {
+                let item_id = item.id;
+                if item.questions.is_empty() {
+                    return DecisionBatchItemResult {
+                        index,
+                        id: item_id,
+                        ok: false,
+                        answers: None,
+                        latency_ms: None,
+                        error: Some("questions must not be empty".to_string()),
+                    };
+                }
+                if item.images.len() > neomind_core::decision::MAX_DECISION_IMAGES {
+                    return DecisionBatchItemResult {
+                        index,
+                        id: item_id,
+                        ok: false,
+                        answers: None,
+                        latency_ms: None,
+                        error: Some(format!(
+                            "images count ({}) exceeds maximum ({})",
+                            item.images.len(),
+                            neomind_core::decision::MAX_DECISION_IMAGES
+                        )),
+                    };
+                }
+                let images = match item
+                    .images
+                    .into_iter()
+                    .map(neomind_core::decision::DecisionImageInput::into_decision_image)
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(imgs) => imgs,
+                    Err(e) => {
+                        return DecisionBatchItemResult {
+                            index,
+                            id: item_id,
+                            ok: false,
+                            answers: None,
+                            latency_ms: None,
+                            error: Some(e),
+                        };
+                    }
+                };
+                let dec_req = neomind_core::decision::DecisionRequest {
+                    model: model_override,
+                    state: item.state,
+                    questions: item.questions,
+                    images,
+                    temperature: item.temperature,
+                    score_readout: item.score_readout,
+                    abstain_below: item.abstain_below,
+                    set_size: item.set_size,
+                    timeout_ms: Some(BATCH_ITEM_TIMEOUT_MS),
+                    meta: neomind_core::decision::DecisionRequestMeta::p2("api_decision_batch"),
+                };
+                if let Err(e) = neomind_core::decision::validate_decision_request(&dec_req) {
+                    return DecisionBatchItemResult {
+                        index,
+                        id: item_id,
+                        ok: false,
+                        answers: None,
+                        latency_ms: None,
+                        error: Some(e),
+                    };
+                }
+                let _batch_permit = match tokio::time::timeout(
+                    std::time::Duration::from_millis(BATCH_ITEM_TIMEOUT_MS),
+                    global_decision_batch_semaphore().acquire(),
+                )
+                .await
+                {
+                    Ok(Ok(p)) => p,
+                    _ => {
+                        return DecisionBatchItemResult {
+                            index,
+                            id: item_id,
+                            ok: false,
+                            answers: None,
+                            latency_ms: None,
+                            error: Some("Decision batch queue timed out".to_string()),
+                        };
+                    }
+                };
+                match rt.decide(dec_req).await {
+                    Ok(resp) => DecisionBatchItemResult {
+                        index,
+                        id: item_id,
+                        ok: true,
+                        answers: Some(format_decision_answers(resp.answers)),
+                        latency_ms: Some(resp.latency_ms),
+                        error: None,
+                    },
+                    Err(e) => {
+                        tracing::debug!(error = %e, item_index = index, "Decision batch item failed");
+                        DecisionBatchItemResult {
+                            index,
+                            id: item_id,
+                            ok: false,
+                            answers: None,
+                            latency_ms: None,
+                            error: Some(summarize_decision_error(&e)),
+                        }
+                    }
+                }
+            }
+        }))
+        .buffer_unordered(concurrency)
+        .collect()
+        .await;
+
+    results.sort_by_key(|r| r.index);
+    let succeeded = results.iter().filter(|r| r.ok).count();
+    let failed = total - succeeded;
+    let body = DecisionBatchApiResponse {
+        model: clean_model,
+        total,
+        succeeded,
+        failed,
+        latency_ms: started.elapsed().as_millis() as u64,
+        results,
     };
     ok(serde_json::to_value(body).unwrap_or_else(|_| serde_json::json!({})))
 }
@@ -3045,6 +3513,126 @@ mod decision_api_tests {
                 .unwrap()
                 .iter()
                 .any(|v| v["id"] == "ext-mock-decision")
+        );
+    }
+
+    #[tokio::test]
+    async fn decision_status_and_batch_handlers_work_end_to_end() {
+        let state = ServerState::new_for_testing().await;
+        // Status probe always succeeds cleanly (200 OK).
+        let st = decision_status_handler(State(state.clone()))
+            .await
+            .expect("decision_status_handler must return 200")
+            .0
+            .data
+            .expect("status data");
+        assert!(st["available"].is_boolean());
+        assert!(st["configured_backends"].is_array());
+
+        // Empty batch rejected with 400.
+        let empty_err = decision_batch_handler(
+            State(state.clone()),
+            Json(DecisionBatchApiRequest {
+                backend_id: None,
+                model: None,
+                items: vec![],
+                concurrency: None,
+            }),
+        )
+        .await
+        .expect_err("empty batch must 400");
+        assert_eq!(empty_err.status, axum::http::StatusCode::BAD_REQUEST);
+
+        // Multi-item batch against mock /v1/systemone server preserves ordering.
+        let ep = spawn_mock_router_server(|_req| {
+            (
+                200,
+                serde_json::json!({
+                    "id": "batch-r",
+                    "model": "d1-2b",
+                    "answers": {
+                        "is_hot": { "type": "noul", "noul": 0.92 }
+                    }
+                })
+                .to_string(),
+            )
+        })
+        .await;
+        let manager = get_manager().unwrap();
+        let mut inst = LlmBackendInstance::new(
+            "ext-mock-batch-decision".into(),
+            "Mock Batch Decision".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some(ep);
+        inst.model = "d1-2b".into();
+        inst.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: false,
+            max_ctx: Some(4096),
+            primitives: vec!["noul".into()],
+        });
+        manager.upsert_instance(inst).await.unwrap();
+
+        let make_q = || {
+            let mut q = neomind_core::decision::IndexMap::new();
+            q.insert(
+                "is_hot".into(),
+                neomind_core::decision::DecisionQuestion::Noul {
+                    instructions: "Overheat?".into(),
+                    criteria: None,
+                },
+            );
+            q
+        };
+        let batch_resp = decision_batch_handler(
+            State(state),
+            Json(DecisionBatchApiRequest {
+                backend_id: Some("ext-mock-batch-decision".into()),
+                model: None,
+                items: vec![
+                    DecisionBatchItem {
+                        id: Some("dev-1".into()),
+                        state: serde_json::json!("temp=90"),
+                        questions: make_q(),
+                        images: vec![],
+                        temperature: None,
+                        score_readout: None,
+                        abstain_below: None,
+                        set_size: None,
+                    },
+                    DecisionBatchItem {
+                        id: Some("dev-2".into()),
+                        state: serde_json::json!("temp=95"),
+                        questions: make_q(),
+                        images: vec![],
+                        temperature: None,
+                        score_readout: None,
+                        abstain_below: None,
+                        set_size: None,
+                    },
+                ],
+                concurrency: Some(2),
+            }),
+        )
+        .await
+        .expect("batch decision must succeed")
+        .0
+        .data
+        .expect("batch data");
+        assert_eq!(batch_resp["total"], 2);
+        assert_eq!(batch_resp["succeeded"], 2);
+        assert_eq!(batch_resp["failed"], 0);
+        assert_eq!(batch_resp["results"][0]["id"], "dev-1");
+        assert_eq!(batch_resp["results"][1]["id"], "dev-2");
+        assert!(batch_resp["results"][0]["ok"].as_bool().unwrap());
+        assert!(
+            (batch_resp["results"][0]["answers"]["is_hot"]["certainty"]
+                .as_f64()
+                .unwrap()
+                - 0.84)
+                .abs()
+                < 1e-4
         );
     }
 

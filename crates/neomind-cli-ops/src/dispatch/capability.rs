@@ -52,9 +52,11 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
             _ => Mutating,
         },
         Command::Llm { llm_cmd } => match llm_cmd {
-            LlmCommand::List { .. } | LlmCommand::Get { .. } | LlmCommand::Models { .. } => {
-                ProvenReadOnly
-            }
+            LlmCommand::List { .. }
+            | LlmCommand::Get { .. }
+            | LlmCommand::Models { .. }
+            | LlmCommand::DecisionStatus { .. }
+            | LlmCommand::Decide { .. } => ProvenReadOnly,
             _ => Mutating,
         },
         Command::Extension { extension_cmd } => match extension_cmd {

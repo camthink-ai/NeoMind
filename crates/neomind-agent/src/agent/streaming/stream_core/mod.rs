@@ -246,13 +246,14 @@ pub async fn process_stream_events_with_safeguards(
     } else {
         user_message.clone()
     };
-    let (turn_context, continuation_note) = build_turn_context_and_sync_task_state(
+    let (mut turn_context, continuation_note) = build_turn_context_and_sync_task_state(
         &llm_interface,
         &internal_state,
         &effective_user_message,
         conversation_summary.clone(),
         summary_up_to_index,
         call_site_turn,
+        safeguards.synthetic_continuation,
     )
     .await;
 
@@ -266,8 +267,9 @@ pub async fn process_stream_events_with_safeguards(
         &user_message,
         conversation_summary.as_deref(),
         summary_up_to_index,
-        &turn_context,
+        &mut turn_context,
         continuation_note.as_deref(),
+        safeguards.synthetic_continuation,
     )
     .await
     {

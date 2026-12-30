@@ -118,7 +118,8 @@ pub(super) fn run_round_prep<'a>(
                         format_executed_summary(&recently_executed, &rt.recently_executed_commands);
 
                     is_generic_tool_followup = true;
-                    let (first_bullet, third_bullet) = if running_bg.is_empty() {
+                    let relevant_running_bg = rt.filter_turn_relevant_running_bg(&running_bg);
+                    let (first_bullet, third_bullet) = if relevant_running_bg.is_empty() {
                         (
                             "- If tools above already returned the data you need → give the final response NOW. Do NOT call them again.",
                             "- If the original goal is NOT yet verified end-to-end (expected data not returned, created resource not yet readable) → continue with the next tool call now — a plan alone is not a completed task.",
@@ -162,13 +163,16 @@ pub(super) fn run_round_prep<'a>(
                 };
 
                 if !bg_task_ids.is_empty() {
+                    is_generic_tool_followup = false;
                     let ids_joined = bg_task_ids.join(", ");
                     context_msg.push_str(&format!(
                         "\n\n[Background task(s) {} finished — full results are recorded in the tool messages above.]",
                         ids_joined
                     ));
                 }
-                if let Some(running_note) = format_running_bg_tasks_note(&running_bg, true) {
+                let relevant_running_bg = rt.filter_turn_relevant_running_bg(&running_bg);
+                if let Some(running_note) = format_running_bg_tasks_note(&relevant_running_bg, true) {
+                    is_generic_tool_followup = false;
                     context_msg.push_str(&running_note);
                 }
 
@@ -238,7 +242,9 @@ pub(super) fn run_round_prep<'a>(
                                 Summarize the results for the user. Reply in the same language as the user. Do NOT output any tool calls."
                             };
                             let mut fallback_prompt = fallback_base.to_string();
-                            if let Some(bg_note) = format_running_bg_tasks_note(&running_bg, false) {
+                            if let Some(bg_note) =
+                                format_running_bg_tasks_note(&relevant_running_bg, false)
+                            {
                                 fallback_prompt.push_str(&bg_note);
                             }
 
@@ -339,6 +345,8 @@ pub(super) fn run_round_prep<'a>(
                 };
 
                 rt.stream = Box::pin(round_stream);
+                rt.stream_start = std::time::Instant::now();
+                rt.timeout_warned = false;
                 rt.buffer = String::new();
                 rt.yielded_up_to = 0;
                 rt.last_loop_check_bytes = 0;

@@ -377,6 +377,8 @@ pub struct ConfirmRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     pub valid_until_ms: u64,
+    #[serde(default)]
+    pub issued_turn: u64,
 }
 
 /// Why a pending confirm was removed (emitted to the host/UI).
@@ -523,9 +525,19 @@ pub struct TaskState {
     /// malformed authorize — never silent downgrade).
     #[serde(skip)]
     pub pending_system_notes: Vec<String>,
+    /// Internal turn-scoped LLM directives (e.g. Pillar J confirmation unlock/deferral).
+    /// Injected into `to_prompt_section()` for the LLM only — NEVER emitted to UI `SystemNote`.
+    #[serde(skip)]
+    pub pending_llm_directives: Vec<String>,
     /// One-turn-TTL pending bulk-delete confirmation (behavior-based guardrail).
     #[serde(skip)]
     pub pending_bulk_delete: Option<PendingBulkDelete>,
+    /// Turn-bound semantic confirmation unlock minted by Pillar J (`confirm_sysone`).
+    #[serde(skip)]
+    pub semantic_bulk_confirm_turn: Option<(u64, String)>,
+    /// Cleared bulk-delete events queued by Pillar J to emit as `BulkDeleteConfirmCleared`.
+    #[serde(skip)]
+    pub pending_cleared_bulk_events: Vec<(String, String)>,
 }
 
 impl Default for TaskState {
@@ -542,7 +554,10 @@ impl Default for TaskState {
             pending_confirm_requests: Vec::new(),
             confirm_lifecycle_notices: Vec::new(),
             pending_system_notes: Vec::new(),
+            pending_llm_directives: Vec::new(),
             pending_bulk_delete: None,
+            semantic_bulk_confirm_turn: None,
+            pending_cleared_bulk_events: Vec::new(),
         }
     }
 }

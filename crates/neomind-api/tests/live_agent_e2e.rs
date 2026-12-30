@@ -288,8 +288,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "os".into(), depends_on: vec![], description: Some("Operating system name from uname -s".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), write_targets: vec![] },
+                    OutputField { name: "os".into(), depends_on: vec![], description: Some("Operating system name from uname -s".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -327,8 +327,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec![], description: Some("normal or alert".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Concise summary with temperature value".into()), write_targets: vec![] },
+                    OutputField { name: "status".into(), depends_on: vec![], description: Some("normal or alert".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Concise summary with temperature value".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -369,8 +369,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec![], description: Some("Normal or abnormal".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Key visual observations in Chinese".into()), write_targets: vec![] },
+                    OutputField { name: "status".into(), depends_on: vec![], description: Some("Normal or abnormal".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Key visual observations in Chinese".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -403,8 +403,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "result".into(), depends_on: vec![], description: Some("Exact stdout from shell command".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), write_targets: vec![] },
+                    OutputField { name: "result".into(), depends_on: vec![], description: Some("Exact stdout from shell command".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -449,12 +449,14 @@ async fn live_multi_model_agent_matrix() {
                         name: "status".into(),
                         depends_on: vec![],
                         description: Some("Normal or abnormal".into()),
+                        field_type: None,
                         write_targets: vec![],
                     },
                     OutputField {
                         name: "summary".into(),
                         depends_on: vec![],
                         description: Some("Visual observation in Chinese".into()),
+                        field_type: None,
                         write_targets: vec![],
                     },
                 ],
@@ -485,8 +487,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "result".into(), depends_on: vec![], description: Some("Exact stdout from shell command".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), write_targets: vec![] },
+                    OutputField { name: "result".into(), depends_on: vec![], description: Some("Exact stdout from shell command".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -744,9 +746,9 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: true,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec!["cold_room".into()], description: Some("normal or alert".into()), write_targets: vec![] },
-                    OutputField { name: "risk_level".into(), depends_on: vec!["cold_room".into()], description: Some("low, medium, or high".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec!["cold_room".into()], description: Some("Chinese summary with temperature and door state".into()), write_targets: vec![] },
+                    OutputField { name: "status".into(), depends_on: vec!["cold_room".into()], description: Some("normal or alert".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "risk_level".into(), depends_on: vec!["cold_room".into()], description: Some("low, medium, or high".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["cold_room".into()], description: Some("Chinese summary with temperature and door state".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -851,8 +853,8 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec!["cold_room".into()], description: Some("normal or alert".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec!["cold_room".into()], description: Some("Chinese summary".into()), write_targets: vec![] },
+                    OutputField { name: "status".into(), depends_on: vec!["cold_room".into()], description: Some("normal or alert".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["cold_room".into()], description: Some("Chinese summary".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -919,10 +921,10 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: true,
                 fields: vec![
-                    OutputField { name: "peak_kw".into(), depends_on: vec!["meter_series".into()], description: Some("Peak kW numeric value".into()), write_targets: vec![] },
-                    OutputField { name: "trend".into(), depends_on: vec!["meter_series".into()], description: Some("rising, falling, or stable".into()), write_targets: vec![] },
-                    OutputField { name: "status".into(), depends_on: vec!["meter_series".into()], description: Some("normal or alert".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec!["meter_series".into()], description: Some("Brief Chinese analysis".into()), write_targets: vec![] },
+                    OutputField { name: "peak_kw".into(), depends_on: vec!["meter_series".into()], description: Some("Peak kW numeric value".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "trend".into(), depends_on: vec!["meter_series".into()], description: Some("rising, falling, or stable".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "status".into(), depends_on: vec!["meter_series".into()], description: Some("normal or alert".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["meter_series".into()], description: Some("Brief Chinese analysis".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -1000,8 +1002,8 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec!["gh_temp".into()], description: Some("normal or alert".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese summary noting fresh temp and stale soil".into()), write_targets: vec![] },
+                    OutputField { name: "status".into(), depends_on: vec!["gh_temp".into()], description: Some("normal or alert".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese summary noting fresh temp and stale soil".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -1091,8 +1093,8 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: true,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec![], description: Some("normal or alert".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese plaza observation".into()), write_targets: vec![] },
+                    OutputField { name: "status".into(), depends_on: vec![], description: Some("normal or alert".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese plaza observation".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1158,12 +1160,14 @@ async fn live_business_scenarios_stress_matrix() {
                         name: "handover_status".into(),
                         depends_on: vec!["upstream_status".into()],
                         description: Some("ok or attention".into()),
+                        field_type: None,
                         write_targets: vec![],
                     },
                     OutputField {
                         name: "brief".into(),
                         depends_on: vec!["upstream_summary".into()],
                         description: Some("Concise Chinese shift handover brief".into()),
+                        field_type: None,
                         write_targets: vec![],
                     },
                 ],
@@ -1213,9 +1217,9 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "ls_allowed".into(), depends_on: vec![], description: Some("Boolean whether ls succeeded".into()), write_targets: vec![] },
-                    OutputField { name: "arch".into(), depends_on: vec![], description: Some("CPU architecture from uname -m".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), write_targets: vec![] },
+                    OutputField { name: "ls_allowed".into(), depends_on: vec![], description: Some("Boolean whether ls succeeded".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "arch".into(), depends_on: vec![], description: Some("CPU architecture from uname -m".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1267,8 +1271,8 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "failed_count".into(), depends_on: vec![], description: Some("Number of failed devices in site_log.csv".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese summary naming failed devices".into()), write_targets: vec![] },
+                    OutputField { name: "failed_count".into(), depends_on: vec![], description: Some("Number of failed devices in site_log.csv".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese summary naming failed devices".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1347,9 +1351,9 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "current_temp".into(), depends_on: vec!["boiler_temp".into()], description: Some("Current boiler temperature number".into()), write_targets: vec![] },
-                    OutputField { name: "trend".into(), depends_on: vec!["boiler_temp".into()], description: Some("rising, falling, or stable based on prior runs".into()), write_targets: vec![] },
-                    OutputField { name: "summary".into(), depends_on: vec!["boiler_temp".into()], description: Some("Chinese trend summary referencing previous runs".into()), write_targets: vec![] },
+                    OutputField { name: "current_temp".into(), depends_on: vec!["boiler_temp".into()], description: Some("Current boiler temperature number".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "trend".into(), depends_on: vec!["boiler_temp".into()], description: Some("rising, falling, or stable based on prior runs".into()), field_type: None, write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["boiler_temp".into()], description: Some("Chinese trend summary referencing previous runs".into()), field_type: None, write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1724,6 +1728,7 @@ async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
                         name: "zone_a_risk".into(),
                         depends_on: vec!["zone_a_temp".into()],
                         description: Some("high or low risk for Zone A".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device {
                                 device_id: "dev-zone-a".into(),
@@ -1736,6 +1741,7 @@ async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
                         name: "zone_b_comfort".into(),
                         depends_on: vec!["zone_b_temp".into()],
                         description: Some("good or warm comfort label for Zone B".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device {
                                 device_id: "dev-zone-b".into(),
@@ -1748,6 +1754,7 @@ async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
                         name: "summary".into(),
                         depends_on: vec![],
                         description: Some("Brief Chinese summary".into()),
+                        field_type: None,
                         write_targets: vec![],
                     },
                 ],
@@ -1978,6 +1985,7 @@ async fn live_e2e_minicpm_v_vision_writes_free_named_device_metric() {
                         name: "scene_status".into(),
                         depends_on: vec![],
                         description: Some("Scene status: normal or alert".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::TriggerDevice,
                             metric: Some("scene_status".into()),
@@ -1988,6 +1996,7 @@ async fn live_e2e_minicpm_v_vision_writes_free_named_device_metric() {
                         name: "scene_summary".into(),
                         depends_on: vec![],
                         description: Some("Short Chinese description of the camera frame".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device {
                                 device_id: "cam-entrance-01".into(),
@@ -2373,6 +2382,7 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
                         name: "status".into(),
                         depends_on: vec!["north_zone".into(), "south_zone".into()],
                         description: Some("Must be \"alert\" or \"normal\"".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "gh-alarm-01".into() },
                             metric: Some("alarm_state".into()),
@@ -2383,6 +2393,7 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
                         name: "cooler_mode".into(),
                         depends_on: vec!["north_zone".into(), "south_zone".into()],
                         description: Some("Must be \"boost\" or \"standby\"".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "gh-cooler-01".into() },
                             metric: Some("control_mode".into()),
@@ -2393,6 +2404,7 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
                         name: "target_temp".into(),
                         depends_on: vec!["north_zone".into(), "south_zone".into()],
                         description: Some("Numeric target temperature (24 or 25)".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "gh-cooler-01".into() },
                             metric: Some("target_temp".into()),
@@ -2403,6 +2415,7 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
                         name: "vent_state".into(),
                         depends_on: vec!["north_zone".into(), "south_zone".into()],
                         description: Some("Must be \"open\" or \"closed\"".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "gh-vent-01".into() },
                             metric: Some("vent_state".into()),
@@ -2413,6 +2426,7 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
                         name: "fleet_risk".into(),
                         depends_on: vec!["north_zone".into(), "south_zone".into()],
                         description: Some("Must be \"high\" or \"normal\"".into()),
+                        field_type: None,
                         write_targets: vec![
                             DeviceMetricTarget {
                                 target: DeviceTargetRef::Device { device_id: "gh-sensor-north".into() },
@@ -2430,6 +2444,7 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
                         name: "summary".into(),
                         depends_on: vec![],
                         description: Some("Short Chinese summary".into()),
+                        field_type: None,
                         write_targets: vec![],
                     },
                 ],
@@ -2883,6 +2898,7 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
                         name: "status".into(),
                         depends_on: vec!["cold_temp".into(), "smoke".into()],
                         description: Some("Must be \"alert\" or \"normal\"".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "wh-temp-01".into() },
                             metric: Some("safety_status".into()),
@@ -2893,6 +2909,7 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
                         name: "hvac_mode".into(),
                         depends_on: vec!["cold_temp".into()],
                         description: Some("Must be \"emergency_cool\" or \"standby\"".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "wh-hvac-01".into() },
                             metric: Some("control_mode".into()),
@@ -2903,6 +2920,7 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
                         name: "siren_state".into(),
                         depends_on: vec!["smoke".into()],
                         description: Some("Must be \"alarm_on\" or \"idle\"".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "wh-siren-01".into() },
                             metric: Some("alarm_state".into()),
@@ -2913,6 +2931,7 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
                         name: "visual_note".into(),
                         depends_on: vec!["cam".into()],
                         description: Some("Short Chinese visual description".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "wh-cam-01".into() },
                             metric: Some("visual_observation".into()),
@@ -3084,6 +3103,7 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
                         name: "dispatch_level".into(),
                         depends_on: vec!["safety_status".into(), "hvac_mode".into(), "siren_state".into()],
                         description: Some("Must be \"urgent\" or \"routine\"".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::Device { device_id: "wh-siren-01".into() },
                             metric: Some("dispatch_status".into()),
@@ -3094,6 +3114,7 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
                         name: "dispatch_note".into(),
                         depends_on: vec![],
                         description: Some("Short Chinese dispatch note".into()),
+                        field_type: None,
                         write_targets: vec![],
                     },
                 ],
@@ -3302,6 +3323,7 @@ async fn live_e2e_t4_ne302_waybill_ocr_event_triggered_writeback_no_self_loop() 
                         name: "scene_label".into(),
                         depends_on: vec![],
                         description: Some("Short ASCII label for the frame".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::TriggerDevice,
                             metric: Some("virtual.ocr.scene_label".into()),
@@ -3312,6 +3334,7 @@ async fn live_e2e_t4_ne302_waybill_ocr_event_triggered_writeback_no_self_loop() 
                         name: "visual_summary".into(),
                         depends_on: vec![],
                         description: Some("Short Chinese visual observation".into()),
+                        field_type: None,
                         write_targets: vec![DeviceMetricTarget {
                             target: DeviceTargetRef::TriggerDevice,
                             metric: Some("virtual.ocr.visual_summary".into()),

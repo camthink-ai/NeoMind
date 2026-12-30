@@ -89,7 +89,7 @@ pub struct LlamaServerConfig {
 /// Gives reasoning-first models an explicit transition signal when the thinking
 /// budget runs out so they emit the final answer directly instead of continuing
 /// to draft (and repeat) inside the content channel.
-pub const DEFAULT_REASONING_BUDGET_MESSAGE: &str = "Thinking budget reached. Stop drafting and output only the final answer directly in the user's language without repeating draft text.";
+pub const DEFAULT_REASONING_BUDGET_MESSAGE: &str = "Thinking budget reached. Stop drafting and output only the final answer directly without repeating draft text.";
 
 /// Default `--reasoning-budget` for builtin llama-server spawns.
 ///

@@ -7,6 +7,7 @@ pub mod feishu;
 pub mod mock;
 pub mod router;
 pub mod session_store;
+pub mod sysone_agent_router;
 #[cfg(feature = "telegram")]
 pub mod telegram;
 
@@ -114,6 +115,15 @@ impl ImBridgeRegistry {
 pub trait AgentRunner: Send + Sync {
     /// 创建一个新的底层 chat session，返回其 id（生产实现调 SessionManager::create_session_with_options）。
     async fn create_session(&self) -> anyhow::Result<String>;
+    /// Optional specialist-scoped session creation used by Pillar K (`im_agent_routing`).
+    /// Defaults to `create_session()` so existing implementations stay source-compatible.
+    async fn create_session_for_agent(
+        &self,
+        _agent_id: Option<&str>,
+        _role_prompt: Option<&str>,
+    ) -> anyhow::Result<String> {
+        self.create_session().await
+    }
     /// 处理一条消息，返回最终聚合回复文本（session 必须已由 create_session 建好）。
     async fn run(&self, session_id: &str, text: &str) -> anyhow::Result<String>;
     /// Best-effort snapshot of a session's in-memory history to storage.

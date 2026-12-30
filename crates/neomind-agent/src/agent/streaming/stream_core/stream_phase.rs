@@ -335,19 +335,16 @@ pub(super) fn run_stream_phase<'a>(
                                 rt.content_before_tools = before_tool.to_string();
                             }
 
-                            // Parse the JSON tool calls
+                            // Parse the JSON tool calls and discard trailing hallucinated
+                            // output only when at least one real tool call was parsed.
                             if let Ok((_, calls)) = parse_tool_calls(&tool_json)
-                                && !calls.is_empty() {
-                                    rt.tool_calls_detected = true;
-                                    rt.tool_calls.extend(calls);
-                                }
-
-                            // Discard remaining content after embedded tool calls.
-                            // Models often fabricate tool results after outputting JSON tool calls
-                            // in text — these hallucinated results should not be shown to the user.
-                            // The real results will come from actual tool execution.
-                            rt.buffer.clear();
-                            rt.yielded_up_to = 0;
+                                && !calls.is_empty()
+                            {
+                                rt.tool_calls_detected = true;
+                                rt.tool_calls.extend(calls);
+                                rt.buffer.clear();
+                                rt.yielded_up_to = 0;
+                            }
                         } else {
                             // No JSON tool calls detected - check for XML formats (<tool_calls> or <tool_call>)
                             if let Some((tool_start, _, close_tag)) = find_xml_tool_block_open(&rt.buffer) {
@@ -453,6 +450,38 @@ pub(super) fn run_stream_phase<'a>(
                         }
                     }
                     Err(e) => {
+                        let wall_clock_left =
+                            rt.turn_started_at.elapsed() < rt.turn_wall_clock_budget;
+                        let can_retry_transient_stream_err = rt.stream_error_retries == 0
+                            && rt.yielded_up_to == 0
+                            && !rt.tool_calls_detected
+                            && !rt.all_round_tool_results.is_empty()
+                            && rt.tool_iteration_count < rt.effective_max_tool_iterations()
+                            && wall_clock_left;
+                        if can_retry_transient_stream_err {
+                            rt.stream_error_retries += 1;
+                            tracing::warn!(
+                                round = rt.tool_iteration_count + 1,
+                                error = %e,
+                                "Transient mid-turn stream error before any content yielded — retrying round once"
+                            );
+                            yield PhaseItem::Event(AgentEvent::progress(
+                                "Retrying after transient stream interruption...".to_string(),
+                                "executing",
+                                0,
+                            ));
+                            if rt.has_thinking {
+                                yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                            }
+                            rt.stream = Box::pin(futures::stream::empty());
+                            rt.buffer.clear();
+                            rt.content_before_tools.clear();
+                            rt.thinking_content.clear();
+                            rt.yielded_up_to = 0;
+                            rt.tool_iteration_count += 1;
+                            yield PhaseItem::Done(StreamPhaseOutcome::ContinueLoop);
+                            return;
+                        }
                         tracing::error!("Stream error: {}", e);
                         rt.stream_aborted_on_error = true;
                         yield PhaseItem::Event(AgentEvent::error(format!("Stream error: {}", e)));
@@ -579,9 +608,12 @@ pub(super) fn run_stream_phase<'a>(
             {
                 rt.incomplete_tool_json = true;
             }
+            let unyielded_incomplete_tail = !rt.tool_calls_detected
+                && rt.yielded_up_to == 0
+                && is_incomplete_tool_tail(&rt.buffer);
             if let Some(super::super::turn_policy::NextAction::RecoverTruncated { directive }) =
                 super::super::turn_policy::decide_truncation_recovery(
-                    saw_finish_length,
+                    saw_finish_length || unyielded_incomplete_tail,
                     rt.tool_calls_detected,
                     rt.yielded_up_to,
                     rt.buffer.trim().chars().count(),

@@ -1,0 +1,97 @@
+[
+  {"id": "sr-col-001", "lang": "zh", "group": "colloquial", "query": "帮我安排个值班小助手，每天早上八点自己扫一遍车间有没有异常", "expected": ["agent-management"]},
+  {"id": "sr-col-002", "lang": "zh", "group": "colloquial", "query": "那个夜里自动跑巡查的小家伙最近怎么不动了？先让它停两天", "expected": ["agent-management"]},
+  {"id": "sr-col-003", "lang": "zh", "group": "colloquial", "query": "有没有办法让系统自己定时复盘一次能耗然后出份小结", "expected": ["agent-management"]},
+  {"id": "sr-col-004", "lang": "en", "group": "colloquial", "query": "Set up a background helper that wakes up every hour and checks for weird readings.", "expected": ["agent-management"]},
+  {"id": "sr-col-005", "lang": "en", "group": "colloquial", "query": "Why did my overnight patrol bot stop reporting this morning?", "expected": ["agent-management"]},
+
+  {"id": "sr-col-006", "lang": "zh", "group": "colloquial", "query": "我想把隔壁大楼那套独立消息中间件的实时流接进来", "expected": ["connector-management"]},
+  {"id": "sr-col-007", "lang": "zh", "group": "colloquial", "query": "第三方仓库传过来的通道老是握手断掉，帮我看看配置对不对", "expected": ["connector-management"]},
+  {"id": "sr-col-008", "lang": "zh", "group": "colloquial", "query": "外部那个订阅口是不是又连不上了？帮我试一下能不能通", "expected": ["connector-management"]},
+  {"id": "sr-col-009", "lang": "en", "group": "colloquial", "query": "Bridge data in from our vendor's remote pub-sub server.", "expected": ["connector-management"]},
+  {"id": "sr-col-010", "lang": "en", "group": "colloquial", "query": "The upstream broker link keeps flapping every few minutes, can you check it?", "expected": ["connector-management"]},
+
+  {"id": "sr-col-011", "lang": "zh", "group": "colloquial", "query": "我想给老板做一页能一眼看完冷链状况的大屏", "expected": ["dashboard-management"]},
+  {"id": "sr-col-012", "lang": "zh", "group": "colloquial", "query": "把咱们现在能打开的监控页面都给我翻出来看看", "expected": ["dashboard-management"]},
+  {"id": "sr-col-013", "lang": "zh", "group": "colloquial", "query": "登录进来以后我想先看到二号厂房那个总览页", "expected": ["dashboard-management"]},
+  {"id": "sr-col-014", "lang": "en", "group": "colloquial", "query": "Build a fresh control-room overview page for the east wing.", "expected": ["dashboard-management"]},
+  {"id": "sr-col-015", "lang": "en", "group": "colloquial", "query": "Clean up that old messy screen we used during last month's demo.", "expected": ["dashboard-management"]},
+
+  {"id": "sr-col-016", "lang": "zh", "group": "colloquial", "query": "厂里采集到的读数能不能顺手往总部的云接口同步一份？", "expected": ["data-push-management"]},
+  {"id": "sr-col-017", "lang": "zh", "group": "colloquial", "query": "往 BI 系统吐数据的那个出口好像卡住了，查一下最近有没有丢包", "expected": ["data-push-management"]},
+  {"id": "sr-col-018", "lang": "zh", "group": "colloquial", "query": "先别往外边那个分析平台传读数了，等对方维护完再开", "expected": ["data-push-management"]},
+  {"id": "sr-col-019", "lang": "en", "group": "colloquial", "query": "Forward every new reading out to our cloud analytics endpoint automatically.", "expected": ["data-push-management"]},
+  {"id": "sr-col-020", "lang": "en", "group": "colloquial", "query": "Is the outbound stream to the finance server still failing with 502?", "expected": ["data-push-management"]},
+
+  {"id": "sr-col-021", "lang": "zh", "group": "colloquial", "query": "仓库新装了个测冷气的探头，帮我把它录进平台里", "expected": ["device-onboarding"]},
+  {"id": "sr-col-022", "lang": "zh", "group": "colloquial", "query": "现在现场一共挂了多少硬件？哪几个掉线没说话了", "expected": ["device-onboarding"]},
+  {"id": "sr-col-023", "lang": "zh", "group": "colloquial", "query": "我要做演示，手头没实物，能不能先造个假的电表来模拟数据？", "expected": ["device-onboarding"]},
+  {"id": "sr-col-024", "lang": "en", "group": "colloquial", "query": "We just mounted a new smart meter in bay 4—bring it into NeoMind.", "expected": ["device-onboarding"]},
+  {"id": "sr-col-025", "lang": "en", "group": "colloquial", "query": "Which physical units in the plant haven't phoned home recently?", "expected": ["device-onboarding"]},
+
+  {"id": "sr-col-026", "lang": "zh", "group": "colloquial", "query": "现有功能不支持我们厂里那台老式 PLC，我想自己写个驱动包接上去", "expected": ["extension-development"]},
+  {"id": "sr-col-027", "lang": "zh", "group": "colloquial", "query": "怎么从零撸一个能打进 NeoMind 的后端能力模块？", "expected": ["extension-development"]},
+  {"id": "sr-col-028", "lang": "zh", "group": "colloquial", "query": "我想把图像识别算法封成一个独立安装包让平台加载，代码结构怎么写？", "expected": ["extension-development"]},
+  {"id": "sr-col-029", "lang": "en", "group": "colloquial", "query": "I want to build an add-on from scratch that speaks our proprietary serial protocol.", "expected": ["extension-development"]},
+  {"id": "sr-col-030", "lang": "en", "group": "colloquial", "query": "Show me the boilerplate code needed to author a third-party capability package.", "expected": ["extension-development"]},
+
+  {"id": "sr-col-031", "lang": "zh", "group": "colloquial", "query": "刚才那个天气插件好像卡死了，帮我重新拉起来一下", "expected": ["extension-management"]},
+  {"id": "sr-col-032", "lang": "zh", "group": "colloquial", "query": "平台里目前装了哪些外挂能力包？都在跑着吗？", "expected": ["extension-management"]},
+  {"id": "sr-col-033", "lang": "zh", "group": "colloquial", "query": "把测试期装的那个废弃插件清掉，别占地方了", "expected": ["extension-management"]},
+  {"id": "sr-col-034", "lang": "en", "group": "colloquial", "query": "Kick the weather add-on so it reloads its fresh config.", "expected": ["extension-management"]},
+  {"id": "sr-col-035", "lang": "en", "group": "colloquial", "query": "Turn off the camera detector bundle we installed last week.", "expected": ["extension-management"]},
+
+  {"id": "sr-col-036", "lang": "zh", "group": "colloquial", "query": "这台小盒子是不是内存快爆了？怎么感觉风扇狂转卡得很", "expected": ["host-ops"]},
+  {"id": "sr-col-037", "lang": "zh", "group": "colloquial", "query": "帮我瞅一眼硬盘还剩几个 G，是不是日志把盘塞满了", "expected": ["host-ops"]},
+  {"id": "sr-col-038", "lang": "zh", "group": "colloquial", "query": "查一下到底谁霸占着 1883 端口导致起不来", "expected": ["host-ops"]},
+  {"id": "sr-col-039", "lang": "en", "group": "colloquial", "query": "The edge box feels sluggish—check if something is eating all the RAM.", "expected": ["host-ops"]},
+  {"id": "sr-col-040", "lang": "en", "group": "colloquial", "query": "Why did we run out of space on the root partition?", "expected": ["host-ops"]},
+
+  {"id": "sr-col-041", "lang": "zh", "group": "colloquial", "query": "现在跟我聊天的这个大脑是本地跑的还是调云端接口的？", "expected": ["llm-management"]},
+  {"id": "sr-col-042", "lang": "zh", "group": "colloquial", "query": "回答太慢了，能不能切到另一个更快的推理服务上去？", "expected": ["llm-management"]},
+  {"id": "sr-col-043", "lang": "zh", "group": "colloquial", "query": "我新起了一个局域网推理机，帮我把 AI 后台指过去", "expected": ["llm-management"]},
+  {"id": "sr-col-044", "lang": "en", "group": "colloquial", "query": "Point the assistant at my faster local model server instead.", "expected": ["llm-management"]},
+  {"id": "sr-col-045", "lang": "en", "group": "colloquial", "query": "Verify whether the configured AI brain endpoint is responding.", "expected": ["llm-management"]},
+
+  {"id": "sr-col-046", "lang": "zh", "group": "colloquial", "query": "出事了怎么没人通知我？帮我把预警接到工作群机器人上", "expected": ["message-management"]},
+  {"id": "sr-col-047", "lang": "zh", "group": "colloquial", "query": "今天有没有积压着没看的重要提醒？帮我清成已读", "expected": ["message-management"]},
+  {"id": "sr-col-048", "lang": "zh", "group": "colloquial", "query": "发一条试探消息到运维群，看下报警喇叭响不响", "expected": ["message-management"]},
+  {"id": "sr-col-049", "lang": "en", "group": "colloquial", "query": "Ping our on-call team chat so we know alerts actually get delivered.", "expected": ["message-management"]},
+  {"id": "sr-col-050", "lang": "en", "group": "colloquial", "query": "Clear out my inbox of unread warning popups from last night.", "expected": ["message-management"]},
+
+  {"id": "sr-col-051", "lang": "zh", "group": "colloquial", "query": "库房要是太热就赶紧叫人，别等冻肉化了才发现", "expected": ["rule-management"]},
+  {"id": "sr-col-052", "lang": "zh", "group": "colloquial", "query": "昨晚那个门没关好的提醒老是狂发，能不能把门槛放宽一点？", "expected": ["rule-management"]},
+  {"id": "sr-col-053", "lang": "zh", "group": "colloquial", "query": "湿度一高就自动把排风扇打开，帮我设一下这个联动", "expected": ["rule-management"]},
+  {"id": "sr-col-054", "lang": "en", "group": "colloquial", "query": "If the freezer warms past minus 10, wake someone up immediately.", "expected": ["rule-management"]},
+  {"id": "sr-col-055", "lang": "en", "group": "colloquial", "query": "Why didn't it yell at us when the boiler spiked yesterday?", "expected": ["rule-management"]},
+
+  {"id": "sr-col-056", "lang": "zh", "group": "colloquial", "query": "界面上显示的时间全比北京时间慢八小时，帮我改过来", "expected": ["settings-management"]},
+  {"id": "sr-col-057", "lang": "zh", "group": "colloquial", "query": "历史曲线太占地方了，能不能只留最近半个月的？", "expected": ["settings-management"]},
+  {"id": "sr-col-058", "lang": "zh", "group": "colloquial", "query": "想把整个平台的显示语言改成英文，在哪调？", "expected": ["settings-management"]},
+  {"id": "sr-col-059", "lang": "en", "group": "colloquial", "query": "All timestamps look shifted by 8 hours—fix the clock zone globally.", "expected": ["settings-management"]},
+  {"id": "sr-col-060", "lang": "en", "group": "colloquial", "query": "Stop keeping raw history forever; cap it at one month.", "expected": ["settings-management"]},
+
+  {"id": "sr-col-061", "lang": "zh", "group": "colloquial", "query": "咱们这套系统现在跑的是哪个发行版，稳定不？", "expected": ["system-info"]},
+  {"id": "sr-col-062", "lang": "zh", "group": "colloquial", "query": "给我一个一眼看懂平台全貌的体检清单：多少东西在跑", "expected": ["system-info"]},
+  {"id": "sr-col-063", "lang": "zh", "group": "colloquial", "query": "刚升级完，确认一下软件版本号是不是最新的", "expected": ["system-info"]},
+  {"id": "sr-col-064", "lang": "en", "group": "colloquial", "query": "Give me a quick pulse check on how the whole NeoMind instance is doing.", "expected": ["system-info"]},
+  {"id": "sr-col-065", "lang": "en", "group": "colloquial", "query": "Which release build is currently deployed here?", "expected": ["system-info"]},
+
+  {"id": "sr-col-066", "lang": "zh", "group": "colloquial", "query": "设备吐上来的原始包是一串十六进制，能不能先洗成正常数值再入库？", "expected": ["transform-management"]},
+  {"id": "sr-col-067", "lang": "zh", "group": "colloquial", "query": "美国那边要看华氏度，但探头只报摄氏度，中间做个换算", "expected": ["transform-management"]},
+  {"id": "sr-col-068", "lang": "zh", "group": "colloquial", "query": "帮我把两个电压电流字段乘一下直接算出功率字段", "expected": ["transform-management"]},
+  {"id": "sr-col-069", "lang": "en", "group": "colloquial", "query": "Massaging incoming raw JSON payloads to drop noisy fields before storage.", "expected": ["transform-management"]},
+  {"id": "sr-col-070", "lang": "en", "group": "colloquial", "query": "Divide the raw counter value by 100 on the fly as data arrives.", "expected": ["transform-management"]},
+
+  {"id": "sr-col-071", "lang": "zh", "group": "colloquial", "query": "内置的折线图不够炫，我想自己敲代码画个车间平面热力图小方块", "expected": ["widget-development"]},
+  {"id": "sr-col-072", "lang": "zh", "group": "colloquial", "query": "怎么用前端代码定制一种全新的可视化卡片？", "expected": ["widget-development"]},
+  {"id": "sr-col-073", "lang": "zh", "group": "colloquial", "query": "我要写一个能交互旋转的 3D 储罐液位组件放到大屏组件库里", "expected": ["widget-development"]},
+  {"id": "sr-col-074", "lang": "en", "group": "colloquial", "query": "None of the built-in charts fit—let me code a bespoke floor-plan tile.", "expected": ["widget-development"]},
+  {"id": "sr-col-075", "lang": "en", "group": "colloquial", "query": "Where do I define the props and build manifest for a brand-new UI card type?", "expected": ["widget-development"]},
+
+  {"id": "sr-col-076", "lang": "zh", "group": "colloquial", "query": "在首页右边那块空位上再贴一张湿度波动曲线", "expected": ["widget-management"]},
+  {"id": "sr-col-077", "lang": "zh", "group": "colloquial", "query": "大屏左上角那个数字卡片字太小了，帮我拉宽两格", "expected": ["widget-management"]},
+  {"id": "sr-col-078", "lang": "zh", "group": "colloquial", "query": "把画面上那个没绑定数据源的空图表拿掉", "expected": ["widget-management"]},
+  {"id": "sr-col-079", "lang": "en", "group": "colloquial", "query": "Drop a voltage gauge into the empty slot at the bottom of the screen.", "expected": ["widget-management"]},
+  {"id": "sr-col-080", "lang": "en", "group": "colloquial", "query": "Swap the gauge on the main page so it reads from chiller-02 instead.", "expected": ["widget-management"]}
+]

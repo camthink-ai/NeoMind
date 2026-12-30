@@ -1,0 +1,97 @@
+[
+  {"id": "sr-dir-001", "lang": "zh", "group": "direct", "query": "创建一个定时执行的 AI 代理，每小时巡检冷库温度并发送汇总", "expected": ["agent-management"]},
+  {"id": "sr-dir-002", "lang": "zh", "group": "direct", "query": "暂停名为 nightly-patrol 的 AI agent", "expected": ["agent-management"]},
+  {"id": "sr-dir-003", "lang": "zh", "group": "direct", "query": "查看所有已创建的自动化代理执行历史和最近一次运行状态", "expected": ["agent-management"]},
+  {"id": "sr-dir-004", "lang": "en", "group": "direct", "query": "Create an autonomous AI agent scheduled every 15 minutes to check pump anomalies.", "expected": ["agent-management"]},
+  {"id": "sr-dir-005", "lang": "en", "group": "direct", "query": "Delete the idle AI agent weekly-digest-bot and show remaining agents.", "expected": ["agent-management"]},
+
+  {"id": "sr-dir-006", "lang": "zh", "group": "direct", "query": "新增一个外部 MQTT broker 连接器，地址是 mqtt://10.0.0.12:1883", "expected": ["connector-management"]},
+  {"id": "sr-dir-007", "lang": "zh", "group": "direct", "query": "测试连接器 external-broker-prod 的连通性并查看订阅主题", "expected": ["connector-management"]},
+  {"id": "sr-dir-008", "lang": "zh", "group": "direct", "query": "列出当前所有外部连接器，禁用那个一直报 TLS 错误的", "expected": ["connector-management"]},
+  {"id": "sr-dir-009", "lang": "en", "group": "direct", "query": "Configure an external MQTT connector with client cert authentication.", "expected": ["connector-management"]},
+  {"id": "sr-dir-010", "lang": "en", "group": "direct", "query": "Show all active MQTT broker connectors and check their connection status.", "expected": ["connector-management"]},
+
+  {"id": "sr-dir-011", "lang": "zh", "group": "direct", "query": "新建一个名为冷库总览的监控仪表盘，采用 12 列网格布局", "expected": ["dashboard-management"]},
+  {"id": "sr-dir-012", "lang": "zh", "group": "direct", "query": "列出系统里所有的 dashboard 并查看 warehouse-main 的详情", "expected": ["dashboard-management"]},
+  {"id": "sr-dir-013", "lang": "zh", "group": "direct", "query": "把仪表盘 factory-v1 设为默认首页大屏", "expected": ["dashboard-management"]},
+  {"id": "sr-dir-014", "lang": "en", "group": "direct", "query": "Create a new monitoring dashboard called energy-overview.", "expected": ["dashboard-management"]},
+  {"id": "sr-dir-015", "lang": "en", "group": "direct", "query": "Delete the unused dashboard temp-draft-2024.", "expected": ["dashboard-management"]},
+
+  {"id": "sr-dir-016", "lang": "zh", "group": "direct", "query": "新建一个数据推送目标，把冷库遥测实时 POST 到外部 HTTP API", "expected": ["data-push-management"]},
+  {"id": "sr-dir-017", "lang": "zh", "group": "direct", "query": "查看所有已配置的 data push 推送任务和最近失败记录", "expected": ["data-push-management"]},
+  {"id": "sr-dir-018", "lang": "zh", "group": "direct", "query": "暂停向 ERP 接口转发数据的那个推送规则", "expected": ["data-push-management"]},
+  {"id": "sr-dir-019", "lang": "en", "group": "direct", "query": "Set up a data push destination to stream device telemetry to our webhook URL.", "expected": ["data-push-management"]},
+  {"id": "sr-dir-020", "lang": "en", "group": "direct", "query": "List all configured data push targets and test delivery for erp-sync.", "expected": ["data-push-management"]},
+
+  {"id": "sr-dir-021", "lang": "zh", "group": "direct", "query": "帮我接入一台新的温湿度传感器 coldroom-04 并注册设备类型", "expected": ["device-onboarding"]},
+  {"id": "sr-dir-022", "lang": "zh", "group": "direct", "query": "列出当前所有已注册的设备并查看哪些处于离线状态", "expected": ["device-onboarding"]},
+  {"id": "sr-dir-023", "lang": "zh", "group": "direct", "query": "创建一个虚拟气象站设备并配置它的遥测指标 schema", "expected": ["device-onboarding"]},
+  {"id": "sr-dir-024", "lang": "en", "group": "direct", "query": "Onboard a new MQTT temperature sensor named warehouse-b2.", "expected": ["device-onboarding"]},
+  {"id": "sr-dir-025", "lang": "en", "group": "direct", "query": "Register a device type for Modbus power meters with voltage and current metrics.", "expected": ["device-onboarding"]},
+
+  {"id": "sr-dir-026", "lang": "zh", "group": "direct", "query": "帮我用 Rust SDK 开发一个新的 .nep 扩展插件，用来采集串口读数", "expected": ["extension-development"]},
+  {"id": "sr-dir-027", "lang": "zh", "group": "direct", "query": "说明 NeoMind 扩展 SDK 的 manifest.json 字段规范和编译打包命令", "expected": ["extension-development"]},
+  {"id": "sr-dir-028", "lang": "zh", "group": "direct", "query": "编写自定义扩展的命令处理器并注册前端面板入口", "expected": ["extension-development"]},
+  {"id": "sr-dir-029", "lang": "en", "group": "direct", "query": "Guide me through scaffolding and building a custom .nep extension using the SDK.", "expected": ["extension-development"]},
+  {"id": "sr-dir-030", "lang": "en", "group": "direct", "query": "How do I implement the Extension trait and export metrics in a new NeoMind plugin?", "expected": ["extension-development"]},
+
+  {"id": "sr-dir-031", "lang": "zh", "group": "direct", "query": "列出所有已安装的扩展及其当前运行状态", "expected": ["extension-management"]},
+  {"id": "sr-dir-032", "lang": "zh", "group": "direct", "query": "重新加载 weather-ext 扩展并查看它是否启动成功", "expected": ["extension-management"]},
+  {"id": "sr-dir-033", "lang": "zh", "group": "direct", "query": "卸载不再使用的旧扩展 modbus-legacy-ext", "expected": ["extension-management"]},
+  {"id": "sr-dir-034", "lang": "en", "group": "direct", "query": "Install the extension package from /tmp/yolo-detector.nep.", "expected": ["extension-management"]},
+  {"id": "sr-dir-035", "lang": "en", "group": "direct", "query": "Disable and stop the running extension video-analytics.", "expected": ["extension-management"]},
+
+  {"id": "sr-dir-036", "lang": "zh", "group": "direct", "query": "查看这台边缘主机的 CPU、内存、磁盘空间和运行时长", "expected": ["host-ops"]},
+  {"id": "sr-dir-037", "lang": "zh", "group": "direct", "query": "检查服务器上 9375 和 1883 端口的监听状态及进程信息", "expected": ["host-ops"]},
+  {"id": "sr-dir-038", "lang": "zh", "group": "direct", "query": "排查主机磁盘快满了，看下是哪个目录占用了最多空间", "expected": ["host-ops"]},
+  {"id": "sr-dir-039", "lang": "en", "group": "direct", "query": "Check CPU load average, free RAM, and disk utilization on the host machine.", "expected": ["host-ops"]},
+  {"id": "sr-dir-040", "lang": "en", "group": "direct", "query": "Inspect host network interfaces and verify if port 1883 is listening.", "expected": ["host-ops"]},
+
+  {"id": "sr-dir-041", "lang": "zh", "group": "direct", "query": "查看当前配置的 LLM 模型后端列表和默认激活模型", "expected": ["llm-management"]},
+  {"id": "sr-dir-042", "lang": "zh", "group": "direct", "query": "新增一个本地 llama.cpp LLM 后端实例，地址 http://127.0.0.1:29375", "expected": ["llm-management"]},
+  {"id": "sr-dir-043", "lang": "zh", "group": "direct", "query": "把系统默认聊天模型切换到 deepseek-v3 并测试连通性", "expected": ["llm-management"]},
+  {"id": "sr-dir-044", "lang": "en", "group": "direct", "query": "Switch the active LLM backend to the local Qwen2.5 instance.", "expected": ["llm-management"]},
+  {"id": "sr-dir-045", "lang": "en", "group": "direct", "query": "Register an OpenAI-compatible LLM provider and run a health probe.", "expected": ["llm-management"]},
+
+  {"id": "sr-dir-046", "lang": "zh", "group": "direct", "query": "配置一个飞书通知通道，用来接收高温告警消息", "expected": ["message-management"]},
+  {"id": "sr-dir-047", "lang": "zh", "group": "direct", "query": "列出最近 10 条未读告警消息并把 alert-102 标记已读", "expected": ["message-management"]},
+  {"id": "sr-dir-048", "lang": "zh", "group": "direct", "query": "测试 webhook-ops 通知通道是否能够正常发出测试消息", "expected": ["message-management"]},
+  {"id": "sr-dir-049", "lang": "en", "group": "direct", "query": "Create a Telegram notification channel for critical device alerts.", "expected": ["message-management"]},
+  {"id": "sr-dir-050", "lang": "en", "group": "direct", "query": "Show all unread system messages and acknowledge alert-55.", "expected": ["message-management"]},
+
+  {"id": "sr-dir-051", "lang": "zh", "group": "direct", "query": "创建一个告警规则：coldroom-01 温度超过 8 度持续 5 分钟就通知", "expected": ["rule-management"]},
+  {"id": "sr-dir-052", "lang": "zh", "group": "direct", "query": "把规则 HighTempAlert 的阈值从 65 度修改为 60 度并保持启用", "expected": ["rule-management"]},
+  {"id": "sr-dir-053", "lang": "zh", "group": "direct", "query": "查看昨晚告警规则 DoorOpenAlert 的触发历史和解释记录", "expected": ["rule-management"]},
+  {"id": "sr-dir-054", "lang": "en", "group": "direct", "query": "Create an automation rule that turns on fan-02 when humidity exceeds 80%.", "expected": ["rule-management"]},
+  {"id": "sr-dir-055", "lang": "en", "group": "direct", "query": "Disable rule TestAlert-03 and list all currently active rules.", "expected": ["rule-management"]},
+
+  {"id": "sr-dir-056", "lang": "zh", "group": "direct", "query": "把系统全局时区修改为 Asia/Shanghai", "expected": ["settings-management"]},
+  {"id": "sr-dir-057", "lang": "zh", "group": "direct", "query": "修改全局数据保留策略为 30 天并开启自动备份", "expected": ["settings-management"]},
+  {"id": "sr-dir-058", "lang": "zh", "group": "direct", "query": "查看当前系统设置项里的 MQTT 端口和界面语言配置", "expected": ["settings-management"]},
+  {"id": "sr-dir-059", "lang": "en", "group": "direct", "query": "Update NeoMind global telemetry retention setting to 90 days.", "expected": ["settings-management"]},
+  {"id": "sr-dir-060", "lang": "en", "group": "direct", "query": "Show current system settings including timezone and backup schedule.", "expected": ["settings-management"]},
+
+  {"id": "sr-dir-061", "lang": "zh", "group": "direct", "query": "查看当前 NeoMind 服务版本号、构建时间和整体健康状态", "expected": ["system-info"]},
+  {"id": "sr-dir-062", "lang": "zh", "group": "direct", "query": "汇总当前系统全局概览：设备总数、规则数、活跃会话数", "expected": ["system-info"]},
+  {"id": "sr-dir-063", "lang": "zh", "group": "direct", "query": "检查 NeoMind 系统核心服务是否处于健康运行状态", "expected": ["system-info"]},
+  {"id": "sr-dir-064", "lang": "en", "group": "direct", "query": "Show NeoMind version, uptime, and overall system overview.", "expected": ["system-info"]},
+  {"id": "sr-dir-065", "lang": "en", "group": "direct", "query": "Run a system health summary showing counts of devices, rules, and agents.", "expected": ["system-info"]},
+
+  {"id": "sr-dir-066", "lang": "zh", "group": "direct", "query": "新建一个 JS 数据转换 Transform，把摄氏度字段 temp_c 转成华氏度 temp_f", "expected": ["transform-management"]},
+  {"id": "sr-dir-067", "lang": "zh", "group": "direct", "query": "测试运行 transform parse-modbus-hex 并检查输出 JSON 结构", "expected": ["transform-management"]},
+  {"id": "sr-dir-068", "lang": "zh", "group": "direct", "query": "列出所有自定义数据转换脚本并禁用旧版本 v1-decoder", "expected": ["transform-management"]},
+  {"id": "sr-dir-069", "lang": "en", "group": "direct", "query": "Write a JavaScript transform to convert raw ADC voltage into PSI pressure.", "expected": ["transform-management"]},
+  {"id": "sr-dir-070", "lang": "en", "group": "direct", "query": "List all telemetry transforms and test-run humidity-normalizer with sample input.", "expected": ["transform-management"]},
+
+  {"id": "sr-dir-071", "lang": "zh", "group": "direct", "query": "开发一个自定义的仪表盘 React Widget 组件，支持显示双轴温度湿度曲线", "expected": ["widget-development"]},
+  {"id": "sr-dir-072", "lang": "zh", "group": "direct", "query": "解释自定义 widget 的 manifest 配置和组件注册规范", "expected": ["widget-development"]},
+  {"id": "sr-dir-073", "lang": "zh", "group": "direct", "query": "写一个自定义前端小组件，把设备在线状态渲染成红绿灯矩阵", "expected": ["widget-development"]},
+  {"id": "sr-dir-074", "lang": "en", "group": "direct", "query": "How do I develop and register a custom NeoMind dashboard widget component?", "expected": ["widget-development"]},
+  {"id": "sr-dir-075", "lang": "en", "group": "direct", "query": "Create the source code and schema for a custom gauge widget.", "expected": ["widget-development"]},
+
+  {"id": "sr-dir-076", "lang": "zh", "group": "direct", "query": "往冷库大屏仪表盘里添加一个折线图 widget 绑定 coldroom-01 温度", "expected": ["widget-management"]},
+  {"id": "sr-dir-077", "lang": "zh", "group": "direct", "query": "列出仪表盘 main-ops 上的所有组件并调整卡片位置大小", "expected": ["widget-management"]},
+  {"id": "sr-dir-078", "lang": "zh", "group": "direct", "query": "删掉仪表盘 test-board 上那个重复添加的压力表组件", "expected": ["widget-management"]},
+  {"id": "sr-dir-079", "lang": "en", "group": "direct", "query": "Add a KPI card widget displaying pump-A power usage to dashboard energy-main.", "expected": ["widget-management"]},
+  {"id": "sr-dir-080", "lang": "en", "group": "direct", "query": "Move and resize the temperature chart widget on warehouse-overview.", "expected": ["widget-management"]}
+]

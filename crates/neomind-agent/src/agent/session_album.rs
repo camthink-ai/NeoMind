@@ -306,11 +306,12 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                     }
                 }
             }
-            // 2. Durable `/api/images/...` outputs from `image_edit` tool calls
+            // 2. Durable `/api/images/...` outputs from `image_edit` (and one-step
+            //    annotated `vision(locate=..., annotate=true)`) tool calls
             //    (covers in-memory history before attachments are hydrated).
             if let Some(calls) = msg.tool_calls.as_ref() {
                 for tc in calls {
-                    if tc.name != "image_edit" {
+                    if tc.name != "image_edit" && tc.name != "vision" {
                         continue;
                     }
                     if let Some(res) = tc.result.as_ref() {
@@ -321,12 +322,27 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                             other => Some(other.clone()),
                         };
                         if let Some(val) = parsed {
+                            let is_annotated_vision = tc.name == "vision"
+                                && (val.get("annotated").and_then(|v| v.as_bool()) == Some(true)
+                                    || val
+                                        .get("data")
+                                        .and_then(|d| d.get("annotated"))
+                                        .and_then(|v| v.as_bool())
+                                        == Some(true));
+                            if tc.name == "vision" && !is_annotated_vision {
+                                continue;
+                            }
                             let url = val
                                 .get("url")
                                 .or_else(|| val.get("data").and_then(|d| d.get("url")))
                                 .and_then(|v| v.as_str());
                             if let Some(url) = url {
-                                push_path(url, None, Some("edited image".into()), true);
+                                let label = if is_annotated_vision {
+                                    "annotated image"
+                                } else {
+                                    "edited image"
+                                };
+                                push_path(url, None, Some(label.into()), true);
                             }
                         }
                     }
@@ -356,7 +372,14 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                 if is_failed {
                     continue;
                 }
-                if tool_name == Some("image_edit") {
+                let is_annotated_vision = tool_name == Some("vision")
+                    && (val.get("annotated").and_then(|v| v.as_bool()) == Some(true)
+                        || val
+                            .get("data")
+                            .and_then(|d| d.get("annotated"))
+                            .and_then(|v| v.as_bool())
+                            == Some(true));
+                if tool_name == Some("image_edit") || is_annotated_vision {
                     if let Some(src) = val
                         .get("source_image")
                         .or_else(|| val.get("data").and_then(|d| d.get("source_image")))
@@ -374,7 +397,12 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                         .or_else(|| val.get("data").and_then(|d| d.get("url")))
                         .and_then(|v| v.as_str())
                     {
-                        push_path(url, None, Some("edited image".into()), true);
+                        let label = if is_annotated_vision {
+                            "annotated image"
+                        } else {
+                            "edited image"
+                        };
+                        push_path(url, None, Some(label.into()), true);
                     }
                 } else {
                     let mut found = Vec::new();
@@ -781,5 +809,51 @@ mod tests {
             "{block}"
         );
         assert!(block.contains("/api/images/edit-5.jpg [EDITED]"), "{block}");
+    }
+
+    #[test]
+    fn album_marks_annotated_vision_output_as_edited_and_keeps_plain_vision_unmarked() {
+        let orig = "/api/images/chat-orig.jpg";
+        let ann = "/api/images/annotated-box.jpg";
+        let history = vec![
+            AgentMessage::user("box the crane"),
+            AgentMessage::tool_result(
+                "vision",
+                serde_json::json!({
+                    "analysis": "Located 1 crane and saved annotated image.",
+                    "annotated": true,
+                    "url": ann,
+                    "source_image": orig,
+                    "status": "success"
+                })
+                .to_string(),
+            ),
+            AgentMessage::tool_result(
+                "vision",
+                serde_json::json!({
+                    "analysis": "Plain description mentioning /api/images/plain-ref.jpg"
+                })
+                .to_string(),
+            ),
+        ];
+
+        let album = build_session_album(&history);
+        let orig_entry = album.iter().find(|e| e.path == orig).expect("orig entry");
+        let ann_entry = album
+            .iter()
+            .find(|e| e.path == ann)
+            .expect("annotated entry");
+        assert!(!orig_entry.is_edited);
+        assert!(ann_entry.is_edited);
+        assert_eq!(
+            ann_entry.source_user_text.as_deref(),
+            Some("annotated image")
+        );
+        assert!(
+            album
+                .iter()
+                .find(|e| e.path == "/api/images/plain-ref.jpg")
+                .is_none_or(|e| !e.is_edited)
+        );
     }
 }

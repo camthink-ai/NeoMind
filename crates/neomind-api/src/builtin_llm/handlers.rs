@@ -118,7 +118,7 @@ fn builtin_to_catalog(def: &BuiltinModelDef) -> super::catalog::CatalogModel {
         quant: def.manifest.quant.clone(),
         format: def.manifest.format.clone(),
         target_hardware: None,
-        min_runtime: None,
+        min_runtime: def.min_runtime.map(str::to_string),
         hf_repo: def.hf_repo.to_string(),
         hf_file: def.hf_file.to_string(),
         size_bytes: def.size_bytes,
@@ -632,6 +632,7 @@ pub(crate) fn catalog_only_def(mdir: &Path, id: &str) -> Option<BuiltinModelDef>
         min_ram_mb: info.map(|i| i.min_ram_mb).unwrap_or(0),
         mmproj: info.and_then(|i| i.mmproj.clone()),
         role: info.and_then(|i| i.role),
+        min_runtime: None,
     })
 }
 
@@ -2289,7 +2290,7 @@ pub async fn status_handler(
                     "port": cfg.decision_port,
                     "running": health_check(cfg.decision_port).await,
                     "ctx": inst_ctx,
-                    "parallel": 1,
+                    "parallel": cfg.decision_parallel.clamp(1, 16),
                     "primitives": primitives,
                     "supports_vision": supports_vision,
                     "gpu_offload": super::vram::last_decision_on(cfg.decision_port),
@@ -2437,6 +2438,23 @@ fn inherit_registry_mmproj(base: &mut [super::catalog::CatalogModel]) {
     }
 }
 
+/// Inherit compiled-in `recommended: true` flags for decision companions when a
+/// remote catalog lists decision entries with none marked recommended.
+fn inherit_registry_decision_recommendations(base: &mut [super::catalog::CatalogModel]) {
+    let has_recommended_decision = base
+        .iter()
+        .any(|m| m.role.as_deref() == Some("decision") && m.recommended);
+    if has_recommended_decision {
+        return;
+    }
+    for m in base.iter_mut() {
+        if m.role.as_deref() == Some("decision") && model_def(&m.id).is_some_and(|d| d.recommended)
+        {
+            m.recommended = true;
+        }
+    }
+}
+
 /// Pick the default main model id for `/api/builtin-llm/models`.
 /// On RKNN3 hosts, never fall back to the compiled-in GGUF default because
 /// GGUF entries are filtered out when `active_format == "rknn3"`.
@@ -2501,6 +2519,7 @@ pub async fn models_handler(
         }
     };
     inherit_registry_mmproj(&mut base);
+    inherit_registry_decision_recommendations(&mut base);
     // One online refresh migrates pre-sidecar installs for future offline boot.
     for cat in &base {
         if !mdir.join(&cat.id).join("runtime_catalog.json").exists()
@@ -4025,9 +4044,10 @@ async fn spawn_decision_companion_server(
         return Err(CompanionSkip::NotInstalled);
     }
 
+    let parallel_slots = cfg.decision_parallel.clamp(1, 16);
     let ctx = cfg
         .decision_ctx
-        .unwrap_or(installed.default_ctx.max(512) as usize);
+        .unwrap_or_else(|| (installed.default_ctx.max(512) as usize).max(4096 * parallel_slots));
     let (model_path, mmproj, rknn3_has_vision, ngl, ubatch_size, rknn3) =
         if installed.manifest.is_rknn3() {
             let Some(rk) = installed.manifest.rknn3_package_paths(&mdir) else {
@@ -4083,7 +4103,8 @@ async fn spawn_decision_companion_server(
                 kv_quant: false,
             })
             .await;
-            (model_path, mmproj, false, ngl, Some(ctx), None)
+            let per_slot_ubatch = (ctx / parallel_slots).clamp(512, 8192);
+            (model_path, mmproj, false, ngl, Some(per_slot_ubatch), None)
         };
 
     let has_vision_files = rknn3_has_vision || mmproj.is_some();
@@ -4100,7 +4121,7 @@ async fn spawn_decision_companion_server(
         min_p: installed.min_p,
         repeat_penalty: installed.repeat_penalty,
         kv_quant: false,
-        parallel: Some(1),
+        parallel: Some(parallel_slots),
         mmproj,
         reasoning_budget: None,
         cache_reuse: None,
@@ -6705,6 +6726,27 @@ mod rknn3_tests {
         assert_eq!(m.default_ctx, 8192);
         assert!(m.mmproj.is_some());
         assert_eq!(m.sha256.len(), 64);
+    }
+
+    #[test]
+    fn inherit_registry_decision_recommendations_promotes_d1_2b_when_unset() {
+        let mut d3 = builtin_to_catalog(model_def("d1-2b").unwrap());
+        d3.id = "vllm-d3-lite".to_string();
+        d3.recommended = false;
+        let mut d1 = builtin_to_catalog(model_def("d1-2b").unwrap());
+        d1.recommended = false;
+
+        let mut list = vec![d3.clone(), d1.clone()];
+        inherit_registry_decision_recommendations(&mut list);
+        assert!(!list[0].recommended);
+        assert!(list[1].recommended);
+
+        // If the remote catalog already recommends another decision model, leave it untouched.
+        d3.recommended = true;
+        let mut overridden = vec![d3, d1];
+        inherit_registry_decision_recommendations(&mut overridden);
+        assert!(overridden[0].recommended);
+        assert!(!overridden[1].recommended);
     }
 }
 

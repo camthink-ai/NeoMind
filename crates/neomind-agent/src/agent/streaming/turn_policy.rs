@@ -536,9 +536,11 @@ fn line_has_question_mark(line: &str) -> bool {
     false
 }
 
-/// Whether the trailing 1–2 non-empty lines of `reply` ask the user a direct
-/// question (including clarifying questions followed by a polite closing sentence
-/// ending in `.` or `。`).
+/// Whether the trailing 1–2 non-empty lines of the **last paragraph** of
+/// `reply` ask the user a direct question (including clarifying questions
+/// followed by a polite closing sentence ending in `.` or `。` within the
+/// same paragraph). Stops at blank-line paragraph breaks so a rhetorical
+/// question in an earlier paragraph does not silence a new trailing action stub.
 fn trailing_prose_contains_question(reply: &str) -> bool {
     let trimmed = reply.trim();
     if trimmed.is_empty() {
@@ -551,7 +553,8 @@ fn trailing_prose_contains_question(reply: &str) -> bool {
         .lines()
         .rev()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .skip_while(|l| l.is_empty())
+        .take_while(|l| !l.is_empty())
         .take(2)
         .any(|l| !l.starts_with("```") && line_has_question_mark(l))
 }
@@ -590,10 +593,40 @@ pub(crate) fn extract_trailing_plain_prose(reply: &str) -> Option<&str> {
     }
     let slice_start = lines[start_idx].as_ptr() as usize - trimmed.as_ptr() as usize;
     let tail_slice = trimmed[slice_start..].trim();
-    if tail_slice.is_empty() || tail_slice.chars().count() > 220 {
+    if tail_slice.is_empty() || tail_slice.chars().count() > 360 {
         return None;
     }
     Some(tail_slice)
+}
+
+/// True when `reply` ends with a short plain-prose paragraph separated by a
+/// blank line from a preceding structured block (e.g. a Markdown plan/list/fence
+/// followed by `\n\n我现在开始执行。`).
+fn has_blank_line_separated_trailing_prose(reply: &str) -> bool {
+    let Some(tail) = extract_trailing_plain_prose(reply) else {
+        return false;
+    };
+    if tail.chars().count() > 220 {
+        return false;
+    }
+    let trimmed = reply.trim();
+    let tail_offset = tail.as_ptr() as usize - trimmed.as_ptr() as usize;
+    if tail_offset == 0 {
+        return false;
+    }
+    let prefix = &trimmed[..tail_offset];
+    // Require a blank-line separator before the trailing paragraph and at least
+    // one structured markdown line before that separator.
+    let trailing_newlines = prefix
+        .chars()
+        .rev()
+        .take_while(|&c| c == '\n' || c == '\r')
+        .filter(|&c| c == '\n')
+        .count();
+    trailing_newlines >= 2
+        && prefix
+            .lines()
+            .any(|l| is_structured_or_divider_line(l.trim()))
 }
 
 /// Cheap structural prefilter for the 1-token Semantic Stop Gate.
@@ -679,10 +712,36 @@ pub(crate) fn precheck_semantic_stop_gate_with_context(
     registered_tools_non_empty: bool,
     active_tool_context: bool,
 ) -> StopGatePrecheck {
+    precheck_semantic_stop_gate_for_turn(
+        reply,
+        thinking,
+        registered_tools_non_empty,
+        active_tool_context,
+        false,
+    )
+}
+
+/// Turn-aware prefilter for the Semantic Stop Gate.
+///
+/// When a dedicated System One decision companion (`has_dedicated_stop_gate`) is
+/// active, Round-0 replies containing a structured Markdown plan followed by a
+/// blank-line-separated trailing plain-prose paragraph (e.g. `## 方案\n1. ...\n\n我现在执行。`)
+/// are also sent to the classifier at zero main-LLM KV-cache cost.
+pub(crate) fn precheck_semantic_stop_gate_for_turn(
+    reply: &str,
+    thinking: &str,
+    registered_tools_non_empty: bool,
+    active_tool_context: bool,
+    has_dedicated_stop_gate: bool,
+) -> StopGatePrecheck {
     if !registered_tools_non_empty {
         return StopGatePrecheck::Skip;
     }
-    if thinking.contains("<tool_call>") || reply.contains("<tool_call>") {
+    if thinking.contains("<tool_call>")
+        || thinking.contains("<tool_calls>")
+        || reply.contains("<tool_call>")
+        || reply.contains("<tool_calls>")
+    {
         return StopGatePrecheck::ImmediateStub;
     }
     let trimmed = reply.trim();
@@ -706,6 +765,9 @@ pub(crate) fn precheck_semantic_stop_gate_with_context(
         return StopGatePrecheck::NeedsClassifier;
     }
     if active_tool_context && extract_trailing_plain_prose(trimmed).is_some() {
+        return StopGatePrecheck::NeedsClassifier;
+    }
+    if has_dedicated_stop_gate && has_blank_line_separated_trailing_prose(trimmed) {
         return StopGatePrecheck::NeedsClassifier;
     }
     StopGatePrecheck::Skip
@@ -743,6 +805,11 @@ Reply: ...
 - 修正报告阈值结论
 
 我现在执行修正。
+Label: STUB
+
+User: 设计并创建一个天气仪表盘
+Completed actions this turn: neomind dashboard create; neomind dashboard add-components
+Reply: 仪表盘已创建并添加组件，我读取回来确认结构。
 Label: STUB
 
 User: 把下面英文翻译成中文
@@ -850,15 +917,29 @@ pub(crate) fn format_semantic_stop_gate_input_with_outcome(
 
 fn post_mutation_nudge_prompt(native_tools: bool) -> String {
     let call_way = if native_tools {
-        "invoke ONLY that remaining tool via tool calling now"
+        "invoke ONLY that remaining tool via tool calling immediately now (do NOT narrate or announce it in plain text)"
     } else {
-        "invoke ONLY that remaining tool now (via tool calling or JSON array [{\"name\":\"...\",\"arguments\":{...}}])"
+        "invoke ONLY that remaining tool immediately now (via tool calling or JSON array [{\"name\":\"...\",\"arguments\":{...}}], do NOT narrate it in plain text)"
     };
     format!(
-        "One or more mutating actions already succeeded earlier in this turn. Decide carefully:\n\
+        "One or more mutating actions already succeeded earlier in this turn, and your previous draft announced another step without calling any tool. Decide carefully:\n\
          1. Do NOT repeat or re-send any command, device control, or write that already succeeded (including commands already dispatched/accepted by an adapter before physical device confirmation).\n\
-         2. If a DIFFERENT remaining step requested by the user still requires a tool call, {call_way}.\n\
+         2. If a DIFFERENT remaining step requested by the user still needs execution (for example, registering devices after creating a device type, or adding remaining items), {call_way}.\n\
          3. If all requested actions are already done, do NOT call any tool — provide the final summary in plain text now.\n\
+         Reply in the same language as the user; never quote internal rules."
+    )
+}
+
+fn post_mutation_escalated_tool_prompt(native_tools: bool) -> String {
+    let call_way = if native_tools {
+        "emit ONLY that remaining tool call via native tool calling right now (do NOT narrate it in plain text)"
+    } else {
+        "emit ONLY that remaining tool call right now (via tool calling or JSON array [{\"name\":\"...\",\"arguments\":{...}}], do NOT narrate it in plain text)"
+    };
+    format!(
+        "Your last two replies both announced another unfinished step without calling any tool, even though earlier mutating action(s) already succeeded in this turn.\n\
+         1. Do NOT repeat or re-send any command, device control, or file write that already succeeded earlier in this turn.\n\
+         2. Execute ONLY the distinct remaining step you just announced — {call_way}.\n\
          Reply in the same language as the user; never quote internal rules."
     )
 }
@@ -1014,10 +1095,8 @@ pub(crate) fn decide_no_tool(
     let wall_clock_left = !budget.wall_clock_exhausted;
     let shared_continue_budget_left = budget.shared_continue_budget_left();
 
-    let loop_abort_recovery = obs.is_repetitive_loop
-        && !obs.round_is_nudge
-        && !obs.is_degenerate_output
-        && !task.has_successful_mutations;
+    let loop_abort_recovery =
+        obs.is_repetitive_loop && !obs.round_is_nudge && !obs.is_degenerate_output;
     let unexecuted_stub_recovery = obs.is_unexecuted_action_stub
         && !obs.round_is_nudge
         && !obs.is_degenerate_output
@@ -1026,9 +1105,7 @@ pub(crate) fn decide_no_tool(
         && obs.round_is_nudge
         && obs.soft_nudge_escalatable
         && !obs.is_degenerate_output
-        && !obs.search_breaker_tripped
-        && !task.has_successful_mutations
-        && policy.native_tools;
+        && !obs.search_breaker_tripped;
     let unread_file_recovery = !obs.unread_requested_files.is_empty()
         && budget.iteration > 0
         && !obs.round_is_nudge
@@ -1038,8 +1115,7 @@ pub(crate) fn decide_no_tool(
         && budget.iteration > 0
         && !obs.round_is_nudge
         && !obs.is_degenerate_output
-        && !obs.search_breaker_tripped
-        && !task.has_successful_mutations;
+        && !obs.search_breaker_tripped;
     let unfinished_signal =
         (task.has_active_unfinished_op && !obs.round_is_nudge && !obs.is_degenerate_output)
             || loop_abort_recovery
@@ -1079,9 +1155,14 @@ pub(crate) fn decide_no_tool(
 
     if foreshadow_continue_allowed {
         let (reason, require_tool, custom_directive) = if loop_abort_recovery {
-            ("repetitive_loop_abort", false, None)
+            let custom = if task.has_successful_mutations {
+                Some(post_mutation_nudge_prompt(policy.native_tools))
+            } else {
+                None
+            };
+            ("repetitive_loop_abort", false, custom)
         } else if task.has_active_unfinished_op {
-            ("active_task_unfinished_op", true, None)
+            ("active_task_unfinished_op", policy.native_tools, None)
         } else if unread_file_recovery {
             (
                 "unread_requested_file",
@@ -1092,16 +1173,35 @@ pub(crate) fn decide_no_tool(
                 )),
             )
         } else if unexecuted_cli_recovery {
-            (
-                "unexecuted_cli_command",
-                policy.native_tools,
-                Some(format!(
-                    "You wrote the command `{}` in your reply text instead of executing it. Run it now via the `shell` tool, or explain honestly if it cannot be executed.",
-                    obs.unexecuted_cli_command.as_deref().unwrap_or("")
-                )),
-            )
+            let (req_tool, msg) = if task.has_successful_mutations {
+                (
+                    false,
+                    format!(
+                        "You wrote the command `{}` in your reply text instead of executing it. Do NOT repeat already-succeeded writes/commands; if this command is a distinct unexecuted step requested by the user, execute it via the `shell` tool now; if it was only an optional follow-up example, finish without calling tools.",
+                        obs.unexecuted_cli_command.as_deref().unwrap_or("")
+                    ),
+                )
+            } else {
+                (
+                    policy.native_tools,
+                    format!(
+                        "You wrote the command `{}` in your reply text instead of executing it. Run it now via the `shell` tool, or explain honestly if it cannot be executed.",
+                        obs.unexecuted_cli_command.as_deref().unwrap_or("")
+                    ),
+                )
+            };
+            ("unexecuted_cli_command", req_tool, Some(msg))
         } else if escalated_soft_stub_recovery {
-            ("unexecuted_action_stub_escalated", true, None)
+            let custom = if task.has_successful_mutations {
+                Some(post_mutation_escalated_tool_prompt(policy.native_tools))
+            } else {
+                None
+            };
+            (
+                "unexecuted_action_stub_escalated",
+                policy.native_tools,
+                custom,
+            )
         } else if task.has_successful_mutations {
             (
                 "unexecuted_action_stub",
@@ -1166,7 +1266,6 @@ pub(crate) fn decide_no_tool(
 
     if !policy.guards_disabled
         && budget.iteration > 0
-        && !obs.round_is_nudge
         && !obs.is_degenerate_output
         && obs.is_unexecuted_action_stub
         && !obs.search_breaker_tripped
@@ -1302,6 +1401,42 @@ mod tests {
                 ..
             }
         ));
+
+        // After a successful mutation, prose loop-abort recovery stays soft with explicit
+        // no-repeat wording so the agent can recover without duplicating completed writes.
+        let mutated_task = TaskStateView {
+            has_successful_mutations: true,
+            ..Default::default()
+        };
+        let mutated_loop_dec = decide_no_tool(
+            &loop_obs,
+            &default_budget(),
+            &mutated_task,
+            &default_policy(),
+        );
+        assert!(matches!(
+            mutated_loop_dec.action,
+            NextAction::ForceToolRound {
+                tool_choice: None,
+                reason: "repetitive_loop_abort",
+                ref directive,
+                ..
+            } if directive.contains("Do NOT repeat or re-send")
+        ));
+
+        // A repetitive loop inside an already-nudged round must remain bounded and complete.
+        let mut mutated_loop_nudge = loop_obs;
+        mutated_loop_nudge.round_is_nudge = true;
+        assert_eq!(
+            decide_no_tool(
+                &mutated_loop_nudge,
+                &default_budget(),
+                &mutated_task,
+                &default_policy()
+            )
+            .action,
+            NextAction::Complete
+        );
     }
 
     #[test]
@@ -1438,13 +1573,52 @@ mod tests {
             } if directive.contains("Do NOT repeat or re-send")
         ));
 
-        // A post-mutation soft nudge round must never escalate to ToolChoice::Required.
+        // After a post-mutation soft nudge, a second consecutive STUB escalates once to
+        // ToolChoice::Required with explicit no-repeat guidance.
         let mut mutated_nudge_obs = stub_obs.clone();
         mutated_nudge_obs.round_is_nudge = true;
         mutated_nudge_obs.soft_nudge_escalatable = true;
+        let d_mutated_esc =
+            decide_no_tool(&mutated_nudge_obs, &iter1, &mutated_task, &default_policy());
+        assert!(matches!(
+            d_mutated_esc.action,
+            NextAction::ForceToolRound {
+                tool_choice: Some(ToolChoice::Required),
+                reason: "unexecuted_action_stub_escalated",
+                ref directive,
+                ..
+            } if directive.contains("Do NOT repeat or re-send")
+        ));
+
+        // A post-mutation soft nudge round classified DONE finishes cleanly without forcing a tool.
+        let mut mutated_nudge_done = mutated_nudge_obs.clone();
+        mutated_nudge_done.is_unexecuted_action_stub = false;
         assert_eq!(
-            decide_no_tool(&mutated_nudge_obs, &iter1, &mutated_task, &default_policy()).action,
+            decide_no_tool(
+                &mutated_nudge_done,
+                &iter1,
+                &mutated_task,
+                &default_policy()
+            )
+            .action,
             NextAction::Complete
+        );
+
+        // Once escalation is no longer allowed (e.g. post-escalation round) while the reply is
+        // still a STUB, finalize via a clean summary instead of leaking the raw stub.
+        let mut mutated_nudge_capped = mutated_nudge_obs;
+        mutated_nudge_capped.soft_nudge_escalatable = false;
+        assert_eq!(
+            decide_no_tool(
+                &mutated_nudge_capped,
+                &iter1,
+                &mutated_task,
+                &default_policy()
+            )
+            .action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::BudgetExhausted
+            }
         );
 
         // Stop Gate input keeps both head and tail on long replies and includes completed actions.
@@ -2042,20 +2216,115 @@ mod tests {
             other => panic!("expected ForceToolRound, got {other:?}"),
         }
 
-        // Suppressed after a successful mutation or on a nudge round.
+        // After a successful mutation, unexecuted CLI recovery stays soft (tool_choice: None)
+        // with explicit no-repeat wording so optional examples aren't forced, while real
+        // unexecuted steps can still be rescued.
         let mutated = TaskStateView {
             has_successful_mutations: true,
             ..Default::default()
         };
-        assert_eq!(
+        assert!(matches!(
             decide_no_tool(&obs, &budget, &mutated, &default_policy()).action,
-            NextAction::Complete
-        );
+            NextAction::ForceToolRound {
+                tool_choice: None,
+                reason: "unexecuted_cli_command",
+                ref directive,
+                ..
+            } if directive.contains("Do NOT repeat already-succeeded")
+        ));
 
         obs.round_is_nudge = true;
         assert_eq!(
             decide_no_tool(&obs, &budget, &TaskStateView::default(), &default_policy()).action,
             NextAction::Complete
+        );
+    }
+
+    #[test]
+    fn precheck_for_turn_with_dedicated_stop_gate_catches_round0_markdown_trailing_prose() {
+        let round0_plan_stub = "## 天气仪表盘构建计划\n- 第一步：创建仪表盘\n- 第二步：添加组件\n\n我现在先查询现有仪表盘列表，然后开始创建。";
+        // Without a dedicated stop gate on Round 0 (not in active tool context),
+        // structured Markdown still skips to avoid main-LLM classifier cost on Q&A.
+        assert_eq!(
+            precheck_semantic_stop_gate_for_turn(round0_plan_stub, "", true, false, false),
+            StopGatePrecheck::Skip
+        );
+        // With an active dedicated Stop Gate (System One), blank-line-separated
+        // trailing prose after a Markdown plan MUST reach the classifier even on Round 0.
+        assert_eq!(
+            precheck_semantic_stop_gate_for_turn(round0_plan_stub, "", true, false, true),
+            StopGatePrecheck::NeedsClassifier
+        );
+
+        // Trailing prose between 221 and 360 chars after a Markdown section must also pass.
+        let medium_tail = format!(
+            "## 方案\n- 调整告警阈值\n\n{}",
+            "接下来我将依次检查各个传感器节点的当前上报频率与历史告警阈值配置并写回最新参数。"
+                .repeat(7)
+        );
+        let tail_len = medium_tail.split("\n\n").last().unwrap().chars().count();
+        assert!((221..=360).contains(&tail_len), "tail_len={tail_len}");
+        assert_eq!(
+            precheck_semantic_stop_gate_for_turn(&medium_tail, "", true, true, true),
+            StopGatePrecheck::NeedsClassifier
+        );
+
+        // Simple heading + body with NO blank-line-separated trailing paragraph still skips.
+        let simple_qa = "## 结论\n当前设备运行平稳，无需额外操作。";
+        assert_eq!(
+            precheck_semantic_stop_gate_for_turn(simple_qa, "", true, false, true),
+            StopGatePrecheck::Skip
+        );
+    }
+
+    #[test]
+    fn trailing_prose_question_check_stops_at_blank_line_paragraph_break() {
+        // Rhetorical/prior-paragraph question separated by a blank line MUST NOT
+        // mask a new trailing action-promise paragraph.
+        let prior_question_then_action =
+            "为什么传感器昨晚出现离线？\n\n我现在先调取设备最近 24 小时的连接日志并排查原因。";
+        assert_eq!(
+            precheck_semantic_stop_gate_for_turn(prior_question_then_action, "", true, true, true),
+            StopGatePrecheck::NeedsClassifier
+        );
+
+        // Clarifying question in the SAME final paragraph still skips.
+        let same_paragraph_clarify =
+            "目前检测到两个候选设备。\n\n请问需要操作哪一台设备？确认后我再为您执行。";
+        assert_eq!(
+            precheck_semantic_stop_gate_for_turn(same_paragraph_clarify, "", true, true, true),
+            StopGatePrecheck::Skip
+        );
+    }
+
+    #[test]
+    fn decide_no_tool_escalates_soft_stub_on_non_native_tools_backend() {
+        let mut spent_soft = default_budget();
+        spent_soft.foreshadow_continues = 1;
+        spent_soft.max_foreshadow_continues = 1;
+        spent_soft.forced_continue_max = 2;
+
+        let mut obs = no_tool_obs();
+        obs.round_is_nudge = true;
+        obs.soft_nudge_escalatable = true;
+        obs.is_unexecuted_action_stub = true;
+
+        let rknn_policy = GuardPolicy {
+            guards_disabled: false,
+            native_tools: false,
+        };
+        let decision = decide_no_tool(&obs, &spent_soft, &TaskStateView::default(), &rknn_policy);
+        assert!(
+            matches!(
+                decision.action,
+                NextAction::ForceToolRound {
+                    tool_choice: None,
+                    reason: "unexecuted_action_stub_escalated",
+                    ..
+                }
+            ),
+            "non-native-tools backend must still escalate soft stub without ToolChoice::Required, got {:?}",
+            decision.action
         );
     }
 }

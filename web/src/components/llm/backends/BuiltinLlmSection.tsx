@@ -14,7 +14,7 @@ import { Button, IconButton } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { cn } from '@/lib/utils'
 import { formatStorageBytes } from '@/lib/utils/format'
-import type { BuiltinLlmStatus } from '@/types'
+import type { BuiltinLlmStatus, LlmBackendInstance } from '@/types'
 import {
   BUILTIN_MODEL_NAMES,
   fmtCtx,
@@ -26,6 +26,7 @@ import {
 
 interface BuiltinLlmSectionProps {
   builtinStatus: BuiltinLlmStatus
+  externalDecisionInstance?: LlmBackendInstance | null
   builtinIsActive: boolean
   isAdmin: boolean
   builtinBusyAction: BuiltinAction | null
@@ -43,6 +44,7 @@ const CHIP_BUTTON_CLASS =
 
 export function BuiltinLlmSection({
   builtinStatus,
+  externalDecisionInstance,
   builtinIsActive,
   isAdmin,
   builtinBusyAction,
@@ -72,7 +74,7 @@ export function BuiltinLlmSection({
     (builtinStatus.installed && builtinStatus.memory_ok === false)
   const hasFooter =
     (builtinStatus.installed && !isDownloading) ||
-    (!isDownloading && (!!builtinStatus.decision || isAdmin)) ||
+    (!isDownloading && (!!builtinStatus.decision || !!externalDecisionInstance || isAdmin)) ||
     !!builtinStatus.runtime
 
   const downloadedBytes = builtinStatus.downloaded_bytes
@@ -388,7 +390,28 @@ export function BuiltinLlmSection({
             </button>
           )}
 
-          {!isDownloading && !builtinStatus.decision && isAdmin && (
+          {!isDownloading && !builtinStatus.decision && externalDecisionInstance && (
+            <button
+              type="button"
+              disabled={!isAdmin || !!builtinBusyAction}
+              title={`${t('plugins:llm.decisionCompanionSettings')} · ${externalDecisionInstance.name || externalDecisionInstance.model}`}
+              onClick={() => {
+                if (isAdmin) onOpenDecisionSettings()
+              }}
+              className={CHIP_BUTTON_CLASS}
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
+              <span className="font-medium text-foreground">
+                {t('plugins:llm.decisionCompanionLabel')}
+              </span>
+              <span className="max-w-[140px] truncate font-mono text-mini">
+                {externalDecisionInstance.name || externalDecisionInstance.model}
+              </span>
+              {isAdmin && <Settings2 className="h-3 w-3 shrink-0 opacity-65" />}
+            </button>
+          )}
+
+          {!isDownloading && !builtinStatus.decision && !externalDecisionInstance && isAdmin && (
             <button
               type="button"
               disabled={!!builtinBusyAction}

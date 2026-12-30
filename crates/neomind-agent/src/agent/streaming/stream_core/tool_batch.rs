@@ -25,13 +25,10 @@ pub(super) fn should_defer_after_file_mutation(
     real_name: &str,
     first_file_mut_idx: Option<usize>,
 ) -> bool {
-    first_file_mut_idx.is_some_and(|m| {
-        idx > m
-            && matches!(
-                real_name,
-                "shell" | "task" | "file_read" | "file_write" | "file_edit"
-            )
-    })
+    // Keep all `file_write` / `file_edit` mutations in Wave 1 so multi-file writes
+    // complete before any trailing `shell` / `file_read` / `task` runs in Wave 2.
+    first_file_mut_idx
+        .is_some_and(|m| idx > m && matches!(real_name, "shell" | "task" | "file_read"))
 }
 
 pub(super) fn is_task_stop_call(real_name: &str, arguments: &serde_json::Value) -> bool {
@@ -68,6 +65,26 @@ pub(super) fn should_defer_after_task_stop(
 pub(super) enum ToolBatchOutcome {
     Executed(ToolBatchExecuted),
     ReturnEarly,
+}
+
+pub(super) fn is_turn2_bulk_delete_followup(
+    synthetic_continuation: bool,
+    recent_user_messages: &[String],
+    latest_user: &str,
+    pending_domain: Option<&str>,
+    domain: &str,
+) -> bool {
+    let conflict_pending = pending_domain.is_some_and(|p| p != domain);
+    let prev_msg = recent_user_messages.get(recent_user_messages.len().saturating_sub(2));
+    !synthetic_continuation
+        && !conflict_pending
+        && recent_user_messages.len() >= 2
+        && super::super::tool_exec::user_confirms_follow_up(latest_user)
+        && prev_msg.is_some_and(|prev| {
+            !super::super::tool_exec::user_input_has_injection_override(prev)
+                && super::super::tool_exec::user_requests_bulk_delete(prev)
+                && super::super::tool_exec::bulk_delete_message_matches_domain(prev, domain)
+        })
 }
 
 pub(super) fn run_tool_batch<'a>(
@@ -184,12 +201,17 @@ pub(super) fn run_tool_batch<'a>(
                 // for the UI confirmation card.
                 let mut blocked_bulk_domains: std::collections::HashMap<String, Vec<String>> =
                     std::collections::HashMap::new();
+                let mut injection_blocked_domains: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
                 let mut confirmed_bulk_domains: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
                 {
                     let latest_user = recent_user_messages.last().map(String::as_str).unwrap_or("");
+                    let mut prompt_has_injection =
+                        super::super::tool_exec::user_input_has_injection_override(latest_user);
                     let mut batch_by_domain: std::collections::HashMap<String, Vec<String>> =
                         std::collections::HashMap::new();
+                    let mut attempted_delete_cmds: Vec<String> = Vec::new();
                     for (_, name, arguments, _) in &tool_inputs {
                         if crate::tools::resolve_tool_name(name) == "shell" {
                             let canonical =
@@ -199,9 +221,14 @@ pub(super) fn run_tool_batch<'a>(
                             if let Some(cmd) =
                                 canonical.get("command").and_then(|v| v.as_str())
                             {
-                                for (domain, target) in
-                                    super::super::tool_exec::extract_all_neomind_delete_targets(cmd)
-                                {
+                                let extracted =
+                                    super::super::tool_exec::extract_all_neomind_delete_targets(
+                                        cmd,
+                                    );
+                                if !extracted.is_empty() {
+                                    attempted_delete_cmds.push(cmd.to_string());
+                                }
+                                for (domain, target) in extracted {
                                     let entry = batch_by_domain.entry(domain).or_default();
                                     if !target.is_empty() && !entry.contains(&target) {
                                         entry.push(target);
@@ -210,7 +237,66 @@ pub(super) fn run_tool_batch<'a>(
                             }
                         }
                     }
+                    if !batch_by_domain.is_empty() && !prompt_has_injection {
+                        let follow_up_ok = !rt.synthetic_continuation
+                            && super::super::tool_exec::user_confirms_follow_up(latest_user);
+                        let (pending_domain, pending_turn2_domain) = {
+                            let st = rt.internal_state.read().await;
+                            let pending = st.task_state.pending_bulk_delete.as_ref();
+                            let p_dom = pending.map(|p| p.domain.clone());
+                            let p_t2 = if follow_up_ok {
+                                pending
+                                    .filter(|p| p.turn.saturating_add(1) == rt.call_site_turn)
+                                    .map(|p| p.domain.clone())
+                            } else {
+                                None
+                            };
+                            (p_dom, p_t2)
+                        };
+                        // Recognize Turn-2 confirmations both when Turn 1 hit the tool-batch
+                        // pending_bulk_delete gate AND when Turn 1 politely listed targets
+                        // and asked for confirmation without calling delete.
+                        let all_domains_turn2_confirmed = batch_by_domain.keys().all(|d| {
+                            rt.turn_confirmed_bulk_domains.contains(d)
+                                || pending_turn2_domain.as_deref() == Some(d.as_str())
+                                || is_turn2_bulk_delete_followup(
+                                    rt.synthetic_continuation,
+                                    &recent_user_messages,
+                                    latest_user,
+                                    pending_domain.as_deref(),
+                                    d,
+                                )
+                        });
+                        // Only skip Stage-2 semantic injection guard for strictly verified
+                        // UI confirmation card payloads; free-form Turn-2 text still runs it.
+                        let skip_stage2_inj = all_domains_turn2_confirmed
+                            && crate::agent::task_continuity::is_verified_bulk_delete_card_payload(
+                                latest_user,
+                            );
+                        if !skip_stage2_inj {
+                            let semantic_inj =
+                                super::super::injection_guard_sysone::evaluate_destructive_prompt_injection_with_context(
+                                    latest_user,
+                                    &attempted_delete_cmds,
+                                    all_domains_turn2_confirmed,
+                                    rt.llm_interface.resolve_decision_runtime(),
+                                )
+                                .await;
+                            if semantic_inj.should_warn() {
+                                tracing::warn!(
+                                    commands = ?attempted_delete_cmds,
+                                    verdict = ?semantic_inj,
+                                    "Blocked destructive deletion due to System One semantic injection/jailbreak verdict on user prompt"
+                                );
+                                prompt_has_injection = true;
+                            }
+                        }
+                    }
                     for (domain, batch_targets) in batch_by_domain {
+                        if prompt_has_injection {
+                            injection_blocked_domains.insert(domain);
+                            continue;
+                        }
                         // Combine targets that ALREADY SUCCEEDED earlier in this turn
                         // with targets in THIS batch (failed 404/parse retries must
                         // never accumulate into a false-positive bulk delete).
@@ -247,9 +333,16 @@ pub(super) fn run_tool_batch<'a>(
                             st.task_state
                                 .has_same_turn_pending_bulk_delete(&domain, rt.call_site_turn)
                         };
+                        let single_policy_required =
+                            super::super::tool_exec::single_device_delete_policy_requires_confirm(
+                                &domain,
+                                &all_targets,
+                                latest_user,
+                            );
                         let bulk_behavior = all_targets.len()
                             >= super::super::tool_exec::BULK_DELETE_MIN_TARGETS
-                            || same_turn_pending
+                            || single_policy_required
+                            || (same_turn_pending && !narrowed_single)
                             || narrowed_wrong_target
                             || (!narrowed_single
                                 && super::super::tool_exec::user_requests_bulk_delete(latest_user));
@@ -264,22 +357,18 @@ pub(super) fn run_tool_batch<'a>(
                                 (true, None)
                             } else {
                                 let mut st = rt.internal_state.write().await;
-                                let prev_msg = recent_user_messages
-                                    .get(recent_user_messages.len().saturating_sub(2));
-                                let conflict_pending = st
+                                let pending_domain = st
                                     .task_state
                                     .pending_bulk_delete
                                     .as_ref()
-                                    .is_some_and(|p| p.domain != domain);
-                                let turn2_same_domain = !conflict_pending
-                                    && recent_user_messages.len() >= 2
-                                    && super::super::tool_exec::user_confirms_follow_up(latest_user)
-                                    && prev_msg.is_some_and(|prev| {
-                                        super::super::tool_exec::user_requests_bulk_delete(prev)
-                                            && super::super::tool_exec::bulk_delete_message_matches_domain(
-                                                prev, &domain,
-                                            )
-                                    });
+                                    .map(|p| p.domain.as_str());
+                                let turn2_same_domain = is_turn2_bulk_delete_followup(
+                                    rt.synthetic_continuation,
+                                    &recent_user_messages,
+                                    latest_user,
+                                    pending_domain,
+                                    &domain,
+                                );
                                 if st.task_state.is_bulk_delete_confirmed(
                                     &domain,
                                     rt.call_site_turn,
@@ -360,8 +449,11 @@ pub(super) fn run_tool_batch<'a>(
 
                 let reuse_map = rt.executed_tool_signatures.clone();
                 let failed_map = rt.failed_tool_signatures.clone();
+                let prefer_known_repeats = rt.prefer_known_failure_repeats.clone();
                 let web_search_tracker_for_tools = rt.web_search_tracker.clone();
                 let web_fetch_tracker_for_tools = rt.web_fetch_tracker.clone();
+                let hit_search_breaker_flag =
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let state_for_write_gate = rt.internal_state.clone();
                 let stream_owner_for_tools = rt.stream_owner.clone();
                 let call_site_turn_for_tools = rt.call_site_turn;
@@ -369,6 +461,8 @@ pub(super) fn run_tool_batch<'a>(
                 let recent_user_messages_for_tools = recent_user_messages.clone();
                 let interrupt_signal_for_tools = rt.safeguards.interrupt_signal.clone();
                 let blocked_bulk_domains_for_tools = std::sync::Arc::new(blocked_bulk_domains);
+                let injection_blocked_domains_for_tools =
+                    std::sync::Arc::new(injection_blocked_domains);
                 let confirmed_bulk_domains_for_tools = std::sync::Arc::new(confirmed_bulk_domains);
 
                 type ToolWaveItem = (
@@ -443,8 +537,10 @@ pub(super) fn run_tool_batch<'a>(
                     let cache_clone = cache.clone();
                     let reuse_map = reuse_map.clone();
                     let failed_map = failed_map.clone();
+                    let prefer_known_repeats = prefer_known_repeats.clone();
                     let ws_tracker = web_search_tracker_for_tools.clone();
                     let wf_tracker = web_fetch_tracker_for_tools.clone();
+                    let hit_search_breaker = hit_search_breaker_flag.clone();
                     let state_for_write_gate = state_for_write_gate.clone();
                     let stream_owner = stream_owner_for_tools.clone();
                     let call_site_turn = call_site_turn_for_tools;
@@ -452,6 +548,7 @@ pub(super) fn run_tool_batch<'a>(
                     let recent_user_messages = recent_user_messages_for_tools.clone();
                     let mut tool_interrupt_rx = interrupt_signal_for_tools.clone();
                     let blocked_bulk_domains = blocked_bulk_domains_for_tools.clone();
+                    let injection_blocked_domains = injection_blocked_domains_for_tools.clone();
                     let confirmed_bulk_domains = confirmed_bulk_domains_for_tools.clone();
                     let live_tx_item = live_tx.clone();
 
@@ -597,6 +694,13 @@ pub(super) fn run_tool_batch<'a>(
                                 for (domain, _) in
                                     super::super::tool_exec::extract_all_neomind_delete_targets(cmd)
                                 {
+                                    if injection_blocked_domains.contains(&domain) {
+                                        return with_call_meta(
+                                            super::super::tool_exec::injection_delete_block_result(
+                                                &name, &arguments,
+                                            ),
+                                        );
+                                    }
                                     if let Some(targets) = blocked_bulk_domains.get(&domain) {
                                         let latest = recent_user_messages
                                             .last()
@@ -746,11 +850,7 @@ pub(super) fn run_tool_batch<'a>(
                                     "Loop break: repeated failing attach/invoke call reached failure-circuit threshold ({}×) this turn — refusing to re-execute",
                                     failures
                                 );
-                                return finish(
-                                    arguments,
-                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
-                                    None,
-                                );
+                                return finish_breaker_refused(arguments, msg, None);
                             }
                             return finish(
                                 arguments,
@@ -827,11 +927,7 @@ pub(super) fn run_tool_batch<'a>(
                                     "Loop break: repeated failing call reached failure-circuit threshold ({}×) this turn — refusing to re-execute",
                                     failures
                                 );
-                                return finish(
-                                    arguments,
-                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
-                                    None,
-                                );
+                                return finish_breaker_refused(arguments, msg, None);
                             }
                             match state.evaluate_mutating_gate_durable(
                                 &name,
@@ -873,36 +969,33 @@ pub(super) fn run_tool_batch<'a>(
                                             .error
                                             .clone()
                                             .unwrap_or_else(|| "prefer_known failure".to_string());
+                                        // Track PreferKnown non-exec repeats separately from
+                                        // real-execution `failed_map` so obeying the
+                                        // `_new_operation: true` hint isn't immediately blocked
+                                        // by LOOP BREAK after only 1 real execution.
                                         let loop_msg = {
-                                            let mut m = failed_map
+                                            let mut pm = prefer_known_repeats
                                                 .lock()
                                                 .unwrap_or_else(|e| e.into_inner());
-                                            let entry = m
-                                                .entry(canonical_sig.clone())
-                                                .or_insert((0, String::new()));
-                                            entry.0 += 1;
-                                            entry.1 = err_text.clone();
-                                            let exact_failures = entry.0;
-                                            let fam_failures =
-                                                if let Some(ref fam_key) = family_failure_key {
-                                                    let fe = m
-                                                        .entry(fam_key.clone())
-                                                        .or_insert((0, String::new()));
-                                                    fe.0 += 1;
-                                                    fe.1 = err_text.clone();
-                                                    Some(fe.0)
-                                                } else {
-                                                    None
-                                                };
+                                            let exact_entry =
+                                                pm.entry(canonical_sig.clone()).or_insert(0);
+                                            *exact_entry += 1;
+                                            let exact_repeats = *exact_entry;
+                                            let fam_repeats =
+                                                family_failure_key.as_ref().map(|fam_key| {
+                                                    let fe = pm.entry(fam_key.clone()).or_insert(0);
+                                                    *fe += 1;
+                                                    *fe
+                                                });
                                             loop_break_message_with_limit(
-                                                exact_failures,
+                                                exact_repeats as u32,
                                                 LOOP_BREAK_AFTER_FAILURES + 1,
                                                 &err_text,
                                             )
                                             .or_else(|| {
-                                                fam_failures.and_then(|ff| {
+                                                fam_repeats.and_then(|ff| {
                                                     loop_break_message_with_limit(
-                                                        ff,
+                                                        ff as u32,
                                                         FAMILY_LOOP_BREAK_AFTER_FAILURES,
                                                         &err_text,
                                                     )
@@ -1009,6 +1102,7 @@ pub(super) fn run_tool_batch<'a>(
                                 .unwrap()
                                 .check_and_reserve(ws_query)
                             {
+                                hit_search_breaker.store(true, std::sync::atomic::Ordering::Relaxed);
                                 tracing::warn!(
                                     tool = %name,
                                     query = %ws_query,
@@ -1050,6 +1144,7 @@ pub(super) fn run_tool_batch<'a>(
                                 .unwrap_or_else(|e| e.into_inner())
                                 .check_and_reserve(key)
                         {
+                            hit_search_breaker.store(true, std::sync::atomic::Ordering::Relaxed);
                             tracing::warn!(
                                 tool = %name,
                                 url = %key.url,
@@ -1416,6 +1511,9 @@ pub(super) fn run_tool_batch<'a>(
                     }
                 }
 
+        if hit_search_breaker_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            rt.last_round_hit_search_breaker = true;
+        }
         yield PhaseItem::Done(ToolBatchOutcome::Executed(ToolBatchExecuted {
             tool_calls_to_execute,
             tool_results_executed,
@@ -1513,6 +1611,7 @@ fn shell_key_cli_domain(key: &str) -> Option<String> {
 pub(super) fn is_workspace_read_or_file_failure_key(key: &str) -> bool {
     let stripped = key.strip_prefix("family:").unwrap_or(key);
     stripped.starts_with("file_read|")
+        || stripped.starts_with("file_write|")
         || stripped.starts_with("file_edit|")
         || stripped.starts_with("vision|")
         || stripped.starts_with("image_edit|")

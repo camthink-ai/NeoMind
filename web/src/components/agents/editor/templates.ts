@@ -19,6 +19,7 @@ import type {
   AgentPresetId,
   AgentSpecDraft,
   NotifyPolicy,
+  OperatorFieldType,
   OutputContract,
   TriggerSpec,
 } from '@/types'
@@ -86,10 +87,15 @@ function baseSeed(
 
 function fields(
   publish: boolean,
-  ...items: { name: string; description: string }[]
+  ...items: { name: string; description: string; field_type?: OperatorFieldType }[]
 ): OutputContract {
   return {
-    fields: items.map((f) => ({ name: f.name, description: f.description, depends_on: [] })),
+    fields: items.map((f) => ({
+      name: f.name,
+      description: f.description,
+      ...(f.field_type ? { field_type: f.field_type } : {}),
+      depends_on: [],
+    })),
     publish,
   }
 }
@@ -104,8 +110,16 @@ export function seedVision(): AgentSpecDraft {
     pacing: { min_interval_secs: 60, failure_threshold: 3 },
     output: fields(
       true,
-      { name: 'status', description: 'Normal or abnormal verdict' },
-      { name: 'summary', description: 'Key visual observations' },
+      {
+        name: 'status',
+        description: 'Normal or abnormal verdict',
+        field_type: { type: 'enum', values: ['normal', 'abnormal'] },
+      },
+      {
+        name: 'summary',
+        description: 'Key visual observations',
+        field_type: { type: 'text' },
+      },
     ),
   })
 }
@@ -129,12 +143,14 @@ export function seedMetricWriteback(): AgentSpecDraft {
         {
           name: 'reading',
           description: 'Extracted numeric value or count',
+          field_type: { type: 'number' },
           depends_on: [],
           write_targets: [{ target: { kind: 'trigger_device' } }],
         },
         {
           name: 'status',
           description: 'Normal or abnormal verdict',
+          field_type: { type: 'enum', values: ['normal', 'abnormal'] },
           depends_on: [],
           write_targets: [{ target: { kind: 'trigger_device' } }],
         },
@@ -151,7 +167,11 @@ export function seedDailyBrief(): AgentSpecDraft {
     trigger: { kind: 'cron', expr: '0 9 * * *', timezone: 'Asia/Shanghai' },
     tool_policy: 'disabled',
     notify: COMPLETE_NOTIFY,
-    output: fields(false, { name: 'brief', description: 'Human-readable daily brief' }),
+    output: fields(false, {
+      name: 'brief',
+      description: 'Human-readable daily brief',
+      field_type: { type: 'text' },
+    }),
   })
 }
 
@@ -166,8 +186,16 @@ export function seedMeterInspect(): AgentSpecDraft {
     pacing: { min_interval_secs: 300, max_runs_per_day: 96, failure_threshold: 3 },
     output: fields(
       true,
-      { name: 'status', description: 'Overall status' },
-      { name: 'anomaly_count', description: 'Number of anomalies detected' },
+      {
+        name: 'status',
+        description: 'Overall status',
+        field_type: { type: 'enum', values: ['normal', 'abnormal', 'check'] },
+      },
+      {
+        name: 'anomaly_count',
+        description: 'Number of anomalies detected',
+        field_type: { type: 'number' },
+      },
     ),
   })
 }
@@ -192,8 +220,16 @@ export function seedEventReview(): AgentSpecDraft {
     pacing: { burst_merge_secs: 15, min_interval_secs: 60, max_runs_per_day: 200, failure_threshold: 3 },
     output: fields(
       true,
-      { name: 'status', description: 'Event verdict' },
-      { name: 'detail', description: 'Short explanation' },
+      {
+        name: 'status',
+        description: 'Event verdict (normal / warning / abnormal)',
+        field_type: { type: 'enum', values: ['normal', 'warning', 'abnormal'] },
+      },
+      {
+        name: 'is_alert',
+        description: 'Whether this event requires operator attention',
+        field_type: { type: 'boolean' },
+      },
     ),
   })
 }
@@ -206,7 +242,11 @@ export function seedWeekly(): AgentSpecDraft {
     trigger: { kind: 'cron', expr: '0 9 * * 1', timezone: 'Asia/Shanghai' },
     tool_policy: 'disabled',
     notify: COMPLETE_NOTIFY,
-    output: fields(false, { name: 'report', description: 'Weekly summary' }),
+    output: fields(false, {
+      name: 'report',
+      description: 'Weekly summary',
+      field_type: { type: 'text' },
+    }),
   })
 }
 
@@ -218,7 +258,11 @@ export function seedShift(): AgentSpecDraft {
     trigger: { kind: 'interval', every_secs: 30 * 60 },
     notify: ALERT_NOTIFY,
     pacing: { min_interval_secs: 600, failure_threshold: 3 },
-    output: fields(true, { name: 'delta', description: 'What changed since last look' }),
+    output: fields(true, {
+      name: 'delta',
+      description: 'What changed since last look',
+      field_type: { type: 'text' },
+    }),
   })
 }
 
@@ -230,11 +274,7 @@ export function seedPatrol(): AgentSpecDraft {
     trigger: { kind: 'interval', every_secs: 60 * 60 },
     notify: ALERT_NOTIFY,
     pacing: { min_interval_secs: 1800, max_runs_per_day: 24, failure_threshold: 3 },
-    output: fields(
-      false,
-      { name: 'status', description: 'Patrol status' },
-      { name: 'findings', description: 'Notable findings' },
-    ),
+    output: { fields: [], publish: false },
   })
 }
 

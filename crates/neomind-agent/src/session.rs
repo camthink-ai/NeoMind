@@ -822,20 +822,45 @@ struct ImageDelegation {
     paths: Vec<Option<String>>,
 }
 
+fn is_decision_only_companion(inst: &neomind_storage::LlmBackendInstance) -> bool {
+    inst.capabilities.is_decision_only() || inst.id.starts_with("builtin-decision-")
+}
+
+fn companion_priority(inst: &neomind_storage::LlmBackendInstance) -> u8 {
+    if inst.id.starts_with("builtin-vlm-") {
+        0
+    } else if matches!(
+        inst.capabilities.multimodal_source.as_deref(),
+        Some("runtime_api" | "registry" | "user_override")
+    ) {
+        1
+    } else {
+        2
+    }
+}
+
+#[cfg(test)]
 fn select_companion_instance(
     manager: &crate::llm_backends::LlmBackendInstanceManager,
 ) -> Option<neomind_storage::LlmBackendInstance> {
+    select_companion_candidates(manager).into_iter().next()
+}
+
+fn select_companion_candidates(
+    manager: &crate::llm_backends::LlmBackendInstanceManager,
+) -> Vec<neomind_storage::LlmBackendInstance> {
     let active_id = manager.get_active_instance().map(|i| i.id);
-    let instances = manager.list_instances();
-    instances
-        .iter()
-        .find(|i| i.id.starts_with("builtin-vlm-") && i.capabilities.supports_multimodal)
-        .or_else(|| {
-            instances
-                .iter()
-                .find(|i| i.capabilities.supports_multimodal && Some(&i.id) != active_id.as_ref())
+    let mut candidates: Vec<_> = manager
+        .list_instances()
+        .into_iter()
+        .filter(|i| {
+            i.capabilities.supports_multimodal
+                && !is_decision_only_companion(i)
+                && Some(&i.id) != active_id.as_ref()
         })
-        .cloned()
+        .collect();
+    candidates.sort_by_key(|i| (companion_priority(i), i.id.clone()));
+    candidates
 }
 
 async fn delegate_images_to_companion(message: &str, images: &[String]) -> Option<ImageDelegation> {
@@ -845,15 +870,17 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
         return None;
     }
     let manager = get_instance_manager().ok()?;
-    let companion = select_companion_instance(&manager)?;
-    let runtime = manager.get_runtime(&companion.id).await.ok()?;
+    let candidates = select_companion_candidates(&manager);
+    if candidates.is_empty() {
+        return None;
+    }
 
     use neomind_core::llm::backend::{GenerationParams, LlmInput};
     use neomind_core::message::{Content, ContentPart, Message, MessageRole};
 
     let images_dir = neomind_core::paths::images_dir();
-    let mut captions = Vec::with_capacity(images.len());
     let mut paths = Vec::with_capacity(images.len());
+    let mut encoded_images: Vec<(String, String)> = Vec::with_capacity(images.len());
     for img in images {
         // Prefer durable path early so the turn prompt and history share it.
         let path = if img.starts_with("/api/images/") {
@@ -863,57 +890,110 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
         } else {
             None
         };
-        paths.push(path.clone());
+        paths.push(path);
 
         // Chat uploads arrive as data URLs — anything else takes the
         // legacy error path rather than guessing the encoding.
         let raw = img.trim().strip_prefix("data:")?;
         let (mime, data) = raw.split_once(",")?;
         let mime = mime.strip_suffix(";base64")?.to_string();
-        let msg = Message::new(
-            MessageRole::User,
-            Content::Parts(vec![
-                ContentPart::text(
-                    "Describe this image factually and concisely: objects, people, visible text, colors, and the overall scene. Describe only what is visible — do not speculate. Keep under 120 Chinese characters or ~60 English words.",
-                ),
-                ContentPart::image_base64(data, &mime),
-            ]),
-        );
-        let input = LlmInput {
-            messages: vec![msg],
-            params: GenerationParams {
-                max_tokens: Some(200),
-                cache_prompt: Some(false),
-                ..Default::default()
-            },
-            model: None,
-            stream: false,
-            tools: None,
-            tool_choice: None,
-        };
-        let out =
-            tokio::time::timeout(std::time::Duration::from_secs(120), runtime.generate(input))
-                .await
-                .ok()?
-                .ok()?;
-        let text = out.text.trim();
-        if text.is_empty() {
-            return None;
-        }
-        // Soft-clip caption for album/prompt budget.
-        let clipped: String = text.chars().take(160).collect();
-        captions.push(clipped);
+        encoded_images.push((data.to_string(), mime));
     }
+
+    let mut chosen: Option<(String, Vec<String>)> = None;
+    for companion in candidates {
+        let runtime = match manager.get_runtime(&companion.id).await {
+            Ok(rt) => rt,
+            Err(e) => {
+                tracing::warn!(
+                    companion = %companion.id,
+                    error = %e,
+                    "session: vision companion failed to initialize, trying next"
+                );
+                continue;
+            }
+        };
+        let mut captions = Vec::with_capacity(encoded_images.len());
+        let mut all_ok = true;
+        for (data, mime) in &encoded_images {
+            let msg = Message::new(
+                MessageRole::User,
+                Content::Parts(vec![
+                    ContentPart::text(
+                        "Describe this image factually and concisely: objects, people, visible text, colors, and the overall scene. Describe only what is visible — do not speculate. Keep under 120 Chinese characters or ~60 English words.",
+                    ),
+                    ContentPart::image_base64(data, mime),
+                ]),
+            );
+            let input = LlmInput {
+                messages: vec![msg],
+                params: GenerationParams {
+                    max_tokens: Some(200),
+                    cache_prompt: Some(false),
+                    ..Default::default()
+                },
+                model: None,
+                stream: false,
+                tools: None,
+                tool_choice: None,
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(120), runtime.generate(input))
+                .await
+            {
+                Ok(Ok(out)) if !out.text.trim().is_empty() => {
+                    // Soft-clip caption for album/prompt budget.
+                    let clipped: String = out.text.trim().chars().take(160).collect();
+                    captions.push(clipped);
+                }
+                Ok(Ok(_)) => {
+                    tracing::warn!(
+                        companion = %companion.id,
+                        "session: vision companion returned empty caption, trying next"
+                    );
+                    all_ok = false;
+                    break;
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        companion = %companion.id,
+                        error = %e,
+                        "session: vision companion failed, trying next"
+                    );
+                    all_ok = false;
+                    break;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        companion = %companion.id,
+                        "session: vision companion timed out, trying next"
+                    );
+                    all_ok = false;
+                    break;
+                }
+            }
+        }
+        if all_ok {
+            chosen = Some((companion.id, captions));
+            break;
+        }
+    }
+
+    let (companion_id, captions) = chosen?;
 
     let mut combined = message.to_string();
     // Pixels are not inline on the text-only primary; durable paths remain
     // usable with vision / OCR / image_edit. Short captions ≠ OCR full text.
     combined.push_str(&format!(
         "\n\n[The user attached {} image(s). A local vision companion wrote short \
-         captions below — useful for orientation, NOT a substitute for OCR. \
-         Pixels are not inline on this text model. Pass the /api/images/… path \
-         (or img_N from Session images) to vision / OCR / image_edit when you \
-         need exact text or finer analysis.]\n",
+         captions below — useful for orientation, NOT a substitute for OCR or \
+         coordinates. Pixels are not inline on this text model. Answer directly \
+         when the caption already suffices. Pass the /api/images/… path (or \
+         img_N from Session images): to find and box an object in one step, call \
+         vision(image=..., locate=\"<specific object name>\", annotate=true) \
+         (e.g. locate=\"yellow crane\" or locate=\"person in blue jacket\"; omit \
+         annotate only when you need pixel boxes for image_edit crop/custom edits \
+         — never guess coordinates); for exact text or finer detail call \
+         vision(image=..., prompt=...).]\n",
         captions.len()
     ));
     for (i, d) in captions.iter().enumerate() {
@@ -925,7 +1005,7 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
         combined.push_str(&format!("[Image {}{}] {}\n", i + 1, path_note, d));
     }
     tracing::info!(
-        companion = %companion.id,
+        companion = %companion_id,
         images = captions.len(),
         "session: delegated chat images to the vision companion"
     );
@@ -2612,6 +2692,26 @@ Assistant: {ar}\n"
                 .filter(|&v| v > 0)
                 .unwrap_or(default_idle_secs);
             let max_defer_secs: u64 = if is_rknn3 { 300 } else { 120 };
+
+            // Pre-LLM System One gate: skip idle wait and 2,000-token main-LLM
+            // extraction on transient live queries/commands/greetings.
+            if let crate::memory::extract_gate_sysone::MemoryGateOutcome::SkipLlm {
+                p_worth,
+                category,
+                latency_ms,
+                model,
+            } = crate::memory::extract_gate_sysone::evaluate_memory_extract_gate(&um, &ar).await
+            {
+                tracing::info!(
+                    session_id,
+                    p_worth,
+                    category = %category,
+                    latency_ms,
+                    model = %model,
+                    "memory extraction: skipped by System One gate"
+                );
+                return;
+            }
 
             tokio::time::sleep(std::time::Duration::from_secs(idle_wait_secs)).await;
             let deadline =
@@ -6541,10 +6641,68 @@ mod companion_delegation_tests {
             combined.prompt
         );
         assert!(
+            combined.prompt.contains("annotate=true"),
+            "delegated turns must guide one-step localization + annotation via vision(locate=..., annotate=true): {}",
+            combined.prompt
+        );
+        assert!(
             !combined.prompt.contains("Do NOT call the vision tool"),
             "must not forbid vision/OCR when paths are available: {}",
             combined.prompt
         );
+    }
+
+    #[cfg(feature = "llamacpp")]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn delegation_skips_decision_only_and_prefers_verified_companion_with_fallback() {
+        let (endpoint, _h) = fake_vlm_server().await;
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store(
+            "companion-fallback",
+        )));
+
+        // 1. Decision-only d1-2b with supports_multimodal=true must NEVER be picked for captioning.
+        let mut d1 =
+            LlmBackendInstance::new("aaa-d1-2b".into(), "d1-2b".into(), LlmBackendType::LlamaCpp);
+        d1.endpoint = Some("http://127.0.0.1:1".into());
+        d1.model = "d1-2b".into();
+        d1.capabilities.supports_multimodal = true;
+        d1.capabilities.decision = Some(neomind_storage::llm_backends::DecisionCapabilities {
+            decision_only: true,
+            supports_vision: true,
+            max_ctx: Some(8192),
+            primitives: vec!["noul".into(), "boxes".into()],
+        });
+        manager.upsert_instance(d1).await.unwrap();
+
+        // 2. Unverified dead Ollama backend (sorts alphabetically before healthy companion).
+        let mut dead_ollama = LlmBackendInstance::new(
+            "bbb-dead-ollama".into(),
+            "Dead Ollama".into(),
+            LlmBackendType::Ollama,
+        );
+        dead_ollama.endpoint = Some("http://127.0.0.1:1".into());
+        dead_ollama.model = "missing:4b".into();
+        dead_ollama.capabilities.supports_multimodal = true;
+        manager.upsert_instance(dead_ollama).await.unwrap();
+
+        // 3. Verified healthy external VLM companion.
+        let mut healthy = LlmBackendInstance::new(
+            "zzz-healthy-vlm".into(),
+            "Healthy VLM".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        healthy.endpoint = Some(endpoint);
+        healthy.model = "fake-vlm".into();
+        healthy.capabilities.supports_multimodal = true;
+        healthy.capabilities.multimodal_source = Some("runtime_api".into());
+        manager.upsert_instance(healthy).await.unwrap();
+        set_instance_manager(manager);
+
+        let delegated = delegate_images_to_companion("describe", &[data_url()])
+            .await
+            .expect("delegation must skip decision_only and prefer healthy verified VLM");
+        assert!(delegated.prompt.contains("a red square and a green circle"));
     }
 
     #[serial_test::serial]

@@ -185,9 +185,11 @@ pub(super) const THRASH_BREAKER_ONLY_ROUNDS_LIMIT: usize = 2;
 /// with zero intervening non-`file_write` tool execution (`shell`, `file_read`, etc.).
 pub(super) const THRASH_CONSECUTIVE_UNEXECUTED_WRITES_LIMIT: usize = 3;
 /// Total full-file `file_write` overwrites to the exact same path in one turn
-/// (lowered to 4 when the turn already has unverified failures).
-pub(super) const THRASH_SAME_PATH_TOTAL_WRITES_LIMIT: usize = 5;
-pub(super) const THRASH_SAME_PATH_FAILED_WRITES_LIMIT: usize = 4;
+/// (lowered to 6 when the turn already has unverified failures so legitimate
+/// `write -> test -> fix` debug cycles are not cut off right after writing a fix
+/// before the follow-up test command executes).
+pub(super) const THRASH_SAME_PATH_TOTAL_WRITES_LIMIT: usize = 7;
+pub(super) const THRASH_SAME_PATH_FAILED_WRITES_LIMIT: usize = 6;
 
 fn normalize_guard_file_path(path: &str) -> Option<String> {
     let mut trimmed = path.trim();
@@ -781,25 +783,25 @@ mod tests {
         assert!(!g2.observe_file_writes(&["c.py".to_string()], false, false));
         assert_eq!(g2.consecutive_same_path_writes, 1);
 
-        // 3) Interleaving another tool resets consecutive streak; 4 total ok writes pass, 5th trips.
+        // 3) Interleaving another tool resets consecutive streak; 6 total ok writes pass, 7th trips.
         let mut g3 = LoopGuard::default();
-        assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
-        assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
-        assert!(!g3.observe_file_writes(&[], true, false));
-        assert_eq!(g3.consecutive_same_path_writes, 0);
-        assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
-        assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        for _ in 0..3 {
+            assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+            assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+            assert!(!g3.observe_file_writes(&[], true, false));
+            assert_eq!(g3.consecutive_same_path_writes, 0);
+        }
         assert!(g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
 
-        // 4) With prior unverified failures, 4th write to the same path trips early.
+        // 4) With prior unverified failures, 5 interleaved edit-test writes pass, 6th trips.
         let mut g4 = LoopGuard {
             total_unverified_failures: 1,
             ..Default::default()
         };
-        assert!(!g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
-        assert!(!g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
-        assert!(!g4.observe_file_writes(&[], true, false));
-        assert!(!g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        for _ in 0..5 {
+            assert!(!g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+            assert!(!g4.observe_file_writes(&[], true, false));
+        }
         assert!(g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
     }
 }

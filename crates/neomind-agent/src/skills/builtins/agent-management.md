@@ -10,7 +10,7 @@ origin: builtin
 priority: 85
 token_budget: 10000
 triggers:
-  keywords: [agent, 代理, AI代理, agent create, 创建代理, agent control, schedule, cron, interval, manual, 监控, agent invoke, 调用代理, agent memory, 代理记忆, agent execution, 代理执行, 定时任务, scheduled task, agent schedule, agent update, 按需, 手动执行, job, jobs, ai job, AI job, AI任务, AI 任务, ai task, AI task, AI 任务, task, 巡检, 巡检任务, 盯盘, 盯着, 帮我盯, 帮我盯着, 定时检查, 定期检查, 例行检查, 自动检查, 每天检查, 定时跑, 跑个任务, 建个任务, 每天自动, 定期执行, keep an eye, check regularly, watch for, run daily, recurring task, set up a job, make a task, create a task, is it ok, is it okay, ok right now, okay right now, 还好吗, 还好么, 正常吗, 正常不, 怎么样了, 现在怎样, latest execution, 最新结论, query conclusion, 发给IM, 发送给IM, 简报给IM, 通知IM, 任务完成后]
+  keywords: [agent, 代理, AI代理, AI助手, 视觉巡检, 视觉巡检AI助手, 摄像头巡检, 视觉模型, agent create, 创建代理, agent control, schedule, cron, interval, manual, 监控, agent invoke, 调用代理, agent memory, 代理记忆, agent execution, 代理执行, 定时任务, scheduled task, agent schedule, agent update, 按需, 手动执行, job, jobs, ai job, AI job, AI任务, AI 任务, ai task, AI task, AI 任务, task, 巡检, 巡检任务, 盯盘, 盯着, 帮我盯, 帮我盯着, 定时检查, 定期检查, 例行检查, 自动检查, 每天检查, 定时跑, 跑个任务, 建个任务, 每天自动, 定期执行, keep an eye, check regularly, watch for, run daily, recurring task, set up a job, make a task, create a task, is it ok, is it okay, ok right now, okay right now, 还好吗, 还好么, 正常吗, 正常不, 怎么样了, 现在怎样, latest execution, 最新结论, query conclusion, 发给IM, 发送给IM, 简报给IM, 通知IM, 任务完成后]
   tool_target:
     - tool: agent
       actions: [list, get, plan-preview, create, update, delete, control, test, invoke, memory, executions, latest-execution, conversation, send-message]
@@ -22,11 +22,15 @@ anti_triggers:
 
 **Status / "is it OK right now" questions** about something an agent already watches: `neomind agent list` → match by name → `neomind agent latest-execution <ID>` (via shell). Do **not** invent a reading from an empty `device list` / system-info, and do **not** `agent invoke` unless the user asked for a fresh recheck.
 NEVER use the `skill` tool (`skill(action="create")`) to create an AI Agent — always run `neomind agent create` via `shell`.
-To create a structured AI Agent that writes computed metrics back to a device, run `neomind agent create` via `shell` with `--every <interval> --device-ids <dev_id> --execution-mode structured --no-tools --output-schema <json>` (never guess `--schedule`, `--mode`, or `--bindings`; load section `Execution Modes` for the exact `--output-schema` and `write_targets` JSON format).
+To create a structured AI Agent that writes computed metrics back to a device, run `neomind agent create` via `shell` with `--every <interval> --device-ids <dev_id> --execution-mode structured --no-tools --output-schema <json>` — when the user asks to write a field back to a device (`回写到设备`), you MUST include `"write_targets":[{"target":{"kind":"device","device_id":"<dev_id>"},"metric":"<target_metric>"}]` on that field inside `--output-schema` and verify `"write_targets"` appears in `neomind agent get` before claiming completion.
 Read an existing conclusion with neomind agent latest-execution <ID> before starting a new run. Resolve names with agent list/get; use the intended agent, not a guessed ID.
-Use neomind agent invoke <ID> [input] for an explicitly requested fresh execution. Input requirements depend on the agent's task and bindings. Executing means the existing run continues; query its result instead of invoking again.
+Use `neomind agent invoke <ID> [input]` whenever the user asks to **run / execute / trigger** an existing or newly created agent (e.g. "执行一次看看结果", "触发刚建好的代理", "run the agent") — NEVER manually run `device list`/`get`/`history` yourself to imitate what the agent does. Input is optional (the agent already knows its own prompt and bindings). Executing means the existing run continues; query its result instead of invoking again.
 Choose focused for one-pass analysis, free for tool-driven tasks, structured for schema-validated output. Structured agents require actual bound input (`Tool` memory mode, `--no-tools`); focused/free default to `Assistant` memory mode (carrying recent execution journal). Match the model to the task: non-tool vision/SLMs for `structured`, 1.7B–4B for `focused`, tool-capable 7B+/cloud models (`supports_tools: true`) for open `free` multi-round loops.
-Choose manual for on-demand work, interval for elapsed periods, cron for local-time schedules, event for telemetry triggers. Cron must use the user's timezone; verify schedule and timezone on readback.
+Choose manual for on-demand work, interval for elapsed periods, cron for local-time schedules, event for telemetry triggers. When the user asks for an event-driven agent ("事件驱动" / "监听上报" / "event"), you MUST pass `--schedule-type event` (NEVER substitute `--every 1m`). Cron must use the user's timezone; verify schedule and timezone on readback.
+For conditional alerts ("超过阈值告警" / "发现异常通知") and monitor+control agents (`--commands`), ALWAYS use `--notify '{"channels":["<real-channel>"],"on":"alert"}'` (`on_alert: true, on_complete: false`) — NEVER use `"on":"always"` (which spams on normal readings and executes `--commands` on every nominal run!).
+When `--notify` is configured with `on="always"` or `on="alert"`, NEVER write instructions inside `--prompt` telling the agent to send messages, save to output channels, or run `channel-test` (the platform delivers the final output automatically; manual `message send` causes duplicate IM delivery and broadcasts to other channels).
+When confirming a newly created agent, always state its exact ID (`agt_...`) and tell the user they can trigger it with `neomind agent invoke <ID>`.
+If a requested notification channel does NOT exist in `neomind message channel-list` OR requested flags conflict (e.g. `--no-tools` + `on=judgment`), STOP and inform the user clearly BEFORE running `neomind agent create` (never create a broken agent with empty `notify`).
 Creation can activate scheduled work immediately. Preserve scope, bindings and notification intent. For schema, bindings, event filters, notification routing and examples, load the relevant reference section.
 After create/update, read back the configuration. Verify run records and conclusion before claiming the requested analysis completed.
 Chat create workflow: `neomind agent plan-preview --draft '{"name":"daily-brief","user_prompt":"Check devices","trigger":{"kind":"manual"},"input":{"requirements":[]},"tool_policy":"disabled"}'` (static EffectivePlan, zero reads) → `agent create` → `agent test <id>` or `agent invoke --dry-run` (authorized trial, not formal history) → `agent invoke` (formal). Prefer ID + config_version for later edits; do not paste Chat history into `--prompt`.
@@ -64,25 +68,35 @@ Agents are LLM-powered automated tasks. They can be scheduled (interval/cron) or
 
 New agents are created **active** and may run immediately. Follow these steps — never paste Chat history into `--prompt`.
 
-1. **Discover real IDs & channels first**: `device list` → `device get <ID>` (metric names/types); if external notifications are requested, run `neomind message channel-list` and use the **exact** channel name returned (never invent placeholders like `feishu:main`, `telegram:main`, or `webhook:ops`). Never invent `device_id` / metric fields.
-2. **Pick mode / trigger / notify / tools** from the profile table below. Hard rule: `--no-tools` conflicts with `--notify on=judgment` (judgment needs `--allowed-tools shell`). Prefer `--allowed-tools shell` over unrestricted tools; never enable tools on a backend with `supports_tools: false` (check `neomind llm list` or use `--no-tools`). Use `--output-schema` only for `structured`.
-3. **Isolate context & match user language**: write `--prompt` in the **same language as the user** (Chinese user → Chinese `--prompt`). Distill a clean business task (target, exact read-only CLI commands to run if in `free` mode, output format, silence rules). When `--notify` is already configured with `on="always"` / `on_complete` / `on_alert`, **do NOT** tell the agent inside `--prompt` to call Feishu/webhook/message tools itself — let `--notify` deliver the final answer automatically. Do not dump chat troubleshooting into the agent.
-4. **Report the effective summary**: after create/update, read back mode, schedule, bindings, tool_config, notify — and surface any `warnings` from the response (and fix any invalid channel/backend warning immediately).
+1. **Discover real IDs & channels first**: `device list` → `device get <ID>` (metric names/types); if external notifications are requested, run `neomind message channel-list` and use the **exact** channel name returned (never invent placeholders like `feishu:main`, `telegram:main`, or `webhook:ops`). If the user names a channel that does NOT exist in `channel-list`, STOP and report the missing channel (plus available channels) before creating. Never invent `device_id` / metric fields.
+2. **Pick mode / trigger / notify / tools** from the profile table below. Hard rules:
+   - `--no-tools` conflicts with `--notify on=judgment`; if the user asks for both, STOP and explain the conflict instead of silently dropping `--notify`.
+   - For conditional alerts and monitor+control (`--commands`), ALWAYS use `--notify '{"channels":["<real>"],"on":"alert"}'` (NEVER `"always"`, which triggers notifications & `--commands` on normal readings!).
+   - Prefer `--allowed-tools shell` over unrestricted tools; never enable tools on a backend with `supports_tools: false` (check `neomind llm list` or use `--no-tools`). For camera/vision agents (`image`/`frame` input), check `neomind llm list` and pass `--llm-backend <vlm_id>` for the multimodal (`multimodal: true`) backend (if omitted while the active LLM is text-only, NeoMind auto-selects a configured VLM backend). Use `--output-schema` only for `structured`.
+3. **Isolate context & match user language**: write `--prompt` in the **same language as the user** (Chinese user → Chinese `--prompt`). Distill a clean business task (target, exact read-only CLI commands to run if in `free` mode, output format, silence rules). When `--notify` is already configured with `on="always"` / `on="alert"` / `on_complete` / `on_alert`, **do NOT** tell the agent inside `--prompt` to call Feishu/webhook/message tools itself — let `--notify` deliver the final answer automatically. Do not dump chat troubleshooting into the agent.
+4. **Report the effective summary**: after create/update, read back mode, schedule, bindings, `output.fields` (including `write_targets` if requested), tool_config, notify — and surface any `warnings` from the response (and fix any invalid channel/backend warning immediately).
 
 | Profile | Mode | Trigger | Notify | Tools | Bindings | Example |
 |---|---|---|---|---|---|---|
-| 1a pure analysis / always report | focused | event / interval / cron | always | `--no-tools` | required metrics/device-ids | status digest, describe every frame |
-| 1b conditional alert | focused | event / interval | judgment | `--allowed-tools shell` | required metrics/device-ids | temp alert, vision anomaly→message |
-| 2 structured label | structured | event / interval | failure | (none; L0) | metrics + `--output-schema` | risk enum / people count |
-| 3 monitor + limited control | focused | event / interval | judgment or failure | `--allowed-tools shell` (+ whitelist) | metrics + `--commands` | overheat → shutdown + notify |
-| 4 cross-device inspect | free | cron / interval | always or judgment | default (optional whitelist) | optional | daily patrol |
+| 1a pure analysis / always report | focused | event / interval / cron | `"always"` | `--no-tools` | required metrics/device-ids | status digest, daily brief |
+| 1b conditional alert | focused | event / interval | `"alert"` | `--no-tools` or `--allowed-tools shell` | required metrics/device-ids | temp > 8°C alert, vision fire/smoke→notify |
+| 2 structured label + write-back | structured | event / interval | `"failure"` or `"alert"` | `--no-tools` (L0) | metrics + `--output-schema` (preserve `"type":"enum","values":[...]` / `"type":"boolean"` + `write_targets` when requested — pure enum/boolean accelerates via System One when installed) | risk level / breach flag / people count |
+| 3 monitor + limited control | focused | event / interval | `"alert"` | `--no-tools` or `--allowed-tools shell` | metrics + `--commands` | overload > 120kW → shed_load + notify |
+| 4 cross-device inspect | free | cron / interval | `"always"` or `"alert"` | default (optional whitelist) | optional | daily patrol |
 
 ```bash
-# 1b — focused + judgment + shell only (bind real IDs from device get)
-neomind agent create --name 'Temp Alert' --prompt 'Alert only when temp > 30C' \
+# 1b — focused + event + conditional alert (bind real IDs from device get & channel-list)
+neomind agent create --name 'Temp Alert' --prompt 'Alert only when temp_cal > 8C' \
   --schedule-type event --execution-mode focused \
-  --metrics '[{"device_id":"<real-id>","metric_name":"temperature","display_name":"Temp"}]' \
-  --allowed-tools shell --notify '{"channels":["IM"],"on":"judgment"}'
+  --metrics '[{"device_id":"<real-id>","metric_name":"temp_cal","display_name":"Temp"}]' \
+  --no-tools --notify '{"channels":["<real-channel>"],"on":"alert"}'
+
+# 3 — monitor + limited control (ALWAYS pair --commands with "on":"alert" so normal ticks never actuate!)
+neomind agent create --name 'Overload Guard' --prompt 'Alert and shed load only when power_kw > 120kW' \
+  --schedule-type event --execution-mode focused \
+  --metrics '[{"device_id":"<meter-id>","metric_name":"power_kw","display_name":"Power"}]' \
+  --commands '[{"device_id":"<breaker-id>","command_name":"shed_load"}]' \
+  --no-tools --notify '{"channels":["<real-channel>"],"on":"alert"}'
 
 # Pause / resume later
 neomind agent control <id> paused
@@ -123,7 +137,7 @@ neomind agent create --name '冷库巡检' --prompt '判断冷库状态' \
   --output-schema '[{"name":"status","field_type":{"type":"enum","values":["正常","异常"]},"description":"整体状态"},{"name":"score","field_type":{"type":"number"},"unit":"分"}]'
 ```
 
-Field types: `number`, `text`, `boolean`, `{"type":"enum","values":[...]}`.
+Field types: `number`, `text`, `boolean`, `{"type":"enum","values":[...]}`, `{"type":"score","values":["1: normal","2: minor","3: severe"]}` (ordered rubric levels, lowest first), `{"type":"bounded_int","values":[0,20]}` (discrete integer `[min, max]`; spans `max - min <= 127` on non-OCR tasks accelerate via System One).
 On structured agents the fields come from the single inference. On free/
 focused agents the contract rides along: after the run, one extra step
 renders the conclusion into the schema. Field NAMES become data-source keys
@@ -161,9 +175,9 @@ the compact shorthand (`on`) or the explicit three-way `NotifyPolicy` fields
 (`on_complete`, `on_alert`, `on_failure`, `pending_confirmation`):
 
 ```bash
-# Always run `neomind message channel-list` first and pass exact channel names (e.g. "IM", "feishu-alerts").
-neomind agent update 冷库巡检 --notify '{"channels":["IM","<exact-channel-name>"],"on":"always"}'
-neomind agent update 冷库巡检 --notify '{"channels":["IM"],"on_alert":true,"on_failure":true}'
+# Always run `neomind message channel-list` first and pass exact channel names (e.g. "IM", "ops-webhook").
+neomind agent update 冷库巡检 --notify '{"channels":["IM","<exact-channel-name>"],"on":"alert"}'
+neomind agent update 冷库巡检 --notify '{"channels":["IM"],"on":"always"}'
 ```
 
 Compact `on` shorthand:
@@ -171,18 +185,15 @@ Compact `on` shorthand:
 | `on` | Equivalent policy | Sends |
 |---|---|---|
 | `"failure"` (default) | `on_failure: true` | only when the run fails — silence is health |
-| `"always"` | `on_complete: true, on_failure: true` | every run, success or failure |
-| `"judgment"` | `pending_confirmation: true` | **nothing automatically.** The task decides in its own prompt whether to send a message via tools |
+| `"alert"` (RECOMMENDED for alerts & `--commands`) | `on_alert: true, on_failure: true` | only when anomaly/alert criteria are met (and gates `--commands` + enables System One `patrol_gate` fast-pass) |
+| `"always"` | `on_complete: true, on_failure: true` | every run, success or failure (for daily briefs / digests only — NEVER for conditional alerts or `--commands`!) |
+| `"judgment"` | `on_alert: true` (when `channels` non-empty) or `pending_confirmation: true` | conditional alert / agent-decided delivery; conflicts with `--no-tools` |
 
 Channel names come from `neomind message channel-list`. Notification delivery is
 strictly policy-driven (there is no keyword-sniffing fallback on conclusion
-text), so `"judgment"` stays quiet unless the agent explicitly sends a message.
-
-Reach for `"judgment"` when the user asks for something periodic but does not
-want a message every time — "only tell me if it matters", "别每次都发", "让它自己判断".
-The task gets the tools and the instruction to judge; you do not need to write
-that logic. Do **not** combine it with `"always"` reasoning ("it should also
-send every time") — pick one.
+text). Reach for `"alert"` whenever the user asks for conditional alerting
+("超过阈值告警", "发现异常通知", "别每次都发") or monitor+control (`--commands`).
+Do **not** combine conditional alerting with `"always"` — pick `"alert"` instead.
 
 `IM` is a built-in channel — no setup, and always available. Reach for it
 whenever the user asks to be told where they are already talking to you
@@ -259,7 +270,7 @@ neomind agent create \
   [--schedule-type <event|interval|cron|manual>] [--schedule-config '<config>'] \
   [--event-filter '<json>'] [--timezone '<IANA>'] [--every <dur>] \
   [--execution-mode <focused|free|structured>] [--output-schema '<json>'] \
-  [--notify '{"channels":["name"],"on":"failure|always|judgment"}'] \
+  [--notify '{"channels":["name"],"on":"failure|always|alert|judgment"}'] \
   [--no-tools] [--allowed-tools <list|all>] \
   [--llm-backend '<backend_id>'] \
   [--device-ids 'id1,id2'] [--metrics '<json>'] [--commands '<json>'] [--resources '<json>']

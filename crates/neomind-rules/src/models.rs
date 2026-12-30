@@ -336,16 +336,31 @@ pub enum RuleCondition {
 }
 
 impl RuleCondition {
-    /// Collect all `DataSourceId`s referenced by this condition tree.
+    /// Collect all distinct `DataSourceId`s referenced by this condition tree,
+    /// preserving first-seen order.
     pub fn extract_sources(&self) -> Vec<DataSourceId> {
-        match self {
-            RuleCondition::Comparison { source, .. } => vec![source.clone()],
-            RuleCondition::Range { source, .. } => vec![source.clone()],
-            RuleCondition::Logical { conditions, .. } => conditions
-                .iter()
-                .flat_map(|c| c.extract_sources())
-                .collect(),
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        fn collect(
+            cond: &RuleCondition,
+            out: &mut Vec<DataSourceId>,
+            seen: &mut std::collections::HashSet<String>,
+        ) {
+            match cond {
+                RuleCondition::Comparison { source, .. } | RuleCondition::Range { source, .. } => {
+                    if seen.insert(source.storage_key()) {
+                        out.push(source.clone());
+                    }
+                }
+                RuleCondition::Logical { conditions, .. } => {
+                    for c in conditions {
+                        collect(c, out, seen);
+                    }
+                }
+            }
         }
+        collect(self, &mut out, &mut seen);
+        out
     }
 
     /// Evaluate the condition against a value provider.

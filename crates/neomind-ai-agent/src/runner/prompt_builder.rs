@@ -210,11 +210,16 @@ fn format_caller_section(caller: &CallerInput) -> String {
     if parts.is_empty() {
         String::new()
     } else {
-        format!(
-            "\n## Caller Input (invoked by external request)\n{}\n",
-            parts.join("\n")
-        )
+        format!("\n{CALLER_INPUT_HEADER}\n{}\n", parts.join("\n"))
     }
+}
+
+/// Canonical marker injected into `spec.user_prompt` when an agent is invoked with caller input.
+pub const CALLER_INPUT_HEADER: &str = "## Caller Input (invoked by external request)";
+
+/// Return true when `user_prompt` carries interactive caller input injected via `/invoke` or chat.
+pub fn has_caller_input_marker(user_prompt: &str) -> bool {
+    user_prompt.contains(CALLER_INPUT_HEADER) || user_prompt.contains("[Caller input]")
 }
 
 fn format_item(

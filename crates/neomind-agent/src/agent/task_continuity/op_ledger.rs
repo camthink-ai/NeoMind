@@ -12,6 +12,7 @@ impl TaskState {
     /// Turn binding). A directive on *this* message may grant again after.
     pub fn note_user_turn(&mut self) -> u64 {
         self.turn_count = self.turn_count.saturating_add(1);
+        self.pending_llm_directives.clear();
         if let Some(grant) = &self.user_authorized_new_op
             && grant.confirming_turn < self.turn_count
         {

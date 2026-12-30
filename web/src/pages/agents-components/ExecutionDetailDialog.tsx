@@ -314,43 +314,56 @@ export function ExecutionDetailDialog({
             )}
           />
 
-          {execution.input_summary && (
-            <div className="flex flex-wrap gap-1.5 px-1">
-              {execution.input_summary.metrics_collected > 0 && (
-                <Badge variant="secondary" className="h-5 px-1.5 text-xs">
-                  {t('agents:execution.inputMetrics', { count: execution.input_summary.metrics_collected })}
-                </Badge>
-              )}
-              {execution.input_summary.sources && execution.input_summary.sources.length > 0 && (
-                <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                  {execution.input_summary.sources.slice(0, 4).join(', ')}
-                  {execution.input_summary.sources.length > 4 ? ` +${execution.input_summary.sources.length - 4}` : ''}
-                </Badge>
-              )}
-              {execution.input_summary.missing_keys && execution.input_summary.missing_keys.length > 0 && (
-                <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 text-xs text-warning border-warning">
-                  {t('agents:execution.missingKeys', { keys: execution.input_summary.missing_keys.join(', ') })}
-                </Badge>
-              )}
-              {execution.input_summary.vision_path && (
-                <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 text-xs">
-                  {t('agents:execution.visionPrefix')}: {execution.input_summary.vision_path}
-                </Badge>
-              )}
-              {execution.input_summary.skip_reason && (
-                <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-words px-1.5 py-0.5 text-xs text-warning">
-                  {t('agents:execution.skipPrefix')}: {execution.input_summary.skip_reason}
-                </Badge>
-              )}
-              {execution.input_summary.image_extracted != null && (
-                <Badge variant="secondary" className="h-5 px-1.5 text-xs">
-                  {execution.input_summary.image_extracted
-                    ? t('agents:execution.imageAttachedYes')
-                    : t('agents:execution.imageAttachedNo')}
-                </Badge>
-              )}
-            </div>
-          )}
+          {(() => {
+            const conclusion = execution.decision_process?.conclusion?.trim()
+            const isSysoneFastPass = Boolean(
+              conclusion?.startsWith('Nominal patrol check (skipped main LLM via ') ||
+                conclusion?.startsWith('System One fast-path ('),
+            )
+            if (!execution.input_summary && !isSysoneFastPass) return null
+            return (
+              <div className="flex flex-wrap gap-1.5 px-1">
+                {execution.input_summary && execution.input_summary.metrics_collected > 0 && (
+                  <Badge variant="secondary" className="h-5 px-1.5 text-xs">
+                    {t('agents:execution.inputMetrics', { count: execution.input_summary.metrics_collected })}
+                  </Badge>
+                )}
+                {execution.input_summary?.sources && execution.input_summary.sources.length > 0 && (
+                  <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                    {execution.input_summary.sources.slice(0, 4).join(', ')}
+                    {execution.input_summary.sources.length > 4 ? ` +${execution.input_summary.sources.length - 4}` : ''}
+                  </Badge>
+                )}
+                {execution.input_summary?.missing_keys && execution.input_summary.missing_keys.length > 0 && (
+                  <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 text-xs text-warning border-warning">
+                    {t('agents:execution.missingKeys', { keys: execution.input_summary.missing_keys.join(', ') })}
+                  </Badge>
+                )}
+                {execution.input_summary?.vision_path && (
+                  <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 text-xs">
+                    {t('agents:execution.visionPrefix')}: {execution.input_summary.vision_path}
+                  </Badge>
+                )}
+                {execution.input_summary?.skip_reason && (
+                  <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-words px-1.5 py-0.5 text-xs text-warning">
+                    {t('agents:execution.skipPrefix')}: {execution.input_summary.skip_reason}
+                  </Badge>
+                )}
+                {execution.input_summary?.image_extracted != null && (
+                  <Badge variant="secondary" className="h-5 px-1.5 text-xs">
+                    {execution.input_summary.image_extracted
+                      ? t('agents:execution.imageAttachedYes')
+                      : t('agents:execution.imageAttachedNo')}
+                  </Badge>
+                )}
+                {isSysoneFastPass && (
+                  <Badge variant="outline" className="h-5 px-1.5 text-xs text-foreground">
+                    {t('agents:execution.sysoneFastPass')}
+                  </Badge>
+                )}
+              </div>
+            )
+          })()}
 
           {/* Structured Output (OutputContract projection) */}
           {execution.structured_result && Object.keys(execution.structured_result).length > 0 && (

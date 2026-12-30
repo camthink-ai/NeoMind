@@ -40,7 +40,7 @@ pub use memory_tool::MemoryTool;
 pub use file_edit::FileEditTool;
 pub use file_read::FileReadTool;
 pub use file_write::FileWriteTool;
-pub use vision::{VisionConfig, VisionTool};
+pub use vision::{VisionConfig, VisionFastpathConfig, VisionTool};
 
 pub use image_edit::ImageEditTool;
 

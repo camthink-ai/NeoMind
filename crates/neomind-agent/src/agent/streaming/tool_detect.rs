@@ -89,9 +89,17 @@ pub(crate) fn detect_json_tool_calls(buffer: &str) -> Option<(usize, String, Str
                             && let Some(name_str) = name.as_str()
                         {
                             // Ensure the name is a simple string (not a JSON string containing nested JSON)
-                            // A valid tool name should not start with '[' or '{'
+                            // AND the object looks like a real tool call (has an arguments/params/parameters
+                            // key, or is a lone `{"name": "..."}` zero-arg object) — preventing plain data
+                            // arrays like `[{"name": "sensor-01", "status": "online"}]` from being treated
+                            // as tool calls.
                             let trimmed = name_str.trim();
-                            return !trimmed.starts_with('[') && !trimmed.starts_with('{');
+                            let has_args_key = obj.contains_key("arguments")
+                                || obj.contains_key("params")
+                                || obj.contains_key("parameters");
+                            return !trimmed.starts_with('[')
+                                && !trimmed.starts_with('{')
+                                && (has_args_key || obj.len() == 1);
                         }
                     }
                     false
@@ -145,5 +153,15 @@ mod tests {
     fn still_none_on_no_tool_call() {
         assert!(detect_json_tool_calls("just text, no brackets").is_none());
         assert!(detect_json_tool_calls("[1, 2, 3] plain data only").is_none());
+    }
+
+    #[test]
+    fn data_arrays_with_name_key_are_not_tool_calls() {
+        assert!(detect_json_tool_calls(r#"[{"name": "sensor-01", "status": "online"}]"#).is_none());
+        assert!(
+            detect_json_tool_calls(r#"[{"name": "shell", "arguments": {"command": "ls"}}]"#)
+                .is_some()
+        );
+        assert!(detect_json_tool_calls(r#"[{"name": "ping"}]"#).is_some());
     }
 }

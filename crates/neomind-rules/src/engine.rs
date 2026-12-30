@@ -140,6 +140,8 @@ pub struct RuleEngine {
     for_duration_timer_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Bounds total concurrent spawned rule actions (Notify / Execute / TriggerAgent / RunOperator).
     action_semaphore: Arc<tokio::sync::Semaphore>,
+    /// Optional host-injected System One resolver for async alert triage.
+    decision_resolver: Arc<StdRwLock<Option<crate::sysone_triage::DecisionRuntimeResolver>>>,
 }
 
 /// Identifies the rule execution an action is running under.
@@ -175,6 +177,7 @@ impl RuleEngine {
             for_duration_timers: Arc::new(StdRwLock::new(HashMap::new())),
             for_duration_timer_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             action_semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_RULE_ACTIONS)),
+            decision_resolver: Arc::new(StdRwLock::new(None)),
         }
     }
 
@@ -197,6 +200,7 @@ impl RuleEngine {
             for_duration_timers: Arc::clone(&self.for_duration_timers),
             for_duration_timer_gen: Arc::clone(&self.for_duration_timer_gen),
             action_semaphore: Arc::clone(&self.action_semaphore),
+            decision_resolver: Arc::clone(&self.decision_resolver),
         }
     }
 
@@ -304,6 +308,10 @@ impl RuleEngine {
         *self.agent_trigger.write().await = Some(cb);
     }
 
+    pub fn set_decision_resolver(&self, resolver: crate::sysone_triage::DecisionRuntimeResolver) {
+        *self.decision_resolver.write() = Some(resolver);
+    }
+
     // -- Rule CRUD --
 
     /// Add a compiled rule. Rebuilds subscription index for the rule.
@@ -391,9 +399,10 @@ impl RuleEngine {
             if let RuleTrigger::DataChange { sources } = &rule.trigger {
                 for source in sources {
                     let key = source.storage_key();
-                    idx.entry(key)
-                        .or_insert_with(Vec::new)
-                        .push(rule.id.clone());
+                    let entry = idx.entry(key).or_insert_with(Vec::new);
+                    if !entry.contains(&rule.id) {
+                        entry.push(rule.id.clone());
+                    }
                 }
             }
         }
@@ -1078,6 +1087,8 @@ impl RuleEngine {
                     // that row here (same identity key, overwrite).
                     let history = Arc::clone(&self.history);
                     let store = self.rule_store.read().as_ref().cloned();
+                    let resolver = self.decision_resolver.read().clone();
+                    let trigger_value_owned = trigger_value_display.map(str::to_string);
                     let execution_ref = execution.clone();
                     let accepted = format!("NOTIFY: {}", formatted);
                     let accepted_for_correction = accepted.clone();
@@ -1092,6 +1103,17 @@ impl RuleEngine {
                     };
                     tokio::spawn(async move {
                         let _permit = permit;
+                        // Semantic alert triage (severity escalation / false-alarm suppression)
+                        // runs strictly inside the spawned task so it never blocks EventBus draining.
+                        let triage_cfg = crate::sysone_triage::AlertTriageConfig::from_env();
+                        crate::sysone_triage::triage_rule_notification_message(
+                            &mut msg,
+                            &execution_ref.rule_name,
+                            trigger_value_owned.as_deref(),
+                            resolver.as_ref(),
+                            &triage_cfg,
+                        )
+                        .await;
                         // try_create_message (not create_message): the plain
                         // call returns Ok even when EVERY channel failed —
                         // the message is stored, only the push is lost — and
@@ -2373,5 +2395,337 @@ mod tests {
             assert_eq!(meta["action_index"], expected_idx as u64);
             assert_eq!(meta["display_source"], "device:sensor1:temperature");
         }
+    }
+
+    #[tokio::test]
+    async fn rule_notify_sysone_suppresses_false_alarm_and_escalates_critical() {
+        use neomind_core::decision::{
+            DecisionAnswer, DecisionCapabilities, DecisionError, DecisionRequest, DecisionResponse,
+            DecisionRuntime, IndexMap, infer_decision_primitives_for_model,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct RecordingChannel {
+            name: String,
+            sends: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl neomind_messages::MessageChannel for RecordingChannel {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn channel_type(&self) -> &str {
+                "recording"
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            async fn send(&self, _msg: &neomind_messages::Message) -> neomind_messages::Result<()> {
+                self.sends.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        struct FixedDecision {
+            sev: &'static str,
+            actionable: f32,
+            false_alarm: f32,
+        }
+
+        #[async_trait::async_trait]
+        impl DecisionRuntime for FixedDecision {
+            async fn decide(
+                &self,
+                _req: DecisionRequest,
+            ) -> Result<DecisionResponse, DecisionError> {
+                let mut probs = IndexMap::new();
+                probs.insert(self.sev.to_string(), 0.96);
+                let mut answers = IndexMap::new();
+                answers.insert(
+                    "severity".into(),
+                    DecisionAnswer::Choice {
+                        choice: self.sev.into(),
+                        choices: None,
+                        probabilities: probs,
+                        confidence: Some(0.96),
+                    },
+                );
+                answers.insert(
+                    "actionable".into(),
+                    DecisionAnswer::Noul {
+                        noul: self.actionable,
+                    },
+                );
+                answers.insert(
+                    "false_alarm".into(),
+                    DecisionAnswer::Noul {
+                        noul: self.false_alarm,
+                    },
+                );
+                Ok(DecisionResponse {
+                    id: Some("mock-1".into()),
+                    model: "d1-2b".into(),
+                    answers,
+                    usage: None,
+                    latency_ms: 5,
+                })
+            }
+            fn capabilities(&self) -> DecisionCapabilities {
+                DecisionCapabilities {
+                    decision_only: true,
+                    supports_vision: false,
+                    max_ctx: Some(4096),
+                    primitives: infer_decision_primitives_for_model("d1-2b"),
+                }
+            }
+            fn model_name(&self) -> &str {
+                "d1-2b"
+            }
+        }
+
+        // Case 1: Warning false alarm is stored in-app as FalsePositive with 0 external channel sends.
+        let provider = Arc::new(InMemoryValueProvider::new());
+        let engine = RuleEngine::new(provider.clone());
+        let msg_mgr = Arc::new(neomind_messages::MessageManager::new());
+        let warn_sends = Arc::new(AtomicUsize::new(0));
+        let crit_sends = Arc::new(AtomicUsize::new(0));
+        let registry = msg_mgr.channels().await;
+        {
+            let r = registry.write().await;
+            r.register(Arc::new(RecordingChannel {
+                name: "warning_pager".into(),
+                sends: warn_sends.clone(),
+            }))
+            .await;
+            r.set_filter(
+                "warning_pager",
+                neomind_messages::channels::ChannelFilter {
+                    min_severity: Some(neomind_messages::MessageSeverity::Warning),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            r.register(Arc::new(RecordingChannel {
+                name: "critical_pager".into(),
+                sends: crit_sends.clone(),
+            }))
+            .await;
+            r.set_filter(
+                "critical_pager",
+                neomind_messages::channels::ChannelFilter {
+                    min_severity: Some(neomind_messages::MessageSeverity::Critical),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        engine.set_message_manager(msg_mgr.clone()).await;
+        engine.set_decision_resolver(Arc::new(|| {
+            Some(Arc::new(FixedDecision {
+                sev: "info",
+                actionable: 0.05,
+                false_alarm: 0.94,
+            }))
+        }));
+
+        let mut rule = CompiledRule::new("Defrost Glitch");
+        rule.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("freezer1", "temperature"),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 0.0,
+            threshold_value: None,
+        });
+        rule.trigger = RuleTrigger::from_condition(&rule.condition);
+        rule.actions = vec![RuleAction::Notify {
+            message: "Scheduled defrost window raised temp to {value}".into(),
+            severity: NotifySeverity::Warning,
+        }];
+        rule.finalize();
+        engine.add_rule(rule).await.unwrap();
+
+        provider.set_value("device:freezer1:temperature", 4.0);
+        engine
+            .on_data_update(
+                &DataSourceId::device("freezer1", "temperature"),
+                RuleValue::Number(4.0),
+            )
+            .await;
+
+        let mut msgs = Vec::new();
+        for _ in 0..40 {
+            msgs = msg_mgr.list_messages().await;
+            if !msgs.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].status,
+            neomind_messages::MessageStatus::FalsePositive
+        );
+        assert!(
+            msgs[0]
+                .tags
+                .iter()
+                .any(|t| t == "sysone:false_alarm_suppressed")
+        );
+        assert_eq!(warn_sends.load(Ordering::SeqCst), 0);
+        assert_eq!(crit_sends.load(Ordering::SeqCst), 0);
+
+        // Case 1b: Critical safety floor is never suppressed even on high false_alarm probability.
+        let mut rule_crit = CompiledRule::new("Critical Freezer Sensor");
+        rule_crit.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("freezer2", "temperature"),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 0.0,
+            threshold_value: None,
+        });
+        rule_crit.trigger = RuleTrigger::from_condition(&rule_crit.condition);
+        rule_crit.actions = vec![RuleAction::Notify {
+            message: "Critical freezer over-temp during window: {value}".into(),
+            severity: NotifySeverity::Critical,
+        }];
+        rule_crit.finalize();
+        engine.add_rule(rule_crit).await.unwrap();
+
+        provider.set_value("device:freezer2:temperature", 8.0);
+        engine
+            .on_data_update(
+                &DataSourceId::device("freezer2", "temperature"),
+                RuleValue::Number(8.0),
+            )
+            .await;
+
+        for _ in 0..40 {
+            if crit_sends.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(crit_sends.load(Ordering::SeqCst), 1);
+        assert_eq!(warn_sends.load(Ordering::SeqCst), 1);
+        let crit_msg = msg_mgr
+            .list_messages()
+            .await
+            .into_iter()
+            .find(|m| m.title == "Rule: Critical Freezer Sensor")
+            .expect("critical safety floor message missing");
+        assert_eq!(crit_msg.status, neomind_messages::MessageStatus::Active);
+        assert_eq!(
+            crit_msg.severity,
+            neomind_messages::MessageSeverity::Critical
+        );
+        assert!(crit_msg.tags.iter().any(|t| t == "sysone:triaged"));
+
+        // Case 2: Warning escalated to Critical reaches min_severity=Critical channel.
+        engine.set_decision_resolver(Arc::new(|| {
+            Some(Arc::new(FixedDecision {
+                sev: "critical",
+                actionable: 0.95,
+                false_alarm: 0.02,
+            }))
+        }));
+        let mut rule2 = CompiledRule::new("Ammonia Leak");
+        rule2.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("gas1", "ppm"),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 50.0,
+            threshold_value: None,
+        });
+        rule2.trigger = RuleTrigger::from_condition(&rule2.condition);
+        rule2.actions = vec![RuleAction::Notify {
+            message: "Ammonia spike: {value} ppm".into(),
+            severity: NotifySeverity::Warning,
+        }];
+        rule2.finalize();
+        engine.add_rule(rule2).await.unwrap();
+
+        provider.set_value("device:gas1:ppm", 120.0);
+        engine
+            .on_data_update(
+                &DataSourceId::device("gas1", "ppm"),
+                RuleValue::Number(120.0),
+            )
+            .await;
+
+        for _ in 0..40 {
+            if crit_sends.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(crit_sends.load(Ordering::SeqCst), 2);
+        let all_msgs = msg_mgr.list_messages().await;
+        let escalated = all_msgs
+            .iter()
+            .find(|m| m.title == "Rule: Ammonia Leak")
+            .expect("escalated message missing");
+        assert_eq!(
+            escalated.severity,
+            neomind_messages::MessageSeverity::Critical
+        );
+        assert!(escalated.tags.iter().any(|t| t == "sysone:escalated"));
+
+        // Case 3: Emergency hard safety floor is never downgraded or suppressed.
+        engine.set_decision_resolver(Arc::new(|| {
+            Some(Arc::new(FixedDecision {
+                sev: "info",
+                actionable: 0.01,
+                false_alarm: 0.99,
+            }))
+        }));
+        let mut rule3 = CompiledRule::new("Fire Alarm");
+        rule3.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("smoke1", "level"),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 80.0,
+            threshold_value: None,
+        });
+        rule3.trigger = RuleTrigger::from_condition(&rule3.condition);
+        rule3.actions = vec![RuleAction::Notify {
+            message: "Smoke detector triggered: {value}".into(),
+            severity: NotifySeverity::Emergency,
+        }];
+        rule3.finalize();
+        engine.add_rule(rule3).await.unwrap();
+
+        provider.set_value("device:smoke1:level", 99.0);
+        engine
+            .on_data_update(
+                &DataSourceId::device("smoke1", "level"),
+                RuleValue::Number(99.0),
+            )
+            .await;
+
+        for _ in 0..40 {
+            if crit_sends.load(Ordering::SeqCst) == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(crit_sends.load(Ordering::SeqCst), 3);
+        let all_msgs = msg_mgr.list_messages().await;
+        let emergency = all_msgs
+            .iter()
+            .find(|m| m.title == "Rule: Fire Alarm")
+            .expect("emergency message missing");
+        assert_eq!(
+            emergency.severity,
+            neomind_messages::MessageSeverity::Emergency
+        );
+        assert_eq!(emergency.status, neomind_messages::MessageStatus::Active);
+        assert_eq!(
+            emergency
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("systemone_triage"))
+                .and_then(|t| t.get("action"))
+                .and_then(|a| a.as_str()),
+            Some("emergency_floor_preserved")
+        );
     }
 }

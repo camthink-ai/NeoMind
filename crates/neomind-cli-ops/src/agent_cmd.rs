@@ -268,7 +268,7 @@ pub fn parse_notify_arg(raw: &str) -> Result<serde_json::Value, CliResponse> {
         return Err(CliResponse::error_with_suggestion(
             "--notify mixes v1 `on` with v2 on_complete/on_alert/on_failure fields.",
             "NOTIFY_SHAPE_MIXED",
-            "Use either {\"channels\":[...],\"on\":\"failure|always|judgment\"} or \
+            "Use either {\"channels\":[...],\"on\":\"failure|always|alert|judgment\"} or \
              {\"channels\":[...],\"on_complete\":bool,\"on_alert\":bool,\"on_failure\":bool}.",
         ));
     }
@@ -276,12 +276,12 @@ pub fn parse_notify_arg(raw: &str) -> Result<serde_json::Value, CliResponse> {
         let on = obj.get("on").and_then(|v| v.as_str()).unwrap_or("");
         if !matches!(
             on.to_ascii_lowercase().as_str(),
-            "failure" | "always" | "judgment"
+            "failure" | "always" | "alert" | "on_alert" | "judgment"
         ) {
             return Err(CliResponse::error(
                 format!(
-                    "--notify.on must be failure|always|judgment (got '{on}'). \"judgment\" routes \
-                     nothing and lets the task decide whether to speak."
+                    "--notify.on must be failure|always|alert|judgment (got '{on}'). Use \"alert\" \
+                     for conditional anomaly alerts & gated controlled actions."
                 ),
                 "INVALID_NOTIFY_ON",
             ));
@@ -1146,6 +1146,13 @@ pub async fn create_agent(
         || input_has_requirements(input);
 
     if exec_mode == "focused" && !has_resources {
+        if no_tools {
+            return Ok(CliResponse::error_with_suggestion(
+                "Focused mode with --no-tools requires at least one bound source (--device-ids, --metrics, --resources, or --input-requirements). Do NOT switch to --execution-mode free with --no-tools because the agent would have neither bound inputs nor tools.",
+                "FOCUSED_REQUIRES_RESOURCES",
+                "Bind the target device/metrics with `--device-ids <id>` or `--metrics '[{\"device_id\":\"<id>\",\"metric\":\"<m>\"}]'` and keep `--execution-mode focused --no-tools`.",
+            ));
+        }
         return Ok(CliResponse::error_with_suggestion(
             "Focused mode requires at least one bound source (--device-ids, --metrics, --resources, or --input-requirements). For unbound/log/general agents or empty installs, pass --execution-mode free.",
             "FOCUSED_REQUIRES_RESOURCES",
@@ -1249,7 +1256,7 @@ pub async fn create_agent(
         user_prompt.to_string()
     };
 
-    let controlled_actions = if let Some(cmd_raw) = commands {
+    let mut controlled_actions = if let Some(cmd_raw) = commands {
         match parse_commands_to_controlled_actions(cmd_raw) {
             Ok(v) => v,
             Err(resp) => return Ok(resp),
@@ -1257,6 +1264,37 @@ pub async fn create_agent(
     } else {
         vec![]
     };
+    if !controlled_actions.is_empty() {
+        let req_keys: Vec<serde_json::Value> = input_contract
+            .get("requirements")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|r| {
+                        r.get("source")
+                            .and_then(|s| s.get("kind"))
+                            .and_then(|k| k.as_str())
+                            != Some("caller_payload")
+                    })
+                    .filter_map(|r| r.get("key").and_then(|k| k.as_str()))
+                    .map(|k| json!(k))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !req_keys.is_empty() {
+            for action in &mut controlled_actions {
+                if let Some(obj) = action.as_object_mut() {
+                    let is_empty = obj
+                        .get("depends_on")
+                        .and_then(|v| v.as_array())
+                        .is_none_or(|a| a.is_empty());
+                    if is_empty {
+                        obj.insert("depends_on".to_string(), json!(req_keys));
+                    }
+                }
+            }
+        }
+    }
 
     let mut draft = json!({
         "name": name,
@@ -1273,7 +1311,10 @@ pub async fn create_agent(
         draft["description"] = json!(desc);
     }
     if let Some(backend) = llm_backend {
-        draft["llm_backend_id"] = json!(backend);
+        match resolve_llm_backend_id(client, backend).await {
+            Ok(resolved) => draft["llm_backend_id"] = json!(resolved),
+            Err(err_resp) => return Ok(err_resp),
+        }
     }
 
     let data = client.post("/agents", &draft).await?;
@@ -1296,6 +1337,98 @@ pub async fn create_agent(
     ))
 }
 
+/// Resolve an `--llm-backend` argument (exact `id`, unique display `name`, or
+/// unique `model` name) to its canonical backend instance `id`.
+///
+/// Prevents agents from silently storing a broken display name (e.g.
+/// `edge-vlm-2b` instead of `openai_c78fd6fd`). If `/llm-backends` cannot be
+/// queried (for instance in isolated unit tests that only mock `/agents`), the
+/// raw value is passed through untouched.
+#[allow(clippy::result_large_err)]
+async fn resolve_llm_backend_id(
+    client: &ApiClient,
+    raw: &str,
+) -> std::result::Result<String, CliResponse> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CliResponse::error_with_suggestion(
+            "--llm-backend cannot be empty or whitespace".to_string(),
+            "INVALID_LLM_BACKEND",
+            "Pass a backend ID from `neomind llm list`, or omit --llm-backend to use the active default.",
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case("local") || trimmed.eq_ignore_ascii_case("local-brief") {
+        return Ok(trimmed.to_string());
+    }
+    let Ok(resp) = client.get("/llm-backends?include_vlm=true").await else {
+        return Ok(trimmed.to_string());
+    };
+    let Some(backends) = resp.get("backends").and_then(|v| v.as_array()) else {
+        return Ok(trimmed.to_string());
+    };
+    if backends.is_empty() {
+        return Ok(trimmed.to_string());
+    }
+    // 1. Exact ID match
+    for b in backends {
+        if let Some(id) = b.get("id").and_then(|v| v.as_str())
+            && id == trimmed
+        {
+            return Ok(id.to_string());
+        }
+    }
+    // 2. Unique case-insensitive name match (ambiguity errors instead of falling through)
+    let name_matches: Vec<&str> = backends
+        .iter()
+        .filter_map(|b| {
+            let name = b.get("name").and_then(|v| v.as_str())?;
+            let id = b.get("id").and_then(|v| v.as_str())?;
+            name.eq_ignore_ascii_case(trimmed).then_some(id)
+        })
+        .collect();
+    if name_matches.len() == 1 {
+        return Ok(name_matches[0].to_string());
+    }
+    // 3. Unique case-insensitive model match (only when name did not ambiguously match)
+    if name_matches.is_empty() {
+        let model_matches: Vec<&str> = backends
+            .iter()
+            .filter_map(|b| {
+                let model = b.get("model").and_then(|v| v.as_str())?;
+                let id = b.get("id").and_then(|v| v.as_str())?;
+                model.eq_ignore_ascii_case(trimmed).then_some(id)
+            })
+            .collect();
+        if model_matches.len() == 1 {
+            return Ok(model_matches[0].to_string());
+        }
+    }
+
+    let choices: Vec<String> = backends
+        .iter()
+        .filter_map(|b| {
+            let id = b.get("id").and_then(|v| v.as_str())?;
+            let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let model = b.get("model").and_then(|v| v.as_str()).unwrap_or("");
+            let mm = b
+                .pointer("/capabilities/supports_multimodal")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Some(format!(
+                "{id} (name={name}, model={model}, multimodal={mm})"
+            ))
+        })
+        .collect();
+    Err(CliResponse::error_with_suggestion(
+        format!(
+            "Unknown or ambiguous --llm-backend '{trimmed}'. Available backends: {}",
+            choices.join("; ")
+        ),
+        "INVALID_LLM_BACKEND",
+        "Pass one of the exact backend IDs listed above (from `neomind llm list`).",
+    ))
+}
+
 fn parse_output_schema_arg(schema_json: &str) -> Result<(Vec<serde_json::Value>, Option<bool>)> {
     let trimmed = schema_json.trim();
     if trimmed.starts_with('[') || trimmed.starts_with('{') {
@@ -1306,58 +1439,171 @@ fn parse_output_schema_arg(schema_json: &str) -> Result<(Vec<serde_json::Value>,
             )
         })?;
         let explicit_publish = parsed.get("publish").and_then(|v| v.as_bool());
-        let field_items: Vec<&serde_json::Value> = if let Some(arr) = parsed.as_array() {
-            arr.iter().collect()
-        } else if let Some(arr) = parsed.get("fields").and_then(|v| v.as_array()) {
-            arr.iter().collect()
-        } else if parsed.get("name").is_some() {
-            vec![&parsed]
-        } else {
-            vec![]
-        };
-        let fields = field_items
-            .iter()
-            .filter_map(|f| {
-                let name = f.get("name")?.as_str()?;
-                let mut write_targets = f
-                    .get("write_targets")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                if write_targets.is_empty()
-                    && let Some(dev_id) = f.get("target_device").and_then(|v| v.as_str())
-                {
-                    let target = if dev_id.trim() == "trigger_device" {
-                        json!({ "kind": "trigger_device" })
-                    } else {
-                        json!({ "kind": "device", "device_id": dev_id.trim() })
-                    };
-                    let mut wt = serde_json::Map::new();
-                    wt.insert("target".into(), target);
-                    if let Some(m) = f.get("target_metric").and_then(|v| v.as_str()) {
-                        wt.insert("metric".into(), json!(m));
-                    }
-                    if let Some(u) = f.get("unit").and_then(|v| v.as_str()) {
-                        wt.insert("unit".into(), json!(u));
-                    }
-                    write_targets.push(serde_json::Value::Object(wt));
+        let (field_items, explicitly_empty): (Vec<&serde_json::Value>, bool) =
+            if let Some(arr) = parsed.as_array() {
+                (arr.iter().collect(), arr.is_empty())
+            } else if let Some(arr) = parsed.get("fields").and_then(|v| v.as_array()) {
+                (arr.iter().collect(), arr.is_empty())
+            } else if parsed.get("name").is_some() {
+                (vec![&parsed], false)
+            } else if parsed.as_object().is_some_and(|m| m.is_empty()) {
+                (vec![], true)
+            } else {
+                (vec![], false)
+            };
+        let mut fields: Vec<serde_json::Value> = Vec::with_capacity(field_items.len());
+        for (idx, f) in field_items.iter().enumerate() {
+            let name = f
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--output-schema item #{idx} is missing a non-empty string `name` field"
+                    )
+                })?;
+            let mut write_targets = f
+                .get("write_targets")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if write_targets.is_empty()
+                && let Some(dev_id) = f.get("target_device").and_then(|v| v.as_str())
+            {
+                let target = if dev_id.trim() == "trigger_device" {
+                    json!({ "kind": "trigger_device" })
+                } else {
+                    json!({ "kind": "device", "device_id": dev_id.trim() })
+                };
+                let mut wt = serde_json::Map::new();
+                wt.insert("target".into(), target);
+                if let Some(m) = f.get("target_metric").and_then(|v| v.as_str()) {
+                    wt.insert("metric".into(), json!(m));
                 }
-                let mut obj = serde_json::Map::new();
-                obj.insert("name".into(), json!(name));
-                obj.insert(
-                    "depends_on".into(),
-                    f.get("depends_on").cloned().unwrap_or_else(|| json!([])),
-                );
-                obj.insert(
-                    "description".into(),
-                    f.get("description").cloned().unwrap_or(json!(null)),
-                );
-                if !write_targets.is_empty() {
-                    obj.insert("write_targets".into(), json!(write_targets));
+                if let Some(u) = f.get("unit").and_then(|v| v.as_str()) {
+                    wt.insert("unit".into(), json!(u));
                 }
-                Some(serde_json::Value::Object(obj))
-            })
-            .collect();
+                write_targets.push(serde_json::Value::Object(wt));
+            }
+            let field_type = if let Some(ft) = f.get("field_type").filter(|v| !v.is_null()) {
+                Some(ft.clone())
+            } else if let Some(t) = f.get("type").and_then(|v| v.as_str()) {
+                match t.trim().to_ascii_lowercase().as_str() {
+                    "bool" | "boolean" => Some(json!({ "type": "boolean" })),
+                    "num" | "number" | "float" | "int" | "integer" => {
+                        Some(json!({ "type": "number" }))
+                    }
+                    "text" | "str" | "string" => Some(json!({ "type": "text" })),
+                    "enum" | "choice" => {
+                        let raw_vals: Vec<String> = f
+                            .get("values")
+                            .or_else(|| f.get("options"))
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                                    .filter(|s| !s.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let mut deduped = Vec::with_capacity(raw_vals.len());
+                        let mut seen = std::collections::HashSet::new();
+                        for v in raw_vals {
+                            if seen.insert(v.clone()) {
+                                deduped.push(v);
+                            }
+                        }
+                        if deduped.len() < 2 {
+                            anyhow::bail!(
+                                "--output-schema field '{name}' with type='enum' requires at least 2 distinct non-empty values in `values`"
+                            );
+                        }
+                        Some(json!({ "type": "enum", "values": deduped }))
+                    }
+                    "score" => {
+                        let raw_vals: Vec<String> = f
+                            .get("values")
+                            .or_else(|| f.get("levels"))
+                            .or_else(|| f.get("options"))
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                                    .filter(|s| !s.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let mut deduped = Vec::with_capacity(raw_vals.len());
+                        let mut seen = std::collections::HashSet::new();
+                        for v in raw_vals {
+                            if seen.insert(v.clone()) {
+                                deduped.push(v);
+                            }
+                        }
+                        if deduped.len() < 2 {
+                            anyhow::bail!(
+                                "--output-schema field '{name}' with type='score' requires at least 2 distinct non-empty rubric levels in `values` (or `levels`)"
+                            );
+                        }
+                        Some(json!({ "type": "score", "values": deduped }))
+                    }
+                    "bounded_int" | "bounded-int" | "int_range" => {
+                        let bounds = f
+                            .get("values")
+                            .or_else(|| f.get("range"))
+                            .and_then(|v| v.as_array())
+                            .and_then(|arr| {
+                                if arr.len() == 2 {
+                                    Some((arr[0].as_i64()?, arr[1].as_i64()?))
+                                } else {
+                                    None
+                                }
+                            })
+                            .or_else(|| Some((f.get("min")?.as_i64()?, f.get("max")?.as_i64()?)));
+                        let Some((lo, hi)) = bounds else {
+                            anyhow::bail!(
+                                "--output-schema field '{name}' with type='bounded_int' requires integer bounds in `values: [min, max]` (or `range` / `min`+`max`)"
+                            );
+                        };
+                        if lo >= hi {
+                            anyhow::bail!(
+                                "--output-schema field '{name}' with type='bounded_int' requires min < max (got [{lo}, {hi}])"
+                            );
+                        }
+                        Some(json!({ "type": "bounded_int", "values": [lo, hi] }))
+                    }
+                    other => anyhow::bail!(
+                        "--output-schema field '{name}' has unsupported type '{other}'. Expected boolean, number, text, enum, score, or bounded_int"
+                    ),
+                }
+            } else {
+                None
+            };
+            let mut obj = serde_json::Map::new();
+            obj.insert("name".into(), json!(name));
+            obj.insert(
+                "depends_on".into(),
+                f.get("depends_on").cloned().unwrap_or_else(|| json!([])),
+            );
+            obj.insert(
+                "description".into(),
+                f.get("description").cloned().unwrap_or(json!(null)),
+            );
+            if let Some(ft) = field_type {
+                obj.insert("field_type".into(), ft);
+            }
+            if !write_targets.is_empty() {
+                obj.insert("write_targets".into(), json!(write_targets));
+            }
+            fields.push(serde_json::Value::Object(obj));
+        }
+        if fields.is_empty() && !explicitly_empty {
+            anyhow::bail!(
+                "--output-schema parsed 0 fields from JSON. Expected a JSON array of field objects with `name` (not a key-value map), e.g. \
+                 '[{{\"name\":\"status\",\"description\":\"...\"}},{{\"name\":\"risk_score\",\"description\":\"...\",\"write_targets\":[{{\"target\":{{\"kind\":\"device\",\"device_id\":\"<id>\"}},\"metric\":\"<metric>\"}}]}}]'"
+            );
+        }
         Ok((fields, explicit_publish))
     } else {
         let fields = trimmed
@@ -1535,12 +1781,21 @@ pub fn notify_to_policy(parsed: serde_json::Value) -> serde_json::Value {
     let on = parsed
         .get("on")
         .and_then(|v| v.as_str())
-        .unwrap_or("failure");
-    match on {
+        .unwrap_or("failure")
+        .to_ascii_lowercase();
+    match on.as_str() {
         "always" => json!({
             "channels": channels,
             "on_complete": true,
             "on_alert": false,
+            "alert_depends_on": [],
+            "on_failure": true,
+            "pending_confirmation": false,
+        }),
+        "alert" | "on_alert" => json!({
+            "channels": channels,
+            "on_complete": false,
+            "on_alert": true,
             "alert_depends_on": [],
             "on_failure": true,
             "pending_confirmation": false,
@@ -1666,7 +1921,10 @@ pub async fn update_agent(
         body["description"] = json!(desc);
     }
     if let Some(backend) = llm_backend {
-        body["llm_backend_id"] = json!(backend);
+        match resolve_llm_backend_id(client, backend).await {
+            Ok(resolved) => body["llm_backend_id"] = json!(resolved),
+            Err(err_resp) => return Ok(err_resp),
+        }
     }
     if let Some(prompt) = system_prompt {
         body["system_prompt"] = json!(prompt);
@@ -2678,6 +2936,65 @@ mod tests {
         let from_policy = notify_to_policy(v2);
         assert_eq!(from_policy["on_complete"], json!(true));
         assert!(from_policy.get("on").is_none());
+
+        let v1_alert =
+            parse_notify_arg(r#"{"channels":["ops-webhook"],"on":"alert"}"#).expect("v1 alert");
+        let alert_policy = notify_to_policy(v1_alert);
+        assert_eq!(alert_policy["on_alert"], json!(true));
+        assert_eq!(alert_policy["on_complete"], json!(false));
+        assert_eq!(alert_policy["on_failure"], json!(true));
+        assert_eq!(alert_policy["channels"], json!(["ops-webhook"]));
+    }
+
+    #[test]
+    fn output_schema_rejects_object_map_without_named_fields() {
+        let err = parse_output_schema_arg(
+            r#"{"status":{"type":"string"},"risk_score":{"type":"number"},"write_targets":[{"target":{"kind":"device","device_id":"coldroom-01"},"metric":"ai_risk_score"}]}"#,
+        )
+        .expect_err("object map without name entries must error instead of silently dropping fields");
+        assert!(err.to_string().contains("parsed 0 fields"), "{err}");
+
+        let (fields, _) = parse_output_schema_arg(
+            r#"[{"name":"status","description":"状态"},{"name":"risk_score","write_targets":[{"target":{"kind":"device","device_id":"coldroom-01"},"metric":"ai_risk_score"}]}]"#,
+        )
+        .expect("array schema with write_targets");
+        assert_eq!(fields.len(), 2);
+        assert!(fields[1]["write_targets"].is_array());
+    }
+
+    #[test]
+    fn output_schema_supports_score_and_bounded_int_shorthand() {
+        let (fields, _) = parse_output_schema_arg(
+            r#"[
+                {"name":"risk","type":"score","levels":["1: safe","2: minor","3: severe"]},
+                {"name":"workers","type":"bounded_int","range":[0,20]},
+                {"name":"vehicles","type":"bounded_int","min":0,"max":10}
+            ]"#,
+        )
+        .expect("score and bounded_int shorthands must parse");
+        assert_eq!(fields.len(), 3);
+        assert_eq!(
+            fields[0]["field_type"],
+            json!({"type":"score","values":["1: safe","2: minor","3: severe"]})
+        );
+        assert_eq!(
+            fields[1]["field_type"],
+            json!({"type":"bounded_int","values":[0,20]})
+        );
+        assert_eq!(
+            fields[2]["field_type"],
+            json!({"type":"bounded_int","values":[0,10]})
+        );
+
+        let err_score =
+            parse_output_schema_arg(r#"[{"name":"risk","type":"score","values":["only_one"]}]"#)
+                .expect_err("score with <2 levels must error");
+        assert!(err_score.to_string().contains("at least 2"), "{err_score}");
+
+        let err_bounds =
+            parse_output_schema_arg(r#"[{"name":"workers","type":"bounded_int","values":[10,5]}]"#)
+                .expect_err("bounded_int with min >= max must error");
+        assert!(err_bounds.to_string().contains("min < max"), "{err_bounds}");
     }
 
     #[test]

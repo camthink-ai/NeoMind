@@ -40,6 +40,7 @@ pub mod extension_integration;
 pub mod models;
 pub mod preview;
 pub mod store;
+pub mod sysone_triage;
 pub mod unified_provider;
 pub mod validator;
 

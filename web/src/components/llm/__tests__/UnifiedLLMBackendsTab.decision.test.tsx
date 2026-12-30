@@ -60,6 +60,37 @@ vi.mock('@/lib/api', () => ({
       answers: { ok: { type: 'noul', noul: 0.95 } },
       latency_ms: 88,
     }),
+    getSystemOneStats: vi.fn().mockResolvedValue({
+      runtime: {
+        configured: true,
+        model: 'd1-2b',
+        supports_vision: true,
+        decision_only: true,
+        primitives: ['noul', 'choice', 'score', 'number', 'box', 'boxes'],
+      },
+      telemetry: {
+        total_calls: 12,
+        total_applied: 10,
+        total_skipped: 2,
+        total_errors: 0,
+        avg_latency_ms: 142.5,
+        by_pillar: {
+          alert_triage: { calls: 4, applied: 4, skipped: 0, errors: 0, total_latency_ms: 380, avg_latency_ms: 95, action_counts: {} },
+          skill_routing: { calls: 8, applied: 6, skipped: 2, errors: 0, total_latency_ms: 1330, avg_latency_ms: 166.25, action_counts: {} },
+        },
+        recent: [],
+      },
+      pillars_config: {
+        alert_triage: { mode: 'auto', threshold: 0.75, timeout_ms: 5000 },
+        patrol_gate: { mode: 'auto', threshold: 0.25, timeout_ms: 5000 },
+        injection_guard: { mode: 'auto', threshold: 0.65, timeout_ms: 4000 },
+        skill_routing: { mode: 'auto', threshold: 0.5, timeout_ms: 3000 },
+        stop_gate: { mode: 'auto', threshold: 0.55, timeout_ms: 5000 },
+        device_discovery: { mode: 'auto', threshold: 0.55, timeout_ms: 5000 },
+        memory_gate: { mode: 'auto', threshold: 0.45, timeout_ms: 5000 },
+      },
+    }),
+    updateSystemOnePolicy: vi.fn(),
   },
 }))
 
@@ -445,6 +476,11 @@ describe('UnifiedLLMBackendsTab decision companion', () => {
     fireEvent.click(chip)
 
     expect(await screen.findByText('noul · choice · score · number · box · boxes')).toBeTruthy()
+    expect(await screen.findByTestId('decision-vision-status')).toHaveTextContent(
+      'plugins:llm.decisionCompanionVisionReady',
+    )
+    // Telemetry & business gates live under Settings -> Agent & Memory, not in LLM Backends or the dialog
+    expect(screen.queryByTestId('decision-telemetry-card')).toBeNull()
     expect(container.querySelector('.text-info')).toBeNull()
     expect(container.querySelector('.bg-success-light')).toBeNull()
     expect(container.querySelector('.border-success')).toBeNull()

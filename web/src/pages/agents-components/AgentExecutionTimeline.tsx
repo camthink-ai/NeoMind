@@ -292,8 +292,14 @@ export function AgentExecutionTimeline({
                                 }
                                 return c
                               })()
+                              const isSysoneFastPass = Boolean(
+                                cleanConclusion?.startsWith(
+                                  'Nominal patrol check (skipped main LLM via ',
+                                ) || cleanConclusion?.startsWith('System One fast-path ('),
+                              )
                               const hasSummaryRow = Boolean(
                                 skipReason ||
+                                  isSysoneFastPass ||
                                   (execution.input_summary &&
                                     execution.input_summary.metrics_collected > 0) ||
                                   (execution.tool_calls_count ?? 0) > 0 ||
@@ -305,6 +311,11 @@ export function AgentExecutionTimeline({
                               if (!hasSummaryRow) return null
                               return (
                                 <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 pl-6">
+                                  {isSysoneFastPass && (
+                                    <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal text-foreground">
+                                      {t('agents:execution.sysoneFastPass')}
+                                    </Badge>
+                                  )}
                                   {skipReason && (
                                     <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal text-warning border-warning">
                                       {t('agents:execution.skipPrefix')}: {skipReason}

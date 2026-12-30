@@ -139,6 +139,11 @@ pub mod mock_llm {
         /// text/tools. Stored as a `String` (not `LlmError`) so `MockResponse`
         /// stays `Clone` — `LlmError` itself is not `Clone`.
         pub error_msg: Option<String>,
+        /// If set, `generate_stream` returns `Ok(stream)` that yields an
+        /// in-stream `Err(LlmError::Network(this))` chunk (after any scripted
+        /// `thinking` / `text` chunks). Used to simulate transient mid-stream
+        /// disconnects.
+        pub stream_error_msg: Option<String>,
         /// Optional explicit finish reason override (e.g. `FinishReason::Length`).
         pub finish_reason: Option<FinishReason>,
         /// Append the serialized `tool_calls` to `text`, exactly as every real
@@ -156,6 +161,7 @@ pub mod mock_llm {
                 thinking: None,
                 tool_calls: vec![],
                 error_msg: None,
+                stream_error_msg: None,
                 finish_reason: None,
                 append_tool_calls_to_text: false,
             }
@@ -168,6 +174,7 @@ pub mod mock_llm {
                 thinking: None,
                 tool_calls: vec![serde_json::json!({ "name": name, "arguments": arguments })],
                 error_msg: None,
+                stream_error_msg: None,
                 finish_reason: None,
                 append_tool_calls_to_text: false,
             }
@@ -205,6 +212,22 @@ pub mod mock_llm {
                 thinking: None,
                 tool_calls: vec![],
                 error_msg: Some(msg.into()),
+                stream_error_msg: None,
+                finish_reason: None,
+                append_tool_calls_to_text: false,
+            }
+        }
+
+        /// A streaming response that opens cleanly and then yields an in-stream
+        /// `Err(LlmError::Network(msg))` chunk (after any optional `thinking`
+        /// or `text` attached via `.with_thinking(...)` / `.with_text(...)`).
+        pub fn stream_error(msg: impl Into<String>) -> Self {
+            Self {
+                text: String::new(),
+                thinking: None,
+                tool_calls: vec![],
+                error_msg: None,
+                stream_error_msg: Some(msg.into()),
                 finish_reason: None,
                 append_tool_calls_to_text: false,
             }
@@ -513,6 +536,9 @@ pub mod mock_llm {
                     crate::llm_backends::backends::FINISH_LENGTH_MARKER.to_string(),
                     false,
                 )));
+            }
+            if let Some(err_msg) = resp.stream_error_msg {
+                chunks.push(Err(LlmError::Network(err_msg)));
             }
             Ok(Box::pin(futures::stream::iter(chunks)))
         }

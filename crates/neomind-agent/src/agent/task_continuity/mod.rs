@@ -57,6 +57,7 @@
 //! halt with `counts_as_task_success = false`.
 
 mod confirm;
+pub mod confirm_sysone;
 mod directives;
 mod evidence;
 mod gate;
@@ -70,6 +71,7 @@ mod types;
 mod tests;
 
 pub use confirm::*;
+pub use confirm_sysone::*;
 pub use directives::*;
 pub use gate::*;
 pub use op_ledger::*;

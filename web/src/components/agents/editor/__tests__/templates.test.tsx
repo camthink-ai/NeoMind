@@ -10,6 +10,8 @@ import {
   seedScheduledPatrol,
   seedMeterInspect,
   seedEventReview,
+  seedPatrol,
+  seedShift,
   seedQa,
   inferTemplateId,
   TASK_TEMPLATES,
@@ -93,10 +95,58 @@ describe('task templates', () => {
     expect(d.tool_policy).toBe('disabled')
   })
 
-  it('event review seeds event trigger', () => {
+  it('event review seeds System One structured fast-path eligible enum/boolean output', () => {
     const d = seedEventReview()
     expect(d.trigger.kind).toBe('event')
     expect(d.tool_policy).toBe('disabled')
+    expect(d.controlled_actions ?? []).toEqual([])
+    expect(d.notify?.on_alert).toBe(true)
+    expect(d.output?.publish).toBe(true)
+    expect(d.output?.fields).toEqual([
+      {
+        name: 'status',
+        description: 'Event verdict (normal / warning / abnormal)',
+        field_type: { type: 'enum', values: ['normal', 'warning', 'abnormal'] },
+        depends_on: [],
+      },
+      {
+        name: 'is_alert',
+        description: 'Whether this event requires operator attention',
+        field_type: { type: 'boolean' },
+        depends_on: [],
+      },
+    ])
+  })
+
+  it('patrol seeds System One patrol_gate eligible alert-only config with empty output fields', () => {
+    const d = seedPatrol()
+    expect(d.trigger).toEqual({ kind: 'interval', every_secs: 60 * 60 })
+    expect(d.tool_policy).toBe('disabled')
+    expect(d.controlled_actions ?? []).toEqual([])
+    expect(d.notify?.on_alert).toBe(true)
+    expect(d.notify?.on_complete).toBe(false)
+    expect(d.output).toEqual({ fields: [], publish: false })
+  })
+
+  it('every declared template output field carries an explicit field_type', () => {
+    const structuredSeeds = [
+      seedVision(),
+      seedMetricWriteback(),
+      seedDailyBrief(),
+      seedMeterInspect(),
+      seedEventReview(),
+      seedWeekly(),
+      seedShift(),
+    ]
+    for (const draft of structuredSeeds) {
+      expect(draft.output?.fields.length).toBeGreaterThan(0)
+      for (const field of draft.output?.fields ?? []) {
+        expect(field.field_type).toBeDefined()
+        if (field.field_type?.type === 'enum') {
+          expect(field.field_type.values.length).toBeGreaterThanOrEqual(2)
+        }
+      }
+    }
   })
 
   it('empty draft starts blank, manual, and with default scoped read-only web tools', () => {

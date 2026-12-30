@@ -1894,9 +1894,39 @@ pub async fn control_device(
                 || msg.contains("not found in template")
                 || msg.contains("Unknown command")
                 || msg.contains("no commands");
+            let cmd_lower = command.trim().to_ascii_lowercase();
+            let looks_like_telemetry = matches!(
+                cmd_lower.as_str(),
+                "report"
+                    | "telemetry"
+                    | "push"
+                    | "upload"
+                    | "ingest"
+                    | "publish"
+                    | "send_data"
+                    | "write"
+                    | "write_metric"
+            );
             if is_unknown_cmd && !msg.contains("write-metric") {
+                if looks_like_telemetry {
+                    anyhow::anyhow!(
+                        "{msg}\nHint: 'device control' is ONLY for downlink device commands (check supported commands with 'neomind device get {id} --commands'). To report/push telemetry data to a device, use 'neomind device write-metric {id} --data '{{\"temp\":25}}'' (or HTTP POST to 'neomind device webhook-url {id}' for webhook devices)."
+                    )
+                } else {
+                    anyhow::anyhow!(
+                        "{msg}\nHint: inspect supported downlink commands and parameter names with 'neomind device get {id} --commands'. NEVER call 'device write-metric' as a fallback for a failed control command — write-metric only overwrites server-side stored telemetry and does NOT actuate hardware."
+                    )
+                }
+            } else if !msg.contains("device get")
+                && (msg.contains("400")
+                    || msg.contains("422")
+                    || msg.to_ascii_lowercase().contains("parameter")
+                    || msg.to_ascii_lowercase().contains("invalid")
+                    || msg.to_ascii_lowercase().contains("missing")
+                    || msg.to_ascii_lowercase().contains("schema"))
+            {
                 anyhow::anyhow!(
-                    "{msg}\nHint: 'device control' is ONLY for downlink device commands (check supported commands with 'neomind device get {id} --commands'). To report/push telemetry data to a device, use 'neomind device write-metric {id} --data '{{\"temp\":25}}'' (or HTTP POST to 'neomind device webhook-url {id}' for webhook devices)."
+                    "{msg}\nHint: check exact command parameters via 'neomind device get {id} --commands' and retry with valid downlink parameters (never overwrite stored sensor metrics as a fallback)."
                 )
             } else {
                 e
@@ -2563,17 +2593,21 @@ pub fn parse_flexible_timestamp_ms(raw: &str) -> Result<i64> {
         anyhow::bail!("timestamp cannot be empty");
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower == "now" || lower == "0" || lower == "0s" {
+    if matches!(lower.as_str(), "now" | "0" | "0s" | "0m" | "0h" | "0d") {
         return Ok(chrono::Utc::now().timestamp_millis());
     }
 
-    // Relative offset: `-6h`, `-30m`, `-2d`, `-90s`, `+5m`
+    // Relative offset: `-6h`, `-30m`, `-2d`, `-90s`, `+5m`, or unsigned positive `30m`/`1h`/`2h`.
     if let Some(unit_ch) = lower.chars().last()
         && matches!(unit_ch, 's' | 'm' | 'h' | 'd')
-        && (lower.starts_with('-') || lower.starts_with('+'))
     {
         let num_part = &lower[..lower.len() - 1];
-        if let Ok(amount) = num_part.parse::<i64>() {
+        let valid_num = if num_part.starts_with('-') || num_part.starts_with('+') {
+            num_part.len() > 1 && num_part[1..].bytes().all(|b| b.is_ascii_digit())
+        } else {
+            !num_part.is_empty() && num_part.bytes().all(|b| b.is_ascii_digit())
+        };
+        if valid_num && let Ok(amount) = num_part.parse::<i64>() {
             let unit_ms: i64 = match unit_ch {
                 's' => 1_000,
                 'm' => 60_000,
@@ -4159,6 +4193,28 @@ mod tests {
             "expected ~6h ago, diff={}",
             now_ms - rel
         );
+        for zero_form in ["now", "0", "0s", "0m", "0h", "0d"] {
+            let z = parse_flexible_timestamp_ms(zero_form).expect("zero offset must parse");
+            assert!(
+                (z - now_ms).abs() < 5_000,
+                "expected ~now for {zero_form}, diff={}",
+                z - now_ms
+            );
+        }
+        let plus_30m = parse_flexible_timestamp_ms("30m").expect("unsigned 30m must parse");
+        assert!(
+            (plus_30m - now_ms - 30 * 60_000).abs() < 5_000,
+            "expected +30m, diff={}",
+            plus_30m - now_ms
+        );
+        let plus_2h = parse_flexible_timestamp_ms("+2h").expect("+2h must parse");
+        assert!(
+            (plus_2h - now_ms - 2 * 3_600_000).abs() < 5_000,
+            "expected +2h, diff={}",
+            plus_2h - now_ms
+        );
+        assert!(parse_flexible_timestamp_ms("1.5h").is_err());
+        assert!(parse_flexible_timestamp_ms("abc").is_err());
         assert_eq!(
             parse_flexible_timestamp_ms("1700000000").expect("10-digit seconds"),
             1_700_000_000_000

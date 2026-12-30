@@ -93,7 +93,11 @@ impl HostedAiAgentRuntime {
         let llm = Arc::new(llm_port);
 
         let input = InputPipeline::new(sources.clone() as Arc<dyn SourceReadPort>, clock.clone());
-        let runner = Arc::new(SinglePassRunner::new(llm.clone()));
+        let runner = Arc::new(
+            SinglePassRunner::new(llm.clone()).with_decision_resolver(Arc::new(
+                neomind_agent::llm_backends::resolve_shared_decision_runtime,
+            )),
+        );
         // `durable.mem` carries the execution persist sink (installed in
         // DurableAgentStore::with_store). Pre-send IntentPending save_execution
         // therefore hits the same agents.redb restart recovery opens — do not
@@ -202,9 +206,18 @@ impl HostedAiAgentRuntime {
         Ok((spec, plan))
     }
 
-    /// Runtime status for Chat/list (no AiAgent map).
+    /// Runtime status for Chat/list (surfaces live `Executing` while in-flight
+    /// without persisting transient `Executing` rows that could strand on crash).
     pub fn runtime_status(&self, id: &str) -> Option<AgentStatus> {
-        self.durable.mem.get_runtime(id).ok().map(|r| r.status)
+        let status = self.durable.mem.get_runtime(id).ok().map(|r| r.status)?;
+        if matches!(
+            status,
+            AgentStatus::Active | AgentStatus::Completed | AgentStatus::Error
+        ) && self.coordinator.state.is_in_flight(id)
+        {
+            return Some(AgentStatus::Executing);
+        }
+        Some(status)
     }
 
     /// Runtime stats snapshot for Chat/list DTOs.
@@ -607,7 +620,11 @@ impl HostedAiAgentRuntime {
         if let Some(exec) = &resp.execution
             && !exec.dry_run
         {
-            self.durable.mirror_execution(exec)?;
+            if !self.durable.mem.has_execution_persist()
+                || self.durable.mem.get_execution(&exec.id).is_err()
+            {
+                self.durable.mirror_execution(exec)?;
+            }
             if let Ok(rt) = self.durable.mem.get_runtime(id) {
                 self.durable.mirror_runtime(&rt)?;
             }
@@ -2034,12 +2051,14 @@ mod tests {
                     name: "status".into(),
                     depends_on: vec!["src".into()],
                     description: Some("Overall status".into()),
+                    field_type: None,
                     write_targets: vec![],
                 },
                 neomind_ai_agent::model::OutputField {
                     name: "score".into(),
                     depends_on: vec!["src".into()],
                     description: Some("Score".into()),
+                    field_type: None,
                     write_targets: vec![],
                 },
             ],
@@ -2322,6 +2341,7 @@ mod tests {
                     name: "people_front".into(),
                     depends_on: vec![],
                     description: Some("People count".into()),
+                    field_type: None,
                     write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
                         target: DeviceTargetRef::Device {
                             device_id: "cam-1".into(),
@@ -2334,6 +2354,7 @@ mod tests {
                     name: "zone_status".into(),
                     depends_on: vec![],
                     description: Some("Lobby safety label".into()),
+                    field_type: None,
                     write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
                         target: DeviceTargetRef::TriggerDevice,
                         metric: None,
@@ -2626,6 +2647,7 @@ mod tests {
                     name: "control_mode".into(),
                     depends_on: vec!["zone_a".into()],
                     description: Some("HVAC mode".into()),
+                    field_type: None,
                     write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
                         target: DeviceTargetRef::Device {
                             device_id: "hvac-01".into(),
@@ -2638,6 +2660,7 @@ mod tests {
                     name: "vent_state".into(),
                     depends_on: vec!["zone_a".into()],
                     description: Some("Exhaust fan state".into()),
+                    field_type: None,
                     write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
                         target: DeviceTargetRef::Device {
                             device_id: "vent-01".into(),
@@ -2650,6 +2673,7 @@ mod tests {
                     name: "zone_risk".into(),
                     depends_on: vec!["zone_a".into()],
                     description: Some("Shared risk level".into()),
+                    field_type: None,
                     write_targets: vec![
                         neomind_ai_agent::model::DeviceMetricTarget {
                             target: DeviceTargetRef::Device {
@@ -2885,6 +2909,7 @@ mod tests {
                     name: (*name).to_string(),
                     depends_on: vec![],
                     description: Some(format!("Waybill {name}")),
+                    field_type: None,
                     write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
                         target: DeviceTargetRef::TriggerDevice,
                         metric: Some(format!("virtual.ocr.{name}")),

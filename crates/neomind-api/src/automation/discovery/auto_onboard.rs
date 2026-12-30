@@ -1119,13 +1119,40 @@ impl AutoOnboardManager {
         drafts: &std::collections::HashMap<String, DraftDevice>,
         id_or_device_id: &str,
     ) -> Option<String> {
-        if drafts.contains_key(id_or_device_id) {
-            return Some(id_or_device_id.to_string());
+        let trimmed = id_or_device_id.trim();
+        if trimmed.is_empty() {
+            return None;
         }
-        drafts
-            .iter()
-            .find(|(_, d)| d.id == id_or_device_id)
-            .map(|(k, _)| k.clone())
+        if drafts.contains_key(trimmed) {
+            return Some(trimmed.to_string());
+        }
+        if let Some((k, _)) = drafts.iter().find(|(_, d)| d.id == trimmed) {
+            return Some(k.clone());
+        }
+        // Tolerate `draft-<device_id>` when callers omit the trailing unix timestamp suffix.
+        if let Some(stripped) = trimmed.strip_prefix("draft-")
+            && drafts.contains_key(stripped)
+        {
+            return Some(stripped.to_string());
+        }
+        // Tolerate a unique `draft-<device_id>` prefix match on `draft.id` when
+        // callers omit only the trailing unix timestamp suffix (e.g.
+        // `draft-freezer-99` -> `draft-freezer-99-1798483007`).
+        if trimmed.starts_with("draft-") && trimmed.len() > "draft-".len() {
+            let prefix_matches: Vec<&String> = drafts
+                .iter()
+                .filter(|(_, d)| {
+                    d.id.strip_prefix(trimmed)
+                        .and_then(|rest| rest.strip_prefix('-'))
+                        .is_some_and(|ts| !ts.is_empty() && ts.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .map(|(k, _)| k)
+                .collect();
+            if prefix_matches.len() == 1 {
+                return Some(prefix_matches[0].clone());
+            }
+        }
+        None
     }
 
     /// Reject a draft device - completely removes it so it can be re-discovered later
@@ -2124,6 +2151,13 @@ mod tests {
             .expect("get_draft by draft.id");
         assert_eq!(fetched_by_id.device_id, "gh-new-probe-09");
         assert_eq!(fetched_by_id.id, generated_draft_id);
+
+        // get_draft also tolerates `draft-<device_id>` when trailing unix timestamp is omitted
+        let fetched_by_prefix = manager
+            .get_draft("draft-gh-new-probe-09")
+            .await
+            .expect("get_draft by draft-<device_id> prefix");
+        assert_eq!(fetched_by_prefix.device_id, "gh-new-probe-09");
 
         // update_draft accepts draft.id
         manager

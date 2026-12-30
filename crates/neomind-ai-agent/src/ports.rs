@@ -68,6 +68,12 @@ pub struct LlmRequest {
     /// When true, this is a dry-run/test execution; side-effect tools must be rejected.
     #[serde(default)]
     pub dry_run: bool,
+    /// When true, the agent already has managed external notification delivery
+    /// configured (`notify.channels` non-empty with `on_complete` or `on_alert`).
+    /// Autonomous tool loops must block manual `neomind message send` so runs
+    /// never double-deliver or broadcast to unauthorized channels.
+    #[serde(default)]
+    pub managed_notify_enabled: bool,
     /// Sliding multi-turn task history from recent formal runs (oldest → newest).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history_turns: Vec<ConversationTurn>,
@@ -139,40 +145,6 @@ pub trait ToolRegistryPort: Send + Sync {
     fn inspect_capability(&self, call: &ToolInvocation) -> OperationCapability;
 
     async fn execute(&self, call: ToolInvocation, ctx: &ToolExecContext) -> Result<ToolOutput>;
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VisionAnalyzeRequest {
-    pub image_bytes: Vec<u8>,
-    pub prompt: String,
-    pub backend_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VisionAnalysis {
-    pub text: String,
-}
-
-#[async_trait]
-pub trait VisionPort: Send + Sync {
-    async fn has_vision_backend(&self, backend_id: Option<&str>) -> bool;
-    async fn analyze_image(
-        &self,
-        req: VisionAnalyzeRequest,
-        cancel: CancellationToken,
-    ) -> Result<VisionAnalysis>;
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FetchedImage {
-    pub bytes: Vec<u8>,
-    pub content_type: String,
-    pub source: String,
-}
-
-#[async_trait]
-pub trait ImageFetchPort: Send + Sync {
-    async fn fetch_image(&self, image_ref: &str) -> Result<FetchedImage>;
 }
 
 /// Host adapter that reads authorized extension/device inputs for InputPipeline.
@@ -342,31 +314,5 @@ impl ToolRegistryPort for DisabledTools {
             "tools disabled; refused {}",
             call.name
         )))
-    }
-}
-
-pub struct NoVision;
-
-#[async_trait]
-impl VisionPort for NoVision {
-    async fn has_vision_backend(&self, _backend_id: Option<&str>) -> bool {
-        false
-    }
-
-    async fn analyze_image(
-        &self,
-        _req: VisionAnalyzeRequest,
-        _cancel: CancellationToken,
-    ) -> Result<VisionAnalysis> {
-        Err(AgentError::Other("vision unavailable".into()))
-    }
-}
-
-pub struct NoImageFetch;
-
-#[async_trait]
-impl ImageFetchPort for NoImageFetch {
-    async fn fetch_image(&self, _image_ref: &str) -> Result<FetchedImage> {
-        Err(AgentError::Other("image fetch unavailable".into()))
     }
 }

@@ -1,0 +1,351 @@
+import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { SlidersHorizontal } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
+import { toast } from '@/hooks/use-toast'
+import { api } from '@/lib/api'
+import {
+  SettingsRow,
+  settingsGroup,
+  settingsSectionTitle,
+} from '@/pages/settings/SettingsRow'
+import type { SystemOnePolicyUpdate, SystemOneStatsResponse } from '@/types'
+import {
+  PILLAR_BOUNDS_BY_KEY,
+  SYSONE_PILLAR_META,
+  buildPillarDrafts,
+  formatThresholdDraft,
+  isNotFoundError,
+  type PillarDraft,
+} from './decisionCompanionMeta'
+import { DecisionPillarRow } from './DecisionPillarRow'
+
+interface DecisionGatewaySectionProps {
+  isAdmin: boolean
+  hasDecisionBackend?: boolean
+  refreshKey?: string | number
+  className?: string
+}
+
+export function DecisionGatewaySection({
+  isAdmin,
+  hasDecisionBackend = false,
+  refreshKey,
+  className,
+}: DecisionGatewaySectionProps) {
+  const { t } = useTranslation(['plugins'])
+  const [stats, setStats] = useState<SystemOneStatsResponse | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [tuningOpen, setTuningOpen] = useState(false)
+  const [pillarDrafts, setPillarDrafts] = useState<Record<string, PillarDraft>>({})
+  const requestSeqRef = useRef(0)
+
+  useEffect(() => {
+    const seq = ++requestSeqRef.current
+    if (typeof api.getSystemOneStats !== 'function') return
+    api
+      .getSystemOneStats()
+      .then((res) => {
+        if (requestSeqRef.current !== seq) return
+        setStats(res)
+        setPillarDrafts(buildPillarDrafts(res.pillars_config))
+        setError(null)
+      })
+      .catch((e) => {
+        if (requestSeqRef.current !== seq) return
+        if (!isNotFoundError(e)) {
+          setError(e instanceof Error ? e.message : String(e))
+        }
+      })
+  }, [refreshKey])
+
+  if (!stats) return null
+
+  const hasCustomOverride = Object.keys(stats.gateway?.pillars_override ?? {}).length > 0
+  const shouldShow =
+    hasDecisionBackend ||
+    Boolean(stats.runtime?.configured) ||
+    (stats.telemetry?.total_calls ?? 0) > 0 ||
+    hasCustomOverride
+  if (!shouldShow) return null
+
+  const canUpdatePolicy = isAdmin && typeof api.updateSystemOnePolicy === 'function'
+  const globalEnabled = stats.gateway?.global_enabled !== false
+  const globalDisabled = stats.gateway?.global_enabled === false
+  const digestPendingCount =
+    stats.digest_pending_count ?? stats.gateway?.digest_pending_count ?? 0
+
+  const applyPolicyUpdate = async (patch: SystemOnePolicyUpdate) => {
+    if (!canUpdatePolicy) return
+    const seq = requestSeqRef.current
+    setBusy(true)
+    setError(null)
+    try {
+      const updated = await api.updateSystemOnePolicy(patch)
+      if (requestSeqRef.current !== seq) return
+      setStats(updated)
+      const freshDrafts = buildPillarDrafts(updated.pillars_config)
+      const patchedKeys = patch.pillars ? Object.keys(patch.pillars) : []
+      setPillarDrafts((prev) => {
+        if (patchedKeys.length === 0) return { ...freshDrafts, ...prev }
+        const next = { ...freshDrafts, ...prev }
+        for (const k of patchedKeys) {
+          if (freshDrafts[k]) next[k] = freshDrafts[k]
+        }
+        return next
+      })
+    } catch (e) {
+      if (requestSeqRef.current !== seq) return
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(msg)
+      toast({ title: msg, variant: 'destructive' })
+    } finally {
+      if (requestSeqRef.current === seq) setBusy(false)
+    }
+  }
+
+  const handleApplyPillarTuning = (key: string) => {
+    const draft = pillarDrafts[key]
+    if (!draft) return
+    const bounds = PILLAR_BOUNDS_BY_KEY[key] ?? { min: 0.01, max: 0.99 }
+    const patch: { threshold?: number; timeout_ms?: number } = {}
+
+    if (draft.threshold.trim() !== '') {
+      const parsedThresh = Number(draft.threshold)
+      if (!Number.isFinite(parsedThresh)) {
+        setError(`Invalid threshold for ${key}`)
+        return
+      }
+      if (parsedThresh === 0) {
+        patch.threshold = 0
+      } else if (parsedThresh < bounds.min || parsedThresh > bounds.max) {
+        setError(
+          `Threshold for ${key} must be 0 (reset) or between ${bounds.min} and ${bounds.max}`,
+        )
+        return
+      } else {
+        patch.threshold = Number(parsedThresh.toFixed(3))
+      }
+    }
+
+    if (draft.timeoutMs.trim() !== '') {
+      const parsedTimeout = Number(draft.timeoutMs)
+      if (!Number.isFinite(parsedTimeout)) {
+        setError(`Invalid timeout for ${key}`)
+        return
+      }
+      const rounded = Math.round(parsedTimeout)
+      if (rounded === 0) {
+        patch.timeout_ms = 0
+      } else if (rounded < 50 || rounded > 30_000) {
+        setError(`Timeout for ${key} must be 0 (reset) or between 50 and 30000 ms`)
+        return
+      } else {
+        patch.timeout_ms = rounded
+      }
+    }
+
+    if (patch.threshold === undefined && patch.timeout_ms === undefined) return
+    void applyPolicyUpdate({ pillars: { [key]: patch } })
+  }
+
+  return (
+    <section className={className} data-testid="decision-telemetry-card">
+      <h3 className={settingsSectionTitle}>
+        {t('plugins:llm.decisionCompanionTelemetryTitle')}
+      </h3>
+
+      <div className={settingsGroup}>
+        <SettingsRow
+          inlineControl
+          label={
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span>{t('plugins:llm.decisionGatewayGlobalLabel')}</span>
+              {stats.runtime?.model && (
+                <Badge variant="outline" className="font-mono text-mini font-normal">
+                  {stats.runtime.model}
+                </Badge>
+              )}
+            </span>
+          }
+          description={t('plugins:llm.decisionCompanionTelemetrySummary', {
+            calls: stats.telemetry.total_calls,
+            applied: stats.telemetry.total_applied,
+            ms: Math.round(stats.telemetry.avg_latency_ms || 0),
+          })}
+        >
+          {stats.gateway ? (
+            <Switch
+              data-testid="decision-gateway-global-switch"
+              aria-label={t('plugins:llm.decisionGatewayGlobalLabel')}
+              checked={globalEnabled}
+              disabled={busy || !canUpdatePolicy}
+              onCheckedChange={(checked) =>
+                void applyPolicyUpdate({ global_enabled: checked })
+              }
+            />
+          ) : (
+            <Badge variant="outline" className="font-mono text-mini font-normal">
+              {stats.runtime?.configured
+                ? t('plugins:llm.decisionCompanionStatusRunning')
+                : t('plugins:llm.decisionCompanionNotInstalled')}
+            </Badge>
+          )}
+        </SettingsRow>
+
+        {stats.gateway && (
+          <SettingsRow
+            label={t('plugins:llm.decisionGatewayOpsLabel')}
+            description={
+              <span
+                data-testid="decision-gateway-status"
+                className="font-mono tabular-nums"
+              >
+                {t('plugins:llm.decisionGatewayStatus', {
+                  state: stats.gateway.circuit_state,
+                  hits: stats.gateway.cache_hits,
+                  fused: stats.gateway.fused_requests_total,
+                  shed: stats.gateway.load_shed_total,
+                })}
+              </span>
+            }
+            controlClassName="w-full sm:w-auto"
+          >
+            {canUpdatePolicy ? (
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void applyPolicyUpdate({
+                      runtime_detached: !stats.gateway?.runtime_detached,
+                    })
+                  }
+                >
+                  {stats.gateway.runtime_detached
+                    ? t('plugins:llm.decisionGatewayReattach')
+                    : t('plugins:llm.decisionGatewayDetach')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    busy ||
+                    (stats.gateway.circuit_state === 'closed' &&
+                      stats.gateway.consecutive_failures === 0)
+                  }
+                  onClick={() =>
+                    void applyPolicyUpdate({ reset_circuit_breaker: true })
+                  }
+                >
+                  {t('plugins:llm.decisionGatewayResetCb')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || stats.gateway.cache_entries === 0}
+                  onClick={() => void applyPolicyUpdate({ clear_cache: true })}
+                >
+                  {t('plugins:llm.decisionGatewayClearCache')}
+                </Button>
+                {digestPendingCount > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      void applyPolicyUpdate({ flush_outreach_digest: true })
+                    }
+                  >
+                    {t('plugins:llm.decisionGatewayFlushDigest', {
+                      count: digestPendingCount,
+                    })}
+                  </Button>
+                )}
+              </div>
+            ) : null}
+          </SettingsRow>
+        )}
+
+        <SettingsRow
+          inlineControl
+          label={t('plugins:llm.decisionBusinessGatesLabel')}
+          description={
+            error ? (
+              <span className="text-destructive">{error}</span>
+            ) : (
+              t('plugins:llm.decisionBusinessGatesDesc')
+            )
+          }
+        >
+          {canUpdatePolicy ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="decision-tuning-toggle"
+              onClick={() => setTuningOpen((prev) => !prev)}
+            >
+              <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+              <span>{t('plugins:llm.decisionAdvancedTuning')}</span>
+            </Button>
+          ) : null}
+        </SettingsRow>
+
+        <div className="divide-y divide-border border-t border-glass-border">
+          {SYSONE_PILLAR_META.map(({ key, labelKey, minThreshold, maxThreshold }) => {
+            const pStats = stats.telemetry.by_pillar?.[key]
+            const pCfg = stats.pillars_config?.[key]
+            const fallbackDraft: PillarDraft = {
+              threshold: formatThresholdDraft(pCfg?.threshold),
+              timeoutMs: String(pCfg?.timeout_ms ?? ''),
+            }
+            const draft = pillarDrafts[key] ?? fallbackDraft
+            return (
+              <DecisionPillarRow
+                key={key}
+                pillarKey={key}
+                label={t(labelKey)}
+                minThreshold={minThreshold}
+                maxThreshold={maxThreshold}
+                calls={pStats?.calls ?? 0}
+                applied={pStats?.applied ?? 0}
+                mode={pCfg?.mode}
+                hasConfig={Boolean(pCfg)}
+                draft={draft}
+                tuningOpen={tuningOpen}
+                canEdit={canUpdatePolicy}
+                disabled={busy || globalDisabled}
+                visionUnavailable={
+                  key === 'vision_fastpath' && stats.runtime?.supports_vision === false
+                }
+                onModeChange={(mode) =>
+                  void applyPolicyUpdate({ pillars: { [key]: { mode } } })
+                }
+                onDraftChange={(next) =>
+                  setPillarDrafts((prev) => ({ ...prev, [key]: next }))
+                }
+                onApplyTuning={() => handleApplyPillarTuning(key)}
+                onResetTuning={() =>
+                  void applyPolicyUpdate({
+                    pillars: {
+                      [key]: { mode: 'default', threshold: 0, timeout_ms: 0 },
+                    },
+                  })
+                }
+              />
+            )
+          })}
+        </div>
+      </div>
+    </section>
+  )
+}

@@ -477,3 +477,96 @@ export interface ValidateLlmResponse {
   error?: string
   response_time_ms?: number
 }
+
+// ---- System One telemetry & pillar config (`GET /api/stats/systemone`) ----
+
+export interface SystemOneRuntimeStatus {
+  configured: boolean
+  active?: boolean
+  model: string | null
+  supports_vision: boolean
+  decision_only: boolean
+  primitives: string[]
+}
+
+export interface SystemOnePillarConfig {
+  mode: 'off' | 'shadow' | 'active' | 'auto' | string
+  threshold: number
+  timeout_ms: number
+}
+
+export interface DecisionPillarStats {
+  calls: number
+  applied: number
+  skipped: number
+  errors: number
+  total_latency_ms: number
+  avg_latency_ms: number
+  p50_latency_ms?: number
+  p95_latency_ms?: number
+  action_counts: Record<string, number>
+}
+
+export interface DecisionTraceEntry {
+  timestamp_ms: number
+  pillar: string
+  model?: string
+  action: string
+  applied: boolean
+  latency_ms: number
+  confidence?: number
+}
+
+export interface DecisionTelemetrySnapshot {
+  total_calls: number
+  total_applied: number
+  total_skipped: number
+  total_errors: number
+  avg_latency_ms: number
+  by_pillar: Record<string, DecisionPillarStats>
+  recent: DecisionTraceEntry[]
+}
+
+export interface SystemOnePillarOverride {
+  mode?: string
+  threshold?: number
+  timeout_ms?: number
+}
+
+export interface SystemOneGatewayStats {
+  global_enabled: boolean
+  runtime_detached: boolean
+  circuit_state: 'closed' | 'open' | 'half_open'
+  consecutive_failures: number
+  trip_count: number
+  fast_rejected_total: number
+  load_shed_total: number
+  cache_hits: number
+  cache_misses: number
+  cache_entries: number
+  fused_requests_total: number
+  in_flight_total: number
+  in_flight_p2: number
+  calibration_profile: string
+  pillars_override?: Record<string, SystemOnePillarOverride>
+  digest_pending_count?: number
+}
+
+export interface SystemOnePolicyUpdate {
+  global_enabled?: boolean
+  runtime_detached?: boolean
+  reset_circuit_breaker?: boolean
+  clear_cache?: boolean
+  flush_outreach_digest?: boolean
+  pillars?: Record<string, SystemOnePillarOverride>
+}
+
+export interface SystemOneStatsResponse {
+  runtime: SystemOneRuntimeStatus
+  telemetry: DecisionTelemetrySnapshot
+  pillars_config?: Record<string, SystemOnePillarConfig>
+  gateway?: SystemOneGatewayStats
+  digest_pending_count?: number
+  digest_flushed?: boolean
+}
+

@@ -95,12 +95,21 @@ export function SkillMatchTesterDialog({
           >
             {item.included_in_budget ? t("agents:skills.matchInBudget") : t("agents:skills.matchOverBudget")}
           </Badge>
+          {item.reranked_by_sysone && (
+            <Badge variant="outline" className="text-[11px]">
+              {t("agents:skills.matchSysoneReranked")}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
           <span>{t("agents:skills.matchScore", { score: item.score.toFixed(2) })}</span>
-          <span>·</span>
-          <span>{t("agents:skills.matchBm25", { score: item.bm25_score.toFixed(2) })}</span>
+          {!(item.reranked_by_sysone && item.bm25_score === 0) && (
+            <>
+              <span>·</span>
+              <span>{t("agents:skills.matchBm25", { score: item.bm25_score.toFixed(2) })}</span>
+            </>
+          )}
         </div>
       </div>
 

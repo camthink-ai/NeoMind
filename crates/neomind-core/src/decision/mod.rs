@@ -4,7 +4,26 @@
 //! (plus optional images) against a map of typed questions (`noul`, `choice`,
 //! `score`) in a single forward pass and return calibrated probabilities.
 
+pub mod gateway;
+pub mod telemetry;
+pub use gateway::{
+    CANONICAL_SYSONE_PILLARS, CircuitState, DecisionGateway, DecisionPriority, GatewayConfig,
+    GatewayStatsSnapshot, PillarRuntimeOverride, PolicyRegistryPatch, PolicyRegistrySnapshot,
+    apply_global_policy_patch, calibrated_threshold_for_model, calibration_profile_for_model,
+    classify_decision_request, clear_global_gateway_cache, effective_pillar_mode,
+    effective_pillar_threshold, effective_pillar_timeout_ms, global_gateway_p2_slots,
+    global_gateway_stats, has_explicit_pillar_threshold, is_decision_runtime_detached,
+    is_systemone_globally_enabled, pillar_policy_override, record_fused_request,
+    reset_global_circuit_breaker, restore_global_policy, restore_global_policy_from_storage,
+    restore_global_policy_with_env_override, snapshot_global_policy, validate_policy_patch,
+    wrap_with_shared_gateway,
+};
 pub use indexmap::IndexMap;
+pub use telemetry::{
+    DecisionPillarStats, DecisionTelemetrySnapshot, DecisionTraceEntry, record_decision,
+    record_decision_error, record_decision_error_unless_bypass, record_decision_skip,
+    snapshot_decision_telemetry,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -13,6 +32,14 @@ use thiserror::Error;
 /// Maximum probability error when converting binary `noul` to certainty.
 const MIN_CERTAINTY: f32 = 0.0;
 const MAX_CERTAINTY: f32 = 1.0;
+
+/// Safety caps for `/v1/systemone` request validation.
+pub const MAX_DECISION_QUESTIONS: usize = 32;
+pub const MAX_DECISION_IMAGES: usize = 4;
+pub const MAX_DECISION_CRITERIA: usize = 64;
+/// Max decoded image size (4 MiB -> ~5.6 MB base64).
+pub const MAX_DECISION_IMAGE_DECODED_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DECISION_IMAGE_B64_BYTES: usize = (MAX_DECISION_IMAGE_DECODED_BYTES / 3 + 1) * 4;
 
 /// Core System One primitives supported by all `/v1/systemone` engines.
 pub const CORE_DECISION_PRIMITIVES: &[&str] = &["noul", "choice", "score"];
@@ -40,6 +67,85 @@ pub fn infer_decision_primitives_for_model(model: &str) -> Vec<String> {
         CORE_DECISION_PRIMITIVES
     };
     src.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Shared rollout mode for all System One decision pillars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DecisionPillarMode {
+    Off,
+    Shadow,
+    Active,
+    #[default]
+    Auto,
+}
+
+impl DecisionPillarMode {
+    /// Strict parser that returns `None` for unrecognized mode strings.
+    pub fn parse_strict(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" | "false" | "disabled" => Some(Self::Off),
+            "shadow" => Some(Self::Shadow),
+            "active" | "on" | "1" | "true" => Some(Self::Active),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        Self::parse_strict(raw).unwrap_or(Self::Auto)
+    }
+
+    pub fn from_env(pillar: &str, env_var: &str) -> Self {
+        Self::from_env_with_default(pillar, env_var, Self::Auto)
+    }
+
+    pub fn from_env_with_default(pillar: &str, env_var: &str, default_mode: Self) -> Self {
+        let env_raw = std::env::var(env_var).unwrap_or_else(|_| default_mode.as_str().to_string());
+        Self::parse(&effective_pillar_mode(pillar, &env_raw))
+    }
+
+    pub const fn is_enforcing(self) -> bool {
+        matches!(self, Self::Active | Self::Auto)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Shadow => "shadow",
+            Self::Active => "active",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// True when `model_name` identifies a `d1-2b` / `lfm3-d1`-class System One model
+/// exposing extended primitives beyond the core 3.
+pub fn is_d1_capable_model(model_name: &str) -> bool {
+    infer_decision_primitives_for_model(model_name).len() > CORE_DECISION_PRIMITIVES.len()
+}
+
+/// True when a runtime advertises or infers extended `d1` System One primitives.
+pub fn is_d1_capable_runtime(rt: &dyn DecisionRuntime) -> bool {
+    rt.capabilities().primitives.len() > CORE_DECISION_PRIMITIVES.len()
+        || is_d1_capable_model(rt.model_name())
+}
+
+/// Trim surrounding whitespace and keep at most `max_chars` Unicode scalar values.
+pub fn clip_chars(s: &str, max_chars: usize) -> String {
+    s.trim().chars().take(max_chars).collect()
+}
+
+/// Keep at most `max_chars` Unicode scalar values, appending `'…'` when truncated.
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// Normalized bounding box coordinates returned by `box` / `boxes` questions.
@@ -111,6 +217,36 @@ pub struct DecisionImage {
     pub mime_type: String,
 }
 
+fn is_allowed_image_mime(mime: &str) -> bool {
+    matches!(
+        mime.trim().to_ascii_lowercase().as_str(),
+        "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif"
+    )
+}
+
+/// Pure-stdlib RFC 4648 base64 payload validation + normalization (strips ASCII whitespace
+/// and enforces the max decoded image cap).
+fn sanitize_base64_payload(raw: &str) -> Option<String> {
+    let cleaned: Vec<u8> = raw.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.len() < 4
+        || !cleaned.len().is_multiple_of(4)
+        || cleaned.len() > MAX_DECISION_IMAGE_B64_BYTES
+    {
+        return None;
+    }
+    let pad_count = cleaned.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad_count > 2 {
+        return None;
+    }
+    if !cleaned[..cleaned.len() - pad_count]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
+    {
+        return None;
+    }
+    String::from_utf8(cleaned).ok()
+}
+
 impl DecisionImage {
     /// Format as an RFC 2397 data URL expected by `/v1/systemone`.
     pub fn to_data_url(&self) -> String {
@@ -121,18 +257,25 @@ impl DecisionImage {
         }
     }
 
-    /// Parse an RFC 2397 `data:<mime>[;base64],<payload>` URL into a `DecisionImage`.
+    /// Parse an RFC 2397 `data:image/<subtype>;base64,<payload>` URL into a `DecisionImage`.
     pub fn from_data_url(url: &str) -> Option<Self> {
         let rest = url.trim().strip_prefix("data:")?;
         let (meta, data) = rest.split_once(',')?;
-        let mime_type = meta.strip_suffix(";base64").unwrap_or(meta).trim();
-        let payload = data.trim();
-        if mime_type.is_empty() || payload.is_empty() {
+        let meta_trimmed = meta.trim();
+        let meta_lower = meta_trimmed.to_ascii_lowercase();
+        if !meta_lower.ends_with(";base64") {
             return None;
         }
+        let mime_type = meta_trimmed[..meta_trimmed.len() - ";base64".len()]
+            .trim()
+            .to_ascii_lowercase();
+        if !is_allowed_image_mime(&mime_type) {
+            return None;
+        }
+        let cleaned = sanitize_base64_payload(data)?;
         Some(Self {
-            data: payload.to_string(),
-            mime_type: mime_type.to_string(),
+            data: cleaned,
+            mime_type,
         })
     }
 }
@@ -166,24 +309,73 @@ impl DecisionImageInput {
     /// so public REST callers cannot trigger SSRF or local file reads).
     pub fn into_decision_image(self) -> Result<DecisionImage, String> {
         match self {
-            Self::Url(url) => DecisionImage::from_data_url(&url)
-                .ok_or_else(|| "image URL must be a valid RFC 2397 data: URL".to_string()),
+            Self::Url(url) => DecisionImage::from_data_url(&url).ok_or_else(|| {
+                "image URL must be a valid RFC 2397 data:image/<jpeg|png|webp|gif>;base64,... URL (<= 4 MiB)"
+                    .to_string()
+            }),
             Self::Object(img) => {
                 if img.data.trim().starts_with("data:") {
-                    return DecisionImage::from_data_url(&img.data)
-                        .ok_or_else(|| "image data URL is incomplete".to_string());
+                    return DecisionImage::from_data_url(&img.data).ok_or_else(|| {
+                        "image data URL must be a valid data:image/<jpeg|png|webp|gif>;base64,... URL (<= 4 MiB)"
+                            .to_string()
+                    });
                 }
-                let data = img.data.trim();
-                let mime_type = img.mime_type.trim();
-                if data.is_empty() || mime_type.is_empty() {
-                    return Err("image object requires non-empty data and mime_type".to_string());
+                let mime_type = img.mime_type.trim().to_ascii_lowercase();
+                if !is_allowed_image_mime(&mime_type) {
+                    return Err(
+                        "image mime_type must be one of: image/jpeg, image/png, image/webp, image/gif"
+                            .to_string(),
+                    );
                 }
+                let cleaned = sanitize_base64_payload(&img.data).ok_or_else(|| {
+                    "image data must be valid RFC 4648 base64 (<= 4 MiB decoded)".to_string()
+                })?;
                 Ok(DecisionImage {
-                    data: data.to_string(),
-                    mime_type: mime_type.to_string(),
+                    data: cleaned,
+                    mime_type,
                 })
             }
         }
+    }
+}
+
+/// Non-serialized routing metadata attached by callers to a [`DecisionRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecisionRequestMeta {
+    pub pillar: &'static str,
+    pub priority: DecisionPriority,
+    pub cacheable: bool,
+}
+
+impl DecisionRequestMeta {
+    pub const fn new(pillar: &'static str, priority: DecisionPriority, cacheable: bool) -> Self {
+        Self {
+            pillar,
+            priority,
+            cacheable,
+        }
+    }
+
+    pub const fn generic() -> Self {
+        Self::new("generic", DecisionPriority::P1Interactive, true)
+    }
+
+    pub const fn p0(pillar: &'static str, cacheable: bool) -> Self {
+        Self::new(pillar, DecisionPriority::P0Safety, cacheable)
+    }
+
+    pub const fn p1(pillar: &'static str) -> Self {
+        Self::new(pillar, DecisionPriority::P1Interactive, true)
+    }
+
+    pub const fn p2(pillar: &'static str) -> Self {
+        Self::new(pillar, DecisionPriority::P2Background, true)
+    }
+}
+
+impl Default for DecisionRequestMeta {
+    fn default() -> Self {
+        Self::generic()
     }
 }
 
@@ -211,6 +403,17 @@ pub struct DecisionRequest {
     /// When omitted, the runtime's configured default timeout applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// Internal routing metadata (pillar, priority lane, cacheability); never serialized.
+    #[serde(skip)]
+    pub meta: DecisionRequestMeta,
+}
+
+impl DecisionRequest {
+    /// Attach explicit gateway routing metadata to this request.
+    pub fn with_meta(mut self, meta: DecisionRequestMeta) -> Self {
+        self.meta = meta;
+        self
+    }
 }
 
 /// Validate a `DecisionRequest` before sending it to a `/v1/systemone` backend.
@@ -218,8 +421,23 @@ pub fn validate_decision_request(req: &DecisionRequest) -> Result<(), String> {
     if req.questions.is_empty() {
         return Err("questions must not be empty".to_string());
     }
+    if req.questions.len() > MAX_DECISION_QUESTIONS {
+        return Err(format!(
+            "questions exceeds maximum of {MAX_DECISION_QUESTIONS} items"
+        ));
+    }
+    if req.images.len() > MAX_DECISION_IMAGES {
+        return Err(format!(
+            "images exceeds maximum of {MAX_DECISION_IMAGES} items"
+        ));
+    }
     if req.state.is_null() && req.images.is_empty() {
         return Err("state must be provided when no images are attached".to_string());
+    }
+    if let Some(temp) = req.temperature
+        && (!temp.is_finite() || temp <= 0.0 || temp > 10.0)
+    {
+        return Err("temperature must be a finite number in (0, 10]".to_string());
     }
     if let Some(readout) = req.score_readout.as_deref()
         && !matches!(readout, "mean" | "median" | "argmax")
@@ -240,6 +458,24 @@ pub fn validate_decision_request(req: &DecisionRequest) -> Result<(), String> {
     }
     for (key, q) in &req.questions {
         match q {
+            DecisionQuestion::Choice { criteria, .. } if criteria.is_empty() => {
+                return Err(format!("questions.{key}.criteria must not be empty"));
+            }
+            DecisionQuestion::Choice { criteria, .. } if criteria.len() > MAX_DECISION_CRITERIA => {
+                return Err(format!(
+                    "questions.{key}.criteria exceeds maximum of {MAX_DECISION_CRITERIA} options"
+                ));
+            }
+            DecisionQuestion::Score { criteria, .. } if criteria.len() < 2 => {
+                return Err(format!(
+                    "questions.{key}.criteria must contain at least 2 levels"
+                ));
+            }
+            DecisionQuestion::Score { criteria, .. } if criteria.len() > MAX_DECISION_CRITERIA => {
+                return Err(format!(
+                    "questions.{key}.criteria exceeds maximum of {MAX_DECISION_CRITERIA} levels"
+                ));
+            }
             DecisionQuestion::Number { range, step, .. } => {
                 let [lo, hi] = *range;
                 if !lo.is_finite() || !hi.is_finite() || lo >= hi {
@@ -584,6 +820,22 @@ pub enum DecisionError {
     InvalidRequest(String),
 }
 
+impl DecisionError {
+    /// True when the error represents an intentional gateway bypass
+    /// (`gateway_load_shed_p2`, `circuit_breaker_open`, or `global_disabled`)
+    /// rather than a real runtime/model failure.
+    pub fn is_gateway_bypass(&self) -> bool {
+        matches!(
+            self,
+            Self::Unavailable(msg)
+                if matches!(
+                    msg.as_str(),
+                    "gateway_load_shed_p2" | "circuit_breaker_open" | "global_disabled"
+                )
+        )
+    }
+}
+
 /// Abstraction over local (`llama-server`, `neomind-rkllm-server`) and remote
 /// `/v1/systemone` decision engines.
 #[async_trait]
@@ -873,6 +1125,7 @@ mod tests {
             abstain_below: None,
             set_size: None,
             timeout_ms: None,
+            meta: DecisionRequestMeta::p0("injection_guard", true),
         };
         let json = serde_json::to_string(&req).unwrap();
         assert!(
@@ -880,6 +1133,10 @@ mod tests {
             "false multiple must be omitted: {json}"
         );
         assert!(!json.contains("\"score_readout\""));
+        assert!(
+            !json.contains("\"meta\""),
+            "internal meta must never serialize: {json}"
+        );
         let z_pos = json.find("\"z_first\"").unwrap();
         let a_pos = json.find("\"a_second\"").unwrap();
         assert!(z_pos < a_pos, "question order not preserved: {json}");
@@ -1028,6 +1285,14 @@ mod tests {
             infer_decision_primitives_for_model("Intern-Decision-0.8B"),
             CORE_DECISION_PRIMITIVES
         );
+        assert_eq!(
+            infer_decision_primitives_for_model("d1-3B-Q8_0.gguf"),
+            CORE_DECISION_PRIMITIVES
+        );
+        assert_eq!(
+            infer_decision_primitives_for_model("NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf"),
+            CORE_DECISION_PRIMITIVES
+        );
     }
 
     #[test]
@@ -1051,6 +1316,7 @@ mod tests {
             abstain_below: Some(0.25),
             set_size: Some(4),
             timeout_ms: None,
+            meta: DecisionRequestMeta::default(),
         };
         assert!(validate_decision_request(&valid_img_only).is_ok());
 
@@ -1140,5 +1406,137 @@ mod tests {
             .into_decision_image()
             .is_err()
         );
+    }
+
+    #[test]
+    fn validate_decision_request_rejects_empty_choice_criteria_and_bad_base64() {
+        let empty_choice = DecisionRequest {
+            model: None,
+            state: serde_json::json!("temp 10C"),
+            questions: IndexMap::from([(
+                "c".into(),
+                DecisionQuestion::Choice {
+                    instructions: "pick one".into(),
+                    criteria: IndexMap::new(),
+                    multiple: false,
+                },
+            )]),
+            images: Vec::new(),
+            temperature: None,
+            score_readout: None,
+            abstain_below: None,
+            set_size: None,
+            timeout_ms: None,
+            meta: DecisionRequestMeta::default(),
+        };
+        assert!(
+            validate_decision_request(&empty_choice)
+                .unwrap_err()
+                .contains("criteria must not be empty")
+        );
+
+        let short_score = DecisionRequest {
+            questions: IndexMap::from([(
+                "s".into(),
+                DecisionQuestion::Score {
+                    instructions: "rate".into(),
+                    criteria: vec!["only_one".into()],
+                },
+            )]),
+            ..empty_choice
+        };
+        assert!(
+            validate_decision_request(&short_score)
+                .unwrap_err()
+                .contains("at least 2 levels")
+        );
+
+        assert!(
+            DecisionImageInput::Object(DecisionImage {
+                data: "!!!not-base64!!!".into(),
+                mime_type: "image/png".into(),
+            })
+            .into_decision_image()
+            .is_err()
+        );
+        assert!(
+            DecisionImageInput::Url("data:image/png;base64,!!!not-base64!!!".into())
+                .into_decision_image()
+                .is_err()
+        );
+        assert!(
+            DecisionImageInput::Object(DecisionImage {
+                data: "YWJj".into(),
+                mime_type: "image/png".into(),
+            })
+            .into_decision_image()
+            .is_ok()
+        );
+        assert!(
+            DecisionImageInput::Object(DecisionImage {
+                data: "YQ==".into(),
+                mime_type: "image/png".into(),
+            })
+            .into_decision_image()
+            .is_ok()
+        );
+        assert!(
+            DecisionImageInput::Object(DecisionImage {
+                data: "Y===".into(),
+                mime_type: "image/png".into(),
+            })
+            .into_decision_image()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn shared_pillar_mode_and_text_helpers_behave_consistently() {
+        assert_eq!(DecisionPillarMode::parse("OFF"), DecisionPillarMode::Off);
+        assert_eq!(
+            DecisionPillarMode::parse("shadow"),
+            DecisionPillarMode::Shadow
+        );
+        assert_eq!(DecisionPillarMode::parse("on"), DecisionPillarMode::Active);
+        assert_eq!(
+            DecisionPillarMode::parse("anything"),
+            DecisionPillarMode::Auto
+        );
+        assert!(DecisionPillarMode::Active.is_enforcing());
+        assert!(DecisionPillarMode::Auto.is_enforcing());
+        assert!(!DecisionPillarMode::Shadow.is_enforcing());
+        assert!(!DecisionPillarMode::Off.is_enforcing());
+        assert_eq!(DecisionPillarMode::Auto.as_str(), "auto");
+        assert_eq!(
+            DecisionPillarMode::from_env_with_default(
+                "test_shadow_default_pillar",
+                "NEOMIND_NONEXISTENT_TEST_ENV_XYZ",
+                DecisionPillarMode::Shadow
+            ),
+            DecisionPillarMode::Shadow
+        );
+
+        assert!(is_d1_capable_model("LiquidAI/d1-2B"));
+        assert!(!is_d1_capable_model("vllm-d3-lite"));
+        assert_eq!(clip_chars("  温度过高告警  ", 4), "温度过高");
+        assert_eq!(truncate_chars("abc", 3), "abc");
+        assert_eq!(truncate_chars("设备温度异常告警", 5), "设备温度…");
+
+        let req = DecisionRequest {
+            model: None,
+            state: serde_json::json!("ok"),
+            questions: IndexMap::new(),
+            images: Vec::new(),
+            temperature: None,
+            score_readout: None,
+            abstain_below: None,
+            set_size: None,
+            timeout_ms: None,
+            meta: DecisionRequestMeta::default(),
+        }
+        .with_meta(DecisionRequestMeta::p2("alert_triage"));
+        assert_eq!(req.meta.pillar, "alert_triage");
+        assert_eq!(req.meta.priority, DecisionPriority::P2Background);
+        assert!(req.meta.cacheable);
     }
 }

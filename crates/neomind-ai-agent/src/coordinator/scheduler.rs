@@ -126,7 +126,7 @@ impl AgentScheduler {
                         self.interval_due(&spec.id, &fire_key, *every_secs, now, &runtime)
                     }
                     TriggerSpec::Cron { expr, timezone } => {
-                        self.cron_due(&fire_key, expr, timezone, now)
+                        self.cron_due(&fire_key, expr, timezone, now, &runtime)
                     }
                     TriggerSpec::Event { .. } | TriggerSpec::Manual => false,
                 }
@@ -193,19 +193,39 @@ impl AgentScheduler {
         now.saturating_sub(last) >= period_ms
     }
 
-    fn cron_due(&self, agent_id: &str, expr: &str, timezone: &str, now_ms: i64) -> bool {
+    fn cron_due(
+        &self,
+        fire_key: &str,
+        expr: &str,
+        timezone: &str,
+        now_ms: i64,
+        runtime: &crate::model::AgentRuntimeRecord,
+    ) -> bool {
+        /// Bounded restart catch-up window (5 minutes): if the process restarted
+        /// across a scheduled cron boundary for an already-running agent, fire once
+        /// instead of silently dropping the slot, without replaying stale old runs.
+        const CRON_RESTART_CATCHUP_WINDOW_MS: i64 = 300_000;
+
         let normalized = neomind_core::cron::normalize(expr);
         let Ok(schedule) = Schedule::from_str(&normalized) else {
-            tracing::warn!(agent_id, expr, "invalid cron expression");
+            tracing::warn!(fire_key, expr, "invalid cron expression");
             return false;
         };
-        let last = self
+        let in_mem_last = self
             .last_fired
             .lock()
             .expect("last_fired")
-            .get(agent_id)
-            .copied()
-            .unwrap_or(now_ms.saturating_sub(1000));
+            .get(fire_key)
+            .copied();
+        let last = match in_mem_last {
+            Some(ts) => ts,
+            None => match runtime.stats.last_execution_at {
+                Some(persisted) if persisted <= now_ms => {
+                    persisted.max(now_ms.saturating_sub(CRON_RESTART_CATCHUP_WINDOW_MS))
+                }
+                _ => now_ms.saturating_sub(1000),
+            },
+        };
 
         let Some(from) = Utc.timestamp_millis_opt(last).single() else {
             return false;
@@ -244,6 +264,20 @@ fn startup_stagger_ms(agent_id: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{AgentRuntimeRecord, AgentStats, AgentStatus};
+    use crate::ports::FixedClock;
+
+    struct NoopSubmit;
+    #[async_trait::async_trait]
+    impl AgentSubmitPort for NoopSubmit {
+        async fn submit(
+            &self,
+            _agent_id: &str,
+            _source: SubmitSource,
+        ) -> crate::error::Result<crate::model::RunResponse> {
+            unreachable!()
+        }
+    }
 
     #[test]
     fn startup_stagger_is_deterministic_and_bounded() {
@@ -251,5 +285,47 @@ mod tests {
         let a2 = startup_stagger_ms("agent-alpha");
         assert_eq!(a1, a2);
         assert!((0..STARTUP_STAGGER_MAX_MS).contains(&a1));
+    }
+
+    #[test]
+    fn cron_due_recovers_missed_slot_within_restart_catchup_window() {
+        let store = InMemoryAgentStore::new();
+        // 2026-06-01 09:00:10 UTC (10 seconds after 09:00:00 cron boundary).
+        let now_ms = chrono::DateTime::parse_from_rfc3339("2026-06-01T09:00:10Z")
+            .unwrap()
+            .timestamp_millis();
+        let prev_hour_ms = chrono::DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let scheduler = AgentScheduler::new(
+            Arc::new(NoopSubmit),
+            store,
+            Arc::new(FixedClock::new(now_ms)),
+        );
+
+        // Agent that ran previously at 08:00 catches up on the 09:00 slot after restart.
+        let mut rt_ran = AgentRuntimeRecord {
+            agent_id: "agt_cron".into(),
+            status: AgentStatus::Active,
+            stats: AgentStats {
+                last_execution_at: Some(prev_hour_ms),
+                ..Default::default()
+            },
+            error_message: None,
+            next_probe_at: None,
+            updated_at: prev_hour_ms,
+        };
+        assert!(scheduler.cron_due("agt_cron:1", "0 9 * * *", "UTC", now_ms, &rt_ran));
+
+        // Brand-new agent (no prior execution) must NOT fire retroactively 10s past the slot.
+        rt_ran.stats.last_execution_at = None;
+        assert!(!scheduler.cron_due("agt_cron:1", "0 9 * * *", "UTC", now_ms, &rt_ran));
+
+        // Slot missed 10 minutes ago (outside 5-minute catch-up window) must NOT replay.
+        let late_ms = chrono::DateTime::parse_from_rfc3339("2026-06-01T09:10:00Z")
+            .unwrap()
+            .timestamp_millis();
+        rt_ran.stats.last_execution_at = Some(prev_hour_ms);
+        assert!(!scheduler.cron_due("agt_cron:1", "0 9 * * *", "UTC", late_ms, &rt_ran));
     }
 }

@@ -64,6 +64,12 @@ pub struct BuiltinConfig {
     pub decision_ctx: Option<usize>,
     /// Decision-companion GPU-layer override (`NEOMIND_BUILTIN_DECISION_NGL`).
     pub decision_ngl: Option<u16>,
+    /// Decision-companion concurrent slot count (`NEOMIND_BUILTIN_DECISION_PARALLEL`).
+    /// Defaults to 1 because `/v1/systemone` is prefill-only (on Tesla T4 `-np 1` already
+    /// saturates compute at ~25.4 req/s with `p99=348ms`, whereas `-np 4` triggers upstream
+    /// `lfm3-d1` LRU slot starvation with `p99=6.24s`). `DecisionGateway` handles P0/P1
+    /// priority admission ahead of the server; `1..=16` remains opt-in via env.
+    pub decision_parallel: usize,
 }
 
 impl Default for BuiltinConfig {
@@ -95,6 +101,7 @@ impl Default for BuiltinConfig {
             decision_port: 29395,
             decision_ctx: None,
             decision_ngl: None,
+            decision_parallel: 1,
         }
     }
 }
@@ -197,6 +204,11 @@ impl BuiltinConfig {
             && let Ok(n) = v.trim().parse()
         {
             c.decision_ngl = Some(n);
+        }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_DECISION_PARALLEL")
+            && let Ok(n) = v.trim().parse::<usize>()
+        {
+            c.decision_parallel = n.clamp(1, 16);
         }
         apply_persisted_overrides(&mut c);
         c

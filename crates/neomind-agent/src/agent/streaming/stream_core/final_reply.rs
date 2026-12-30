@@ -71,7 +71,7 @@ pub(super) fn run_tool_loop_end<'a>(
                 let mut summary_prompt = super::super::guard::forced_summary_prompt_for_state(
                     has_unverified_or_error,
                 );
-                let running_bg = rt
+                let raw_running_bg = rt
                     .tools
                     .get("shell")
                     .and_then(|t| {
@@ -80,6 +80,7 @@ pub(super) fn run_tool_loop_end<'a>(
                             .map(|s| s.list_running_background_tasks())
                     })
                     .unwrap_or_default();
+                let running_bg = rt.filter_turn_relevant_running_bg(&raw_running_bg);
                 if let Some(bg_note) = super::round_prep::format_running_bg_tasks_note(&running_bg, false) {
                     summary_prompt.push_str(&bg_note);
                 }

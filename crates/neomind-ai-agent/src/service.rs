@@ -223,77 +223,34 @@ impl AgentApplicationService {
         }
         validate_spec(&spec)?;
 
-        let mut requirements = spec.input.requirements.clone();
-        if let Some(ref c) = options.caller
-            && let Some(ref data) = c.data
-        {
-            let ev_report_id = data.get("report_id").and_then(|v| v.as_str());
-            let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
-            for req in &mut requirements {
-                if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
-                    if !req.params.is_object() {
-                        req.params = serde_json::json!({});
-                    }
-                    if let Some(obj) = req.params.as_object_mut() {
-                        if !obj.contains_key("report_id")
-                            && let Some(rid) = ev_report_id
-                        {
-                            obj.insert(
-                                "report_id".into(),
-                                serde_json::Value::String(rid.to_string()),
-                            );
-                        }
-                        if !obj.contains_key("anchor_ts")
-                            && let Some(ts) = ev_ts
-                        {
-                            obj.insert("anchor_ts".into(), serde_json::json!(ts));
-                        }
-                    }
-                }
-            }
-        }
+        let requirements = prepare_requirements_with_caller(&spec, options.caller.as_ref());
         let (mut evidence, read_counts) = self.input.collect(&requirements).await?;
         let now = self.clock.now_ms();
-        let trigger_device_id = options
-            .caller
-            .as_ref()
-            .and_then(|c| c.source.as_deref())
-            .and_then(|s| s.strip_prefix("device:"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let trigger_device_id = extract_trigger_device_id(options.caller.as_ref());
         if let Some(ref c) = options.caller {
             merge_caller_into_evidence(&mut evidence, &spec, c, now);
         }
         let execution_id = options
             .execution_id
+            .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("exec_{}", &Uuid::new_v4().to_string()[..8]));
         let started = now;
         let plan = plan_from_spec(&spec);
 
         if let Some(skip_reason) = evidence.skip_reason.clone() {
-            let exec = crate::model::AgentExecutionRecord {
-                id: execution_id,
-                agent_id: spec.id.clone(),
-                config_version: spec.config_version,
-                status: crate::model::ExecutionStatus::Skipped,
-                started_at: started,
-                finished_at: self.clock.now_ms(),
-                is_probe: false,
-                dry_run: true,
-                trigger_source: None,
-                trigger_device_id: trigger_device_id.clone(),
-                stale_config: None,
+            let exec = build_skipped_exec(
+                execution_id,
+                &spec,
+                started,
+                self.clock.now_ms(),
+                false,
+                true,
+                None,
+                trigger_device_id,
                 evidence,
-                deliveries: vec![],
-                tool_calls: vec![],
-                brief_text: None,
-                conclusion: Some(format!("Skipped: {skip_reason}")),
-                structured_result: None,
-                alert_verdict: None,
-                error: Some(skip_reason),
-            };
+                skip_reason,
+            );
             return Ok(RunResponse {
                 dry_run: true,
                 execution: Some(exec),
@@ -303,21 +260,7 @@ impl AgentApplicationService {
             });
         }
 
-        let mut run_spec = spec.clone();
-        if !options.memory_context.is_empty() {
-            run_spec.user_prompt =
-                prompt_with_memory_context(&run_spec.user_prompt, &options.memory_context);
-        }
-        if !options.operator_notes.is_empty() {
-            run_spec.user_prompt =
-                prompt_with_operator_notes(&run_spec.user_prompt, &options.operator_notes);
-        }
-        if let Some(ref c) = options.caller
-            && !c.is_empty()
-        {
-            run_spec.user_prompt = prompt_with_caller_input(&run_spec.user_prompt, c);
-        }
-
+        let run_spec = build_run_spec(&spec, &options);
         let run_result = self
             .runner
             .run_with_history(
@@ -330,42 +273,18 @@ impl AgentApplicationService {
             )
             .await;
 
-        let mut exec = crate::model::AgentExecutionRecord {
-            id: execution_id,
-            agent_id: spec.id.clone(),
-            config_version: spec.config_version,
-            status: crate::model::ExecutionStatus::Completed,
-            started_at: started,
-            finished_at: self.clock.now_ms(),
-            is_probe: false,
-            dry_run: true,
-            trigger_source: None,
+        let exec = build_exec_skeleton(
+            execution_id,
+            &spec,
+            started,
+            self.clock.now_ms(),
+            false,
+            true,
+            None,
             trigger_device_id,
-            stale_config: None,
             evidence,
-            deliveries: vec![],
-            tool_calls: vec![],
-            brief_text: None,
-            conclusion: None,
-            structured_result: None,
-            error: None,
-            alert_verdict: None,
-        };
-
-        match run_result {
-            Ok(outcome) => {
-                exec = apply_outcome(exec, outcome);
-            }
-            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
-            Err(e) => {
-                exec.status = crate::model::ExecutionStatus::Failed;
-                exec.error = Some(e.to_string());
-                exec.conclusion = None;
-                exec.brief_text = None;
-                exec.structured_result = None;
-                exec.alert_verdict = Some(crate::model::AlertVerdict::InsufficientEvidence);
-            }
-        }
+        );
+        let (mut exec, _is_permit_timeout) = apply_run_result(exec, run_result)?;
         exec.finished_at = self.clock.now_ms();
         let exec = self.side_effects.settle(&spec, exec, true).await?;
 
@@ -460,35 +379,7 @@ impl AgentApplicationService {
         let cancel_guard = self.store.runtime_state().track_run(id);
         let cancel = cancel_guard.token();
 
-        let mut requirements = spec.input.requirements.clone();
-        if let Some(ref c) = options.caller
-            && let Some(ref data) = c.data
-        {
-            let ev_report_id = data.get("report_id").and_then(|v| v.as_str());
-            let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
-            for req in &mut requirements {
-                if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
-                    if !req.params.is_object() {
-                        req.params = serde_json::json!({});
-                    }
-                    if let Some(obj) = req.params.as_object_mut() {
-                        if !obj.contains_key("report_id")
-                            && let Some(rid) = ev_report_id
-                        {
-                            obj.insert(
-                                "report_id".into(),
-                                serde_json::Value::String(rid.to_string()),
-                            );
-                        }
-                        if !obj.contains_key("anchor_ts")
-                            && let Some(ts) = ev_ts
-                        {
-                            obj.insert("anchor_ts".into(), serde_json::json!(ts));
-                        }
-                    }
-                }
-            }
-        }
+        let requirements = prepare_requirements_with_caller(&spec, options.caller.as_ref());
         let (mut evidence, read_counts) = tokio::select! {
             _ = cancel.cancelled() => return Err(AgentError::Cancelled),
             res = self.input.collect(&requirements) => res?,
@@ -500,19 +391,13 @@ impl AgentApplicationService {
             return Err(AgentError::Cancelled);
         }
         let now = self.clock.now_ms();
-        let trigger_device_id = options
-            .caller
-            .as_ref()
-            .and_then(|c| c.source.as_deref())
-            .and_then(|s| s.strip_prefix("device:"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let trigger_device_id = extract_trigger_device_id(options.caller.as_ref());
         if let Some(ref c) = options.caller {
             merge_caller_into_evidence(&mut evidence, &spec, c, now);
         }
         let execution_id = options
             .execution_id
+            .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("exec_{}", &Uuid::new_v4().to_string()[..8]));
         let started = now;
@@ -520,27 +405,18 @@ impl AgentApplicationService {
 
         // Short-circuit `MissingPolicy::Skip` without calling the LLM.
         if let Some(skip_reason) = evidence.skip_reason.clone() {
-            let exec = crate::model::AgentExecutionRecord {
-                id: execution_id,
-                agent_id: spec.id.clone(),
-                config_version: spec.config_version,
-                status: crate::model::ExecutionStatus::Skipped,
-                started_at: started,
-                finished_at: self.clock.now_ms(),
+            let exec = build_skipped_exec(
+                execution_id,
+                &spec,
+                started,
+                self.clock.now_ms(),
                 is_probe,
                 dry_run,
-                trigger_source: source.map(|s| s.as_str().to_string()),
-                trigger_device_id: trigger_device_id.clone(),
-                stale_config: None,
+                source.map(|s| s.as_str().to_string()),
+                trigger_device_id,
                 evidence,
-                deliveries: vec![],
-                tool_calls: vec![],
-                brief_text: None,
-                conclusion: Some(format!("Skipped: {skip_reason}")),
-                structured_result: None,
-                alert_verdict: None,
-                error: Some(skip_reason),
-            };
+                skip_reason,
+            );
             if !dry_run && !is_probe {
                 self.store.save_execution(exec.clone())?;
                 if let Ok(mut rt) = self.store.get_runtime(id) {
@@ -564,20 +440,7 @@ impl AgentApplicationService {
         }
 
         // Run-local prompt only — never mutate the stored AgentSpec.
-        let mut run_spec = spec.clone();
-        if !options.memory_context.is_empty() {
-            run_spec.user_prompt =
-                prompt_with_memory_context(&run_spec.user_prompt, &options.memory_context);
-        }
-        if !options.operator_notes.is_empty() {
-            run_spec.user_prompt =
-                prompt_with_operator_notes(&run_spec.user_prompt, &options.operator_notes);
-        }
-        if let Some(ref c) = options.caller
-            && !c.is_empty()
-        {
-            run_spec.user_prompt = prompt_with_caller_input(&run_spec.user_prompt, c);
-        }
+        let run_spec = build_run_spec(&spec, &options);
 
         let run_result = self
             .runner
@@ -599,44 +462,18 @@ impl AgentApplicationService {
             return Err(AgentError::Cancelled);
         }
 
-        let mut exec = crate::model::AgentExecutionRecord {
-            id: execution_id.clone(),
-            agent_id: spec.id.clone(),
-            config_version: spec.config_version,
-            status: crate::model::ExecutionStatus::Completed,
-            started_at: started,
-            finished_at: self.clock.now_ms(),
+        let exec = build_exec_skeleton(
+            execution_id,
+            &spec,
+            started,
+            self.clock.now_ms(),
             is_probe,
             dry_run,
-            trigger_source: source.map(|s| s.as_str().to_string()),
+            source.map(|s| s.as_str().to_string()),
             trigger_device_id,
-            stale_config: None,
             evidence,
-            deliveries: vec![],
-            tool_calls: vec![],
-            brief_text: None,
-            conclusion: None,
-            structured_result: None,
-            error: None,
-            alert_verdict: None,
-        };
-
-        match run_result {
-            Ok(outcome) => {
-                exec = apply_outcome(exec, outcome);
-            }
-            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
-            Err(e) => {
-                // Inference / runner failure settles as Failed — never invent a
-                // successful local brief when the configured backend failed.
-                exec.status = crate::model::ExecutionStatus::Failed;
-                exec.error = Some(e.to_string());
-                exec.conclusion = None;
-                exec.brief_text = None;
-                exec.structured_result = None;
-                exec.alert_verdict = Some(crate::model::AlertVerdict::InsufficientEvidence);
-            }
-        }
+        );
+        let (mut exec, is_permit_timeout) = apply_run_result(exec, run_result)?;
         exec.finished_at = self.clock.now_ms();
 
         // Persist the execution skeleton before settle so non-idempotent
@@ -670,6 +507,9 @@ impl AgentApplicationService {
             let tz = crate::coordinator::quota::quota_timezone(&spec.pacing, &spec.trigger);
             crate::coordinator::quota::roll_quota_day(&mut rt.stats, self.clock.now_ms(), &tz);
             let is_skipped = matches!(exec.status, crate::model::ExecutionStatus::Skipped);
+            if is_permit_timeout {
+                rt.stats.skipped_permit_timeout = rt.stats.skipped_permit_timeout.saturating_add(1);
+            }
             if !is_skipped {
                 rt.stats.total_runs += 1;
                 rt.stats.runs_today = rt.stats.runs_today.saturating_add(1);
@@ -818,6 +658,7 @@ impl AgentApplicationService {
                 .evidence
                 .skip_reason
                 .as_deref()
+                .or(exec.conclusion.as_deref())
                 .or(exec.error.as_deref())
                 .unwrap_or("skipped");
             lines.push(format!("Skip reason: {reason}"));
@@ -943,6 +784,43 @@ fn validate_spec(spec: &AgentSpec) -> Result<()> {
 
 fn validate_output_contract(output: &crate::model::OutputContract) -> Result<()> {
     for field in &output.fields {
+        match &field.field_type {
+            Some(crate::model::OutputFieldType::Enum(values)) => {
+                let distinct: std::collections::HashSet<&str> = values
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if distinct.len() < 2 {
+                    return Err(AgentError::InvalidConfig(format!(
+                        "output field '{}' with type 'enum' requires at least 2 distinct non-empty values",
+                        field.name
+                    )));
+                }
+            }
+            Some(crate::model::OutputFieldType::Score(levels)) => {
+                let distinct: std::collections::HashSet<&str> = levels
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if distinct.len() < 2 {
+                    return Err(AgentError::InvalidConfig(format!(
+                        "output field '{}' with type 'score' requires at least 2 distinct non-empty rubric levels",
+                        field.name
+                    )));
+                }
+            }
+            Some(crate::model::OutputFieldType::BoundedInt([lo, hi])) => {
+                if lo >= hi {
+                    return Err(AgentError::InvalidConfig(format!(
+                        "output field '{}' with type 'bounded_int' requires min < max (got [{lo}, {hi}])",
+                        field.name
+                    )));
+                }
+            }
+            _ => {}
+        }
         for wt in &field.write_targets {
             if let crate::model::DeviceTargetRef::Device { device_id } = &wt.target
                 && device_id.trim().is_empty()
@@ -1173,6 +1051,164 @@ fn merge_caller_into_evidence(
                 binding_proof: "caller_payload:invoke".into(),
                 detail: Some(detail.clone()),
             });
+        }
+    }
+}
+
+fn prepare_requirements_with_caller(
+    spec: &AgentSpec,
+    caller: Option<&CallerInput>,
+) -> Vec<crate::model::InputRequirement> {
+    let mut requirements = spec.input.requirements.clone();
+    if let Some(c) = caller
+        && let Some(ref data) = c.data
+    {
+        let ev_report_id = data.get("report_id").and_then(|v| v.as_str());
+        let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
+        for req in &mut requirements {
+            if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
+                if !req.params.is_object() {
+                    req.params = serde_json::json!({});
+                }
+                if let Some(obj) = req.params.as_object_mut() {
+                    if !obj.contains_key("report_id")
+                        && let Some(rid) = ev_report_id
+                    {
+                        obj.insert(
+                            "report_id".into(),
+                            serde_json::Value::String(rid.to_string()),
+                        );
+                    }
+                    if !obj.contains_key("anchor_ts")
+                        && let Some(ts) = ev_ts
+                    {
+                        obj.insert("anchor_ts".into(), serde_json::json!(ts));
+                    }
+                }
+            }
+        }
+    }
+    requirements
+}
+
+fn extract_trigger_device_id(caller: Option<&CallerInput>) -> Option<String> {
+    caller
+        .and_then(|c| c.source.as_deref())
+        .and_then(|s| s.strip_prefix("device:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn build_run_spec(spec: &AgentSpec, options: &RunOptions) -> AgentSpec {
+    let mut run_spec = spec.clone();
+    if !options.memory_context.is_empty() {
+        run_spec.user_prompt =
+            prompt_with_memory_context(&run_spec.user_prompt, &options.memory_context);
+    }
+    if !options.operator_notes.is_empty() {
+        run_spec.user_prompt =
+            prompt_with_operator_notes(&run_spec.user_prompt, &options.operator_notes);
+    }
+    if let Some(ref c) = options.caller
+        && !c.is_empty()
+    {
+        run_spec.user_prompt = prompt_with_caller_input(&run_spec.user_prompt, c);
+    }
+    run_spec
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_exec_skeleton(
+    execution_id: String,
+    spec: &AgentSpec,
+    started_at: i64,
+    finished_at: i64,
+    is_probe: bool,
+    dry_run: bool,
+    trigger_source: Option<String>,
+    trigger_device_id: Option<String>,
+    evidence: EvidenceReport,
+) -> crate::model::AgentExecutionRecord {
+    crate::model::AgentExecutionRecord {
+        id: execution_id,
+        agent_id: spec.id.clone(),
+        config_version: spec.config_version,
+        status: crate::model::ExecutionStatus::Completed,
+        started_at,
+        finished_at,
+        is_probe,
+        dry_run,
+        trigger_source,
+        trigger_device_id,
+        stale_config: None,
+        evidence,
+        deliveries: vec![],
+        tool_calls: vec![],
+        brief_text: None,
+        conclusion: None,
+        structured_result: None,
+        error: None,
+        alert_verdict: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_skipped_exec(
+    execution_id: String,
+    spec: &AgentSpec,
+    started_at: i64,
+    finished_at: i64,
+    is_probe: bool,
+    dry_run: bool,
+    trigger_source: Option<String>,
+    trigger_device_id: Option<String>,
+    evidence: EvidenceReport,
+    skip_reason: String,
+) -> crate::model::AgentExecutionRecord {
+    let mut exec = build_exec_skeleton(
+        execution_id,
+        spec,
+        started_at,
+        finished_at,
+        is_probe,
+        dry_run,
+        trigger_source,
+        trigger_device_id,
+        evidence,
+    );
+    exec.status = crate::model::ExecutionStatus::Skipped;
+    exec.conclusion = Some(format!("Skipped: {skip_reason}"));
+    exec.error = Some(skip_reason);
+    exec
+}
+
+fn apply_run_result(
+    mut exec: crate::model::AgentExecutionRecord,
+    run_result: Result<crate::runner::RunOutcome>,
+) -> Result<(crate::model::AgentExecutionRecord, bool)> {
+    match run_result {
+        Ok(outcome) => Ok((apply_outcome(exec, outcome), false)),
+        Err(AgentError::Cancelled) => Err(AgentError::Cancelled),
+        Err(AgentError::PermitTimeout(reason)) => {
+            exec.status = crate::model::ExecutionStatus::Skipped;
+            exec.error = Some(reason.clone());
+            exec.conclusion = Some(format!("Skipped: {reason}"));
+            exec.brief_text = None;
+            exec.structured_result = None;
+            exec.alert_verdict = None;
+            Ok((exec, true))
+        }
+        Err(e) => {
+            // Inference / runner failure settles as Failed — never invent a
+            // successful local brief when the configured backend failed.
+            exec.status = crate::model::ExecutionStatus::Failed;
+            exec.error = Some(e.to_string());
+            exec.conclusion = None;
+            exec.brief_text = None;
+            exec.structured_result = None;
+            exec.alert_verdict = Some(crate::model::AlertVerdict::InsufficientEvidence);
+            Ok((exec, false))
         }
     }
 }
@@ -1444,6 +1480,7 @@ mod tests {
                 name: "thermal_risk".into(),
                 depends_on: vec!["temp_now".into()],
                 description: None,
+                field_type: None,
                 write_targets: vec![crate::model::DeviceMetricTarget {
                     target: crate::model::DeviceTargetRef::Device {
                         device_id: "   ".into(),
@@ -1470,5 +1507,219 @@ mod tests {
             unit: Some("level".into()),
         };
         assert!(validate_draft(&draft).is_ok());
+    }
+
+    #[tokio::test]
+    async fn patrol_gate_nominal_skip_does_not_burn_daily_quota_or_total_runs() {
+        use crate::coordinator::{ExecutionCoordinator, SubmitSource};
+        use crate::model::{AlertVerdict, ExecutionStatus, NotifyPolicy, PacingPolicy};
+        use crate::runner::{AgentRunner, RunOutcome};
+
+        struct NominalSkipRunner;
+        #[async_trait::async_trait]
+        impl AgentRunner for NominalSkipRunner {
+            async fn run(
+                &self,
+                _spec: &AgentSpec,
+                _evidence: &EvidenceReport,
+                _execution_id: &str,
+                _cancel: CancellationToken,
+            ) -> Result<RunOutcome> {
+                Ok(RunOutcome {
+                    brief_text: Some(
+                        "Nominal patrol check (skipped main LLM via d1-2b in 42ms, p_anomaly=0.020)."
+                            .into(),
+                    ),
+                    conclusion: Some(
+                        "Nominal patrol check (skipped main LLM via d1-2b in 42ms, p_anomaly=0.020)."
+                            .into(),
+                    ),
+                    structured_result: None,
+                    alert_criteria_met: false,
+                    status_hint: Some(ExecutionStatus::Skipped),
+                    tool_calls: Vec::new(),
+                })
+            }
+        }
+
+        let h = build_harness(1_700_000_000_000);
+        let svc = Arc::new(AgentApplicationService {
+            store: h.store.clone(),
+            clock: h.clock.clone(),
+            input: InputPipeline::new(h.sources.clone(), h.clock.clone()),
+            runner: Arc::new(NominalSkipRunner),
+            side_effects: SideEffectBoundary {
+                store: h.store.clone(),
+                notifier: crate::side_effects::Notifier::new(h.notify.clone()),
+                side_effects: h.writes.clone(),
+                clock: h.clock.clone(),
+            },
+            notify_counter: h.notify.clone(),
+            write_counter: h.writes.clone(),
+        });
+        let coord = ExecutionCoordinator::new(svc.clone(), h.store.clone(), h.clock.clone());
+
+        let (spec, _) = svc
+            .create(AgentSpecDraft {
+                name: "Freezer Patrol".into(),
+                description: None,
+                user_prompt: "Alert if temp > -12C".into(),
+                llm_backend_id: None,
+                preset: None,
+                trigger: TriggerSpec::Interval { every_secs: 60 },
+                pacing: PacingPolicy {
+                    max_runs_per_day: Some(2),
+                    ..Default::default()
+                },
+                input: InputContract::default(),
+                tool_policy: ToolPolicy::Disabled,
+                output: OutputContract::default(),
+                notify: NotifyPolicy {
+                    on_alert: true,
+                    on_complete: false,
+                    ..Default::default()
+                },
+                controlled_actions: Vec::new(),
+            })
+            .unwrap();
+
+        // 5 consecutive nominal skips must all succeed without tripping the 2/day quota.
+        for _ in 0..5 {
+            let resp = coord
+                .submit(&spec.id, SubmitSource::Schedule)
+                .await
+                .unwrap();
+            let exec = resp.execution.expect("exec");
+            assert_eq!(exec.status, ExecutionStatus::Skipped);
+            assert_eq!(exec.alert_verdict, Some(AlertVerdict::CriteriaNotMet));
+        }
+
+        let rt = svc.runtime(&spec.id).unwrap();
+        assert_eq!(rt.status, AgentStatus::Active);
+        assert_eq!(rt.stats.runs_today, 0);
+        assert_eq!(rt.stats.total_runs, 0);
+        assert_eq!(rt.stats.skipped_daily_limit, 0);
+    }
+
+    #[tokio::test]
+    async fn permit_timeout_settles_as_skipped_and_increments_skipped_permit_timeout() {
+        use crate::model::{ExecutionStatus, PacingPolicy};
+        use crate::runner::{AgentRunner, RunOutcome};
+
+        struct BusyPermitRunner;
+        #[async_trait::async_trait]
+        impl AgentRunner for BusyPermitRunner {
+            async fn run(
+                &self,
+                _spec: &AgentSpec,
+                _evidence: &EvidenceReport,
+                _execution_id: &str,
+                _cancel: CancellationToken,
+            ) -> Result<RunOutcome> {
+                Err(AgentError::PermitTimeout(
+                    "LLM backend 'default' busy: permit wait timed out after 120s".into(),
+                ))
+            }
+        }
+
+        let h = build_harness(1_700_000_000_000);
+        let svc = AgentApplicationService {
+            store: h.store.clone(),
+            clock: h.clock.clone(),
+            input: InputPipeline::new(h.sources.clone(), h.clock.clone()),
+            runner: Arc::new(BusyPermitRunner),
+            side_effects: SideEffectBoundary {
+                store: h.store.clone(),
+                notifier: crate::side_effects::Notifier::new(h.notify.clone()),
+                side_effects: h.writes.clone(),
+                clock: h.clock.clone(),
+            },
+            notify_counter: h.notify.clone(),
+            write_counter: h.writes.clone(),
+        };
+
+        let (spec, _) = svc
+            .create(AgentSpecDraft {
+                name: "Busy Patrol".into(),
+                description: None,
+                user_prompt: "Check".into(),
+                llm_backend_id: None,
+                preset: None,
+                trigger: TriggerSpec::Interval { every_secs: 60 },
+                pacing: PacingPolicy {
+                    failure_threshold: 1,
+                    ..Default::default()
+                },
+                input: InputContract::default(),
+                tool_policy: ToolPolicy::Disabled,
+                output: OutputContract::default(),
+                notify: NotifyPolicy::default(),
+                controlled_actions: Vec::new(),
+            })
+            .unwrap();
+
+        let resp = svc.invoke(&spec.id).await.unwrap();
+        let exec = resp.execution.expect("exec");
+        assert_eq!(exec.status, ExecutionStatus::Skipped);
+        let rt = svc.runtime(&spec.id).unwrap();
+        assert_eq!(rt.status, AgentStatus::Active);
+        assert_eq!(rt.stats.skipped_permit_timeout, 1);
+        assert_eq!(rt.stats.failed_runs, 0);
+        assert_eq!(rt.stats.consecutive_failures, 0);
+        assert_eq!(rt.stats.runs_today, 0);
+    }
+
+    #[test]
+    fn validate_output_contract_rejects_invalid_score_enum_and_bounded_int() {
+        use crate::model::{OutputContract, OutputField, OutputFieldType};
+
+        let ok_contract = OutputContract {
+            publish: true,
+            fields: vec![
+                OutputField {
+                    name: "risk".into(),
+                    depends_on: vec![],
+                    description: None,
+                    field_type: Some(OutputFieldType::Score(vec![
+                        "1: normal".into(),
+                        "2: minor".into(),
+                        "3: severe".into(),
+                    ])),
+                    write_targets: vec![],
+                },
+                OutputField {
+                    name: "count".into(),
+                    depends_on: vec![],
+                    description: None,
+                    field_type: Some(OutputFieldType::BoundedInt([0, 20])),
+                    write_targets: vec![],
+                },
+            ],
+        };
+        validate_output_contract(&ok_contract).expect("valid score and bounded_int must pass");
+
+        let bad_score = OutputContract {
+            publish: true,
+            fields: vec![OutputField {
+                name: "risk".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::Score(vec!["only_one".into()])),
+                write_targets: vec![],
+            }],
+        };
+        assert!(validate_output_contract(&bad_score).is_err());
+
+        let bad_bounds = OutputContract {
+            publish: true,
+            fields: vec![OutputField {
+                name: "count".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::BoundedInt([10, 10])),
+                write_targets: vec![],
+            }],
+        };
+        assert!(validate_output_contract(&bad_bounds).is_err());
     }
 }

@@ -77,7 +77,10 @@ export function WizardModelPicker({
     (modelLabels && typeof modelLabels === 'object' ? modelLabels[m.id]?.notes : undefined) || m.notes
   const hint = detectPlatformHint()
   const vlmEntries = models.filter((m) => m.role === 'vlm')
-  const decisionEntries = models.filter((m) => m.role === 'decision')
+  const decisionEntries = models
+    .filter((m) => m.role === 'decision')
+    .slice()
+    .sort((a, b) => Number(Boolean(b.recommended)) - Number(Boolean(a.recommended)))
   const selMainHasVision =
     models.find((m) => m.id === selectedModelId && !isCompanionModelRole(m.role))?.vision === true
   const companionInstalled = vlmEntries.some((m) => m.installed)

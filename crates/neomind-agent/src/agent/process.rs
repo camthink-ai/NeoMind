@@ -464,6 +464,8 @@ impl Agent {
             return Err(NeoMindError::Llm("LLM backend not configured".to_string()));
         }
 
+        let safeguards = safeguards.with_synthetic_continuation(true);
+
         process_stream_events_with_safeguards(
             self.llm_interface.clone(),
             self.internal_state.clone(),

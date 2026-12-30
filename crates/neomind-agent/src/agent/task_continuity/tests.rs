@@ -3039,6 +3039,7 @@ fn op_ledger_success_then_restart_blocks_auto_replay() {
             tool_name: "shell".into(),
             target: None,
             valid_until_ms: u64::MAX,
+            issued_turn: 0,
         }],
         ..Default::default()
     };

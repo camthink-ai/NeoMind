@@ -763,7 +763,10 @@ pub fn outcome_is_pre_submission_rejection(
         return false;
     }
     match result {
-        Err(crate::toolkit::error::ToolError::InvalidArguments(_)) => true,
+        Err(
+            crate::toolkit::error::ToolError::InvalidArguments(_)
+            | crate::toolkit::error::ToolError::PermissionDenied(_),
+        ) => true,
         Err(e) => {
             let l = e.to_string().to_lowercase();
             l.contains("http_connect:")
@@ -799,6 +802,7 @@ fn text_indicates_pre_submission_rejection(text: &str) -> bool {
     // Explicit connect-refuse / never reached server.
     if l.contains("http_connect:")
         || l.contains("not submitted")
+        || l.contains("refused skill(")
         || (l.contains("connection refused") && l.contains("not reached"))
     {
         return true;

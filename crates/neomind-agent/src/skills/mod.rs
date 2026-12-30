@@ -23,6 +23,7 @@ pub mod extension_skill;
 pub mod matcher;
 pub mod parser;
 pub mod registry;
+pub mod sysone_rerank;
 pub mod types;
 pub mod validate;
 
@@ -34,6 +35,10 @@ pub use extension_skill::{
 pub use matcher::{SkillMatchExplanation, SkillMatchReport, match_skills, match_skills_detailed};
 pub use registry::{
     SharedSkillRegistry, SkillRegistry, SkillUsageStats, create_shared_registry, is_safe_skill_id,
+};
+pub use sysone_rerank::{
+    RerankedSkill, SkillCandidate, SkillRerankConfig, SkillRerankMode, SkillRerankOutcome,
+    rerank_skills_if_needed, rerank_skills_with_config, should_invoke_skill_rerank,
 };
 pub use types::{Skill, SkillCategory, TokenBudgetConfig};
 pub use validate::{SkillLintIssue, validate_user_skill};

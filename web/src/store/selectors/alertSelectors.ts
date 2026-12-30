@@ -37,10 +37,24 @@ export const selectAlertsRaw = (state: NeoMindStore): Alert[] => state.alerts
 // ============================================================================
 
 /**
+ * True when an alert status represents an actionable/active item (excludes
+ * resolved, false_positive, and archived verdicts).
+ */
+export const isActiveAlertStatus = (status?: string): boolean =>
+  status !== 'resolved' && status !== 'false_positive' && status !== 'archived'
+
+/**
+ * True when an alert is unread/unacknowledged and still actionable (excludes
+ * resolved, false_positive, and archived verdicts even if `acknowledged` is false).
+ */
+export const isUnreadAlert = (alert: Pick<Alert, 'acknowledged' | 'status'>): boolean =>
+  !alert.acknowledged && isActiveAlertStatus(alert.status)
+
+/**
  * Get unacknowledged alerts
  */
 export const selectUnacknowledgedAlerts = (state: NeoMindStore): Alert[] =>
-  state.alerts.filter((a) => !a.acknowledged)
+  state.alerts.filter(isUnreadAlert)
 
 /**
  * Get acknowledged alerts
@@ -49,10 +63,10 @@ export const selectAcknowledgedAlerts = (state: NeoMindStore): Alert[] =>
   state.alerts.filter((a) => a.acknowledged)
 
 /**
- * Get active (unresolved) alerts
+ * Get active (unresolved, non-dismissed, non-archived) alerts
  */
 export const selectActiveAlerts = (state: NeoMindStore): Alert[] =>
-  state.alerts.filter((a) => a.status !== 'resolved')
+  state.alerts.filter((a) => isActiveAlertStatus(a.status))
 
 /**
  * Get resolved alerts
@@ -96,19 +110,19 @@ export const selectAlertsBySeverity = (state: NeoMindStore, severity: string): A
  * Get unacknowledged critical alerts (highest priority for attention)
  */
 export const selectUnacknowledgedCriticalAlerts = (state: NeoMindStore): Alert[] =>
-  state.alerts.filter((a) => !a.acknowledged && a.severity === 'critical')
+  state.alerts.filter((a) => isUnreadAlert(a) && a.severity === 'critical')
 
 /**
  * Get unacknowledged alerts by severity
  */
 export const selectUnacknowledgedBySeverity = (state: NeoMindStore, severity: string): Alert[] =>
-  state.alerts.filter((a) => !a.acknowledged && a.severity === severity)
+  state.alerts.filter((a) => isUnreadAlert(a) && a.severity === severity)
 
 /**
  * Get active alerts by severity
  */
 export const selectActiveBySeverity = (state: NeoMindStore, severity: string): Alert[] =>
-  state.alerts.filter((a) => a.status !== 'resolved' && a.severity === severity)
+  state.alerts.filter((a) => isActiveAlertStatus(a.status) && a.severity === severity)
 
 // ============================================================================
 // Alert Summary Selectors
@@ -118,7 +132,7 @@ export const selectActiveBySeverity = (state: NeoMindStore, severity: string): A
  * Get count of unacknowledged alerts
  */
 export const selectUnacknowledgedAlertCount = (state: NeoMindStore): number =>
-  state.alerts.filter((a) => !a.acknowledged).length
+  state.alerts.filter(isUnreadAlert).length
 
 /**
  * Get count of critical alerts
@@ -130,7 +144,7 @@ export const selectCriticalAlertCount = (state: NeoMindStore): number =>
  * Get count of active alerts
  */
 export const selectActiveAlertCount = (state: NeoMindStore): number =>
-  state.alerts.filter((a) => a.status !== 'resolved').length
+  state.alerts.filter((a) => isActiveAlertStatus(a.status)).length
 
 /**
  * Get total alert count
@@ -181,8 +195,8 @@ export const selectAlertFullSummary = (state: NeoMindStore) => {
   }
 
   for (const alert of state.alerts) {
-    // Count unacknowledged
-    if (!alert.acknowledged) {
+    // Count unacknowledged (excludes resolved, false_positive, archived)
+    if (isUnreadAlert(alert)) {
       unacknowledged.total++
       if (alert.severity === 'critical') {
         unacknowledged.critical++
@@ -193,8 +207,8 @@ export const selectAlertFullSummary = (state: NeoMindStore) => {
       }
     }
 
-    // Count active (not resolved)
-    if (alert.status !== 'resolved') {
+    // Count active (excludes resolved, false_positive, archived)
+    if (isActiveAlertStatus(alert.status)) {
       active.total++
       if (alert.severity === 'critical') {
         active.critical++

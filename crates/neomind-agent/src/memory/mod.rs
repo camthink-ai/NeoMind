@@ -5,6 +5,7 @@
 
 pub mod compressor;
 pub mod dedup;
+pub mod extract_gate_sysone;
 pub mod scheduler;
 pub mod snapshot;
 

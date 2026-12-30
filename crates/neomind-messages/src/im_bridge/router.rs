@@ -71,6 +71,24 @@ use tokio::sync::Mutex;
 pub type DefaultAgentResolver =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
 
+/// Lazily resolves active/completed specialist AI agents for Pillar K IM routing.
+pub type SpecialistAgentsResolver = Arc<
+    dyn Fn() -> Pin<
+            Box<
+                dyn Future<
+                        Output = Vec<
+                            crate::im_bridge::sysone_agent_router::SpecialistAgentCandidate,
+                        >,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
+/// Lazily resolves the shared System One `DecisionRuntime` without coupling to `neomind-agent`.
+pub type DecisionRuntimeResolver =
+    Arc<dyn Fn() -> Option<Arc<dyn neomind_core::decision::DecisionRuntime>> + Send + Sync>;
+
 /// 平台无关的入站消息。
 pub struct InboundMessage {
     pub platform: ImPlatform,
@@ -95,6 +113,9 @@ pub struct ImRouter {
     store: Arc<ImSessionStore>,
     runner: Arc<dyn AgentRunner>,
     default_agent: DefaultAgentResolver,
+    /// Optional Pillar K multi-specialist semantic routing hooks.
+    specialist_agents: Option<SpecialistAgentsResolver>,
+    decision_runtime: Option<DecisionRuntimeResolver>,
     /// `None` = 允许所有（生产环境必须配置为 `Some`）。
     allowlist: Mutex<Option<HashSet<String>>>,
     /// msg_id 去重。带容量上限。
@@ -230,6 +251,8 @@ impl ImRouter {
             store,
             runner,
             default_agent,
+            specialist_agents: None,
+            decision_runtime: None,
             allowlist: Mutex::new(allowlist),
             seen: Mutex::new(SeenSet::default()),
             chat_locks: Mutex::new(HashMap::new()),
@@ -238,6 +261,17 @@ impl ImRouter {
             start_attempts: Mutex::new(HashMap::new()),
             interim_after: INTERIM_AFTER_DEFAULT,
         }
+    }
+
+    /// Enable Pillar K System One multi-specialist semantic routing on inbound messages.
+    pub fn with_specialist_routing(
+        mut self,
+        specialist_agents: SpecialistAgentsResolver,
+        decision_runtime: DecisionRuntimeResolver,
+    ) -> Self {
+        self.specialist_agents = Some(specialist_agents);
+        self.decision_runtime = Some(decision_runtime);
+        self
     }
 
     /// Override when the "still working" notice goes out. Tests set it low; the
@@ -453,33 +487,122 @@ impl ImRouter {
             None => None,
         };
 
-        // 4) 会话映射：首次向 runner 要真 session_id 并存映射；后续复用。
-        let rec = match self.store.get(&key) {
-            Ok(Some(r)) => r,
-            Ok(None) => {
-                // Resolve the default agent lazily — a fresh system may have
-                // none yet. Check BEFORE creating a session so we don't leak
-                // an orphan session we then refuse to bind.
-                let default_agent_id = match (self.default_agent)().await {
-                    Some(id) => id,
-                    None => {
-                        tracing::warn!(
-                            platform = ?m.platform,
-                            chat_id = %m.chat_id,
-                            "IM inbound dropped: no Active agent to bind as default — create or activate an agent first"
-                        );
-                        if let Some(b) = self.registry.get(&m.platform).await {
-                            let _ = b
-                                .reply(&m.chat_id, ImNotice::NoActiveAgent.text(lang))
-                                .await;
-                        }
-                        // Redelivery must be able to reach us once an agent
-                        // exists — forget this msg_id.
-                        self.unsee(&m.msg_id).await;
-                        return;
-                    }
+        // 4) 会话映射 + Pillar K 多专职 Agent 语义路由（置信度不足回退 default_agent）。
+        let existing = match self.store.get(&key) {
+            Ok(opt) => opt,
+            Err(e) => {
+                tracing::error!(error=%e, "im_session lookup failed");
+                self.unsee(&m.msg_id).await;
+                return;
+            }
+        };
+
+        let mut cached_candidates: Option<
+            Vec<crate::im_bridge::sysone_agent_router::SpecialistAgentCandidate>,
+        > = None;
+        let routed_specialist = if let (Some(resolver), Some(rt_resolver)) =
+            (&self.specialist_agents, &self.decision_runtime)
+        {
+            let dec_rt_opt = (rt_resolver)();
+            let cfg =
+                crate::im_bridge::sysone_agent_router::ImAgentRoutingConfig::from_env_for_model(
+                    dec_rt_opt.as_ref().map(|r| r.model_name()),
+                );
+            if cfg.mode == crate::im_bridge::sysone_agent_router::ImAgentRoutingMode::Off {
+                neomind_core::decision::record_decision_skip("im_agent_routing", "mode_off");
+                None
+            } else if let Some(dec_rt) = dec_rt_opt {
+                let candidates = (resolver)().await;
+                let min_thr = if existing.is_some() {
+                    cfg.rebind_threshold
+                } else {
+                    cfg.threshold
                 };
-                let sid = match self.runner.create_session().await {
+                let selected = crate::im_bridge::sysone_agent_router::route_im_specialist_agent(
+                    dec_rt,
+                    &m.text,
+                    &candidates,
+                    min_thr,
+                    &cfg,
+                )
+                .await
+                .and_then(|d| d.selected);
+                cached_candidates = Some(candidates);
+                selected
+            } else {
+                neomind_core::decision::record_decision_skip("im_agent_routing", "no_runtime");
+                None
+            }
+        } else {
+            None
+        };
+
+        let rec = match existing {
+            Some(r)
+                if routed_specialist
+                    .as_ref()
+                    .is_some_and(|s| s.id != r.bound_agent_id) =>
+            {
+                let spec = routed_specialist.as_ref().unwrap();
+                let role_prompt = spec.formatted_suffix();
+                match self
+                    .runner
+                    .create_session_for_agent(Some(&spec.id), Some(&role_prompt))
+                    .await
+                {
+                    Ok(new_sid) => {
+                        if let Err(e) = self.store.reset(&key) {
+                            tracing::error!(error=%e, "im_session reset failed during rebind; keeping existing session");
+                            r
+                        } else {
+                            match self.store.get_or_create(&key, &new_sid, &spec.id) {
+                                Ok(rebound) => rebound,
+                                Err(e) => {
+                                    tracing::error!(error=%e, "im_session rebind failed");
+                                    r
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error=%e, "specialist session creation failed, keeping existing session");
+                        r
+                    }
+                }
+            }
+            Some(r) => r,
+            None => {
+                // Resolve the target agent: specialist winner if confident, else lazy default agent.
+                let (target_agent_id, role_prompt) = match routed_specialist {
+                    Some(spec) => {
+                        let prompt = spec.formatted_suffix();
+                        (spec.id, Some(prompt))
+                    }
+                    None => match (self.default_agent)().await {
+                        Some(id) => (id, None),
+                        None => {
+                            tracing::warn!(
+                                platform = ?m.platform,
+                                chat_id = %m.chat_id,
+                                "IM inbound dropped: no Active agent to bind as default — create or activate an agent first"
+                            );
+                            if let Some(b) = self.registry.get(&m.platform).await {
+                                let _ = b
+                                    .reply(&m.chat_id, ImNotice::NoActiveAgent.text(lang))
+                                    .await;
+                            }
+                            // Redelivery must be able to reach us once an agent
+                            // exists — forget this msg_id.
+                            self.unsee(&m.msg_id).await;
+                            return;
+                        }
+                    },
+                };
+                let sid = match self
+                    .runner
+                    .create_session_for_agent(Some(&target_agent_id), role_prompt.as_deref())
+                    .await
+                {
                     Ok(s) => s,
                     Err(e) => {
                         tracing::error!(error=%e, "create_session failed");
@@ -487,7 +610,7 @@ impl ImRouter {
                         return;
                     }
                 };
-                match self.store.get_or_create(&key, &sid, &default_agent_id) {
+                match self.store.get_or_create(&key, &sid, &target_agent_id) {
                     Ok(r) => r,
                     Err(e) => {
                         tracing::error!(error=%e, "im_session create failed");
@@ -495,11 +618,6 @@ impl ImRouter {
                         return;
                     }
                 }
-            }
-            Err(e) => {
-                tracing::error!(error=%e, "im_session lookup failed");
-                self.unsee(&m.msg_id).await;
-                return;
             }
         };
 
@@ -516,8 +634,31 @@ impl ImRouter {
                         return Err(e);
                     }
                     // If the Web UI operator deleted old chat sessions in sessions.redb,
-                    // transparently mint a fresh session and rebind rather than wedging IM.
-                    match self.runner.create_session().await {
+                    // transparently mint a fresh session preserving the bound specialist role.
+                    let role_prompt = if let Some(ref cands) = cached_candidates {
+                        cands
+                            .iter()
+                            .find(|c| c.id == rec.bound_agent_id)
+                            .map(|c| c.formatted_suffix())
+                    } else if let Some(ref resolver) = self.specialist_agents {
+                        (resolver)()
+                            .await
+                            .into_iter()
+                            .find(|c| c.id == rec.bound_agent_id)
+                            .map(|c| c.formatted_suffix())
+                    } else {
+                        None
+                    };
+                    let agent_opt = if rec.bound_agent_id.is_empty() {
+                        None
+                    } else {
+                        Some(rec.bound_agent_id.as_str())
+                    };
+                    match self
+                        .runner
+                        .create_session_for_agent(agent_opt, role_prompt.as_deref())
+                        .await
+                    {
                         Ok(new_sid) => {
                             if let Ok(mut slot) = active_session_id.lock() {
                                 *slot = new_sid.clone();

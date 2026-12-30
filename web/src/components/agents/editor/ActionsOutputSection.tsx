@@ -27,11 +27,59 @@ import type {
   Device,
   DeviceMetricTarget,
   DeviceType,
+  OperatorFieldType,
   OutputContract,
   OutputFieldV2,
   ToolPolicy,
 } from '@/types'
 import { normalizeToolPolicy } from './defaults'
+
+function FieldValuesInput({
+  values,
+  placeholder,
+  onChange,
+}: {
+  values: string[]
+  placeholder: string
+  onChange: (next: string[]) => void
+}) {
+  const [text, setText] = useState(() => values.join(', '))
+  const serialized = values.join(', ')
+
+  useEffect(() => {
+    const parsedCurrent = text
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(', ')
+    if (parsedCurrent !== serialized) {
+      setText(serialized)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serialized])
+
+  const commit = (raw: string) => {
+    const parsed = raw
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx)
+      .slice(0, 12)
+    onChange(parsed)
+  }
+
+  return (
+    <Input
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value)
+        commit(e.target.value)
+      }}
+      onBlur={() => setText(values.join(', '))}
+      placeholder={placeholder}
+      className="h-8 text-xs"
+    />
+  )
+}
 
 function DependsOnToggleButton({
   open,
@@ -229,8 +277,8 @@ export function ActionsOutputSection({
     )
   }
 
-  const reindexOpenMap = (prev: Record<number, boolean>, removedIndex: number) => {
-    const next: Record<number, boolean> = {}
+  const reindexRecord = <T,>(prev: Record<number, T>, removedIndex: number) => {
+    const next: Record<number, T> = {}
     for (const [k, v] of Object.entries(prev)) {
       const idx = Number(k)
       if (idx < removedIndex) next[idx] = v
@@ -241,7 +289,7 @@ export function ActionsOutputSection({
 
   const removeAction = (index: number) => {
     onControlledActionsChange(controlledActions.filter((_, i) => i !== index))
-    setOpenActionDeps((prev) => reindexOpenMap(prev, index))
+    setOpenActionDeps((prev) => reindexRecord(prev, index))
   }
 
   const toggleActionDep = (index: number, key: string) => {
@@ -258,6 +306,25 @@ export function ActionsOutputSection({
     publish: Boolean(output?.publish),
   }
   const outputEnabled = outputContract.fields.length > 0
+
+  const isStructuredFastPathReady =
+    policyMode === 'disabled' &&
+    controlledActions.length === 0 &&
+    outputContract.fields.length > 0 &&
+    outputContract.fields.length <= 8 &&
+    outputContract.fields.every((f) => {
+      if (!f.name.trim()) return false
+      if (f.field_type?.type === 'boolean') return true
+      if (f.field_type?.type === 'enum' || f.field_type?.type === 'score') {
+        const vals = f.field_type.values.map((v) => v.trim()).filter(Boolean)
+        return vals.length >= 2 && vals.length <= 12
+      }
+      if (f.field_type?.type === 'bounded_int') {
+        const [lo, hi] = f.field_type.values
+        return Number.isInteger(lo) && Number.isInteger(hi) && hi > lo && hi - lo <= 127
+      }
+      return false
+    })
 
   const addOutputField = () => {
     const isFirstField = outputContract.fields.length === 0
@@ -589,6 +656,16 @@ export function ActionsOutputSection({
               />
             </div>
 
+            {isStructuredFastPathReady && (
+              <div
+                data-testid="sysone-fastpath-hint"
+                className="flex items-center gap-2 rounded-lg border border-primary/25 bg-primary-light px-3 py-2 text-xs text-primary"
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('editorV2.output.sysoneFastPathReady')}</span>
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {outputContract.fields.map((field, index) => (
                 <div
@@ -596,13 +673,80 @@ export function ActionsOutputSection({
                   className="space-y-2 rounded-lg border border-border bg-card p-2.5"
                 >
                   <div className="flex items-center gap-1.5">
-                    <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-[11rem_1fr]">
+                    <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-[10rem_8.5rem_1fr]">
                       <Input
                         value={field.name}
                         onChange={(e) => updateOutputField(index, { name: e.target.value })}
                         placeholder={t('editorV2.output.namePlaceholder')}
                         className="h-9 font-mono text-xs"
                       />
+                      <Select
+                        value={field.field_type?.type ?? 'auto'}
+                        onValueChange={(nextType) => {
+                          let nextFt: OperatorFieldType | undefined
+                          switch (nextType) {
+                            case 'boolean':
+                              nextFt = { type: 'boolean' }
+                              break
+                            case 'number':
+                              nextFt = { type: 'number' }
+                              break
+                            case 'text':
+                              nextFt = { type: 'text' }
+                              break
+                            case 'enum':
+                              nextFt = {
+                                type: 'enum',
+                                values:
+                                  field.field_type?.type === 'enum' &&
+                                  field.field_type.values.length > 0
+                                    ? field.field_type.values
+                                    : ['normal', 'warning'],
+                              }
+                              break
+                            case 'score':
+                              nextFt = {
+                                type: 'score',
+                                values:
+                                  field.field_type?.type === 'score' &&
+                                  field.field_type.values.length > 0
+                                    ? field.field_type.values
+                                    : ['1: normal', '2: minor', '3: severe'],
+                              }
+                              break
+                            case 'bounded_int':
+                              nextFt = {
+                                type: 'bounded_int',
+                                values:
+                                  field.field_type?.type === 'bounded_int'
+                                    ? field.field_type.values
+                                    : [0, 20],
+                              }
+                              break
+                            default:
+                              nextFt = undefined
+                          }
+                          updateOutputField(index, { field_type: nextFt })
+                        }}
+                      >
+                        <SelectTrigger
+                          aria-label={t('editorV2.output.fieldType')}
+                          className="h-9 text-xs"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="auto">{t('editorV2.output.typeAuto')}</SelectItem>
+                          <SelectItem value="boolean">{t('editorV2.output.typeBoolean')}</SelectItem>
+                          <SelectItem value="enum">{t('editorV2.output.typeEnum')}</SelectItem>
+                          <SelectItem value="score">{t('editorV2.output.typeScore')}</SelectItem>
+                          <SelectItem value="bounded_int">
+                            {t('editorV2.output.typeBoundedInt')}
+                          </SelectItem>
+                          <SelectItem value="number">{t('editorV2.output.typeNumber')}</SelectItem>
+                          <SelectItem value="text">{t('editorV2.output.typeText')}</SelectItem>
+                        </SelectContent>
+                      </Select>
                       <Input
                         value={field.description ?? ''}
                         onChange={(e) => updateOutputField(index, { description: e.target.value })}
@@ -655,14 +799,82 @@ export function ActionsOutputSection({
                           fields: remaining,
                           publish: remaining.length > 0 ? outputContract.publish : false,
                         })
-                        setOpenFieldDeps((prev) => reindexOpenMap(prev, index))
-                        setOpenFieldTargets((prev) => reindexOpenMap(prev, index))
+                        setOpenFieldDeps((prev) => reindexRecord(prev, index))
+                        setOpenFieldTargets((prev) => reindexRecord(prev, index))
                       }}
                       aria-label={t('editorV2.output.remove')}
                     >
                       <Trash2 className="h-4 w-4" />
                     </IconButton>
                   </div>
+                  {(field.field_type?.type === 'enum' || field.field_type?.type === 'score') && (
+                    <div className="space-y-1 pt-0.5">
+                      <FieldValuesInput
+                        values={field.field_type.values}
+                        placeholder={
+                          field.field_type.type === 'score'
+                            ? t('editorV2.output.scoreLevelsPlaceholder')
+                            : t('editorV2.output.enumValuesPlaceholder')
+                        }
+                        onChange={(values) =>
+                          updateOutputField(index, {
+                            field_type:
+                              field.field_type?.type === 'score'
+                                ? { type: 'score', values }
+                                : { type: 'enum', values },
+                          })
+                        }
+                      />
+                      {field.field_type.values.length < 2 && (
+                        <p className="text-nano text-warning">
+                          {t('editorV2.output.enumMinHint')}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {field.field_type?.type === 'bounded_int' && (
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <Input
+                        type="number"
+                        step={1}
+                        value={field.field_type.values[0]}
+                        onChange={(e) => {
+                          const lo = Number.parseInt(e.target.value, 10)
+                          if (!Number.isFinite(lo)) return
+                          const hi =
+                            field.field_type?.type === 'bounded_int'
+                              ? field.field_type.values[1]
+                              : 20
+                          updateOutputField(index, {
+                            field_type: { type: 'bounded_int', values: [lo, hi] },
+                          })
+                        }}
+                        placeholder={t('editorV2.output.rangeMin')}
+                        aria-label={t('editorV2.output.rangeMin')}
+                        className="h-8 w-24 font-mono text-xs"
+                      />
+                      <span className="text-xs text-muted-foreground">–</span>
+                      <Input
+                        type="number"
+                        step={1}
+                        value={field.field_type.values[1]}
+                        onChange={(e) => {
+                          const hi = Number.parseInt(e.target.value, 10)
+                          if (!Number.isFinite(hi)) return
+                          const lo =
+                            field.field_type?.type === 'bounded_int'
+                              ? field.field_type.values[0]
+                              : 0
+                          updateOutputField(index, {
+                            field_type: { type: 'bounded_int', values: [lo, hi] },
+                          })
+                        }}
+                        placeholder={t('editorV2.output.rangeMax')}
+                        aria-label={t('editorV2.output.rangeMax')}
+                        className="h-8 w-24 font-mono text-xs"
+                      />
+                    </div>
+                  )}
                   {(openFieldTargets[index] || (field.write_targets?.length ?? 0) > 0) && (
                     <div className="space-y-2 rounded-md bg-muted-20 px-2.5 py-2">
                       <div className="flex items-center justify-between gap-2">

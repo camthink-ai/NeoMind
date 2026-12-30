@@ -1,7 +1,7 @@
 ---
 id: extension-development
 summary: Write extension code from scratch.
-not_for: [installing/uninstalling from the market (extension-management), creating/writing a user prompt skill (call skill(action="create") with YAML+Markdown directly — never neomind extension create)]
+not_for: [installing/uninstalling from the market (extension-management), creating/writing a user prompt skill (call skill(action="create") with YAML+Markdown directly — never neomind extension create), creating an AI Agent / 巡检助手 / 视觉巡检AI助手 (use neomind agent create via agent-management — NEVER neomind extension create)]
 name: Extension Development Guide
 aliases: [extension-dev]
 description: Use when the user wants to DEVELOP a custom extension — creating/building a .nep package, using the extension SDK, FFI/native extensions, capability registration, extension Rust code. Covers extension create/build/validate even without saying 'extension' (e.g. '写个自定义扩展', '开发一个 .nep'). Includes 扩展开发/构建/SDK/FFI.
@@ -15,11 +15,12 @@ triggers:
     - tool: extension
       actions: [create, build, validate, install, uninstall, list, get, status, logs, config, reload]
 anti_triggers:
-  keywords: [widget, component, IIFE, bundle.js, dashboard component]
+  keywords: [widget, component, IIFE, bundle.js, dashboard component, AI助手, AI代理, 视觉巡检, 巡检助手, agent create, 创建代理, 视觉模型]
 ---
 
 # extension-development
 
+NOT for AI Agents / 巡检助手 / 视觉巡检AI助手 — those are created with `neomind agent create` (see `agent-management`), NEVER `neomind extension create`.
 NOT for user Markdown workflow guides — those use `skill(action="create")`. Extensions are compiled plugin projects scaffolded and built with `neomind extension` CLI commands below.
 
 Use this guide for coding a new extension, not routine installation/configuration. Inspect existing SDK examples and current ABI before writing code.

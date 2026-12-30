@@ -1101,7 +1101,7 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
             },
         ],
         shell_example: DomainShellExample {
-            command: "neomind transform update <id>",
+            command: "neomind transform update tr-1",
             params_json: Some(r#"{"code":"return input * 2","enabled":true}"#),
         },
         guidance: "Use shell `params` (maps to `--body`) for multi-line JS or `extensions.invoke(...)` updates to avoid shell quoting errors. CLI also accepts `--code-base64` / `--code-file`.",

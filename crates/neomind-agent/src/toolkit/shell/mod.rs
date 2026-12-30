@@ -119,7 +119,7 @@ const DOMAIN_INDEX: &str = r#"
 - widget: list get create validate install uninstall bundle market-list market-install (`widget list` aggregates built-in, custom/market, and extension widgets; `widget get <id>` returns `config_schema` and a copy-ready `usage_example` for `dashboard add-components`)
 - message: list get send read delete channel-list channel-get channel-types channel-type-schema channel-create channel-update channel-enable channel-disable channel-filter channel-recipients channel-delete channel-test (`message send` creates a platform message — NOT for talking to agents; to act on any device use `device get <id> --commands` then `device control <id> <command>`)
 - push: list get create update delete enable disable start stop test logs stats
-- llm: list get models create update delete activate test
+- llm: list get models create update delete activate test decision-status decide
 - settings: timezone set-timezone timezones retention set-retention cleanup
 - operation: list get (inspect persisted write-operation ledger status by operation_id; check whether an unknown/timed-out operation succeeded or failed)
 - system: info health stats

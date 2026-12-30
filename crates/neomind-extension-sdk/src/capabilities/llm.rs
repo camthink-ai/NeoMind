@@ -490,6 +490,44 @@ pub async fn complete(
     serde_json::from_value(val).map_err(|e| format!("invalid llm_complete response: {e}"))
 }
 
+/// Status snapshot returned by `llm_decision` with `{"action": "status"}`.
+///
+/// Always succeeds with `available: false` when no System One decision model is
+/// installed or enabled, allowing extensions to degrade gracefully.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecisionStatus {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub globally_enabled: bool,
+    #[serde(default)]
+    pub detached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ctx: Option<usize>,
+    #[serde(default)]
+    pub primitives: Vec<String>,
+}
+
+/// Probe whether a System One (`/v1/systemone`) decision model is available.
+///
+/// Never fails merely because no decision model is installed — returns
+/// `Ok(DecisionStatus { available: false, .. })` so extensions can fall back.
+pub async fn decision_status(context: &Context) -> Result<DecisionStatus, CapabilityError> {
+    let params = serde_json::json!({ "action": "status" });
+    let val = context
+        .invoke_capability(ExtensionCapability::LlmDecision, &params)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_value(val).map_err(|e| format!("invalid llm_decision status response: {e}"))
+}
+
 /// Run a structured `/v1/systemone` decision call via `llm_decision`.
 pub async fn decide(
     context: &Context,
@@ -528,6 +566,15 @@ pub fn complete_sync(
     let params = serde_json::to_value(req).map_err(|e| e.to_string())?;
     let resp = context.invoke_capability(capabilities::LLM_COMPLETE, &params);
     parse_sync_response(resp, capabilities::LLM_COMPLETE)
+}
+
+/// Synchronous wrapper for probing System One decision availability.
+pub fn decision_status_sync(
+    context: &CapabilityContext,
+) -> Result<DecisionStatus, CapabilityError> {
+    let params = serde_json::json!({ "action": "status" });
+    let resp = context.invoke_capability(capabilities::LLM_DECISION, &params);
+    parse_sync_response(resp, capabilities::LLM_DECISION)
 }
 
 /// Synchronous wrapper for `llm_decision`.

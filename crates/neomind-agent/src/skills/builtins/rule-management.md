@@ -10,7 +10,7 @@ origin: builtin
 priority: 85
 token_budget: 5000
 triggers:
-  keywords: [rule, 规则, 创建规则, create rule, alert, 告警, 报警, trigger, 触发, automation, 自动化, condition, 条件, threshold, 阈值, 规则管理, rule create, rule update, rule enable, rule disable, 阈值判断, 超过, 低于, 大于, 小于, exceeds, below, above, 通知我, notify me]
+  keywords: [rule, 规则, 创建规则, create rule, alert, 告警, 报警, 新告警, trigger, 触发, 触发历史, 执行历史, 规则历史, 规则执行历史, automation, 自动化, condition, 条件, threshold, 阈值, 规则管理, rule create, rule update, rule enable, rule disable, rule history, 阈值判断, 超过, 低于, 大于, 小于, exceeds, below, above, 通知我, notify me]
   tool_target:
     - tool: rule
       actions: [list, get, create, update, delete, enable, disable, test, history]

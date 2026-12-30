@@ -1552,6 +1552,16 @@ async fn evaluate_readiness_and_warnings(
         );
     }
 
+    if !spec.controlled_actions.is_empty()
+        && !spec.notify.on_alert
+        && !spec.input.requirements.is_empty()
+    {
+        warnings.push(
+            "Controlled actions are configured with notify.on_alert=false: physical/extension commands will execute on EVERY completed run (not only when alert criteria are met). For conditional monitor+control agents, set `--notify '{\"channels\":[...],\"on\":\"alert\"}'` (or `on_alert: true`)."
+                .into(),
+        );
+    }
+
     if !spec.notify.channels.is_empty() {
         let registry = state.core.message_manager.channels().await;
         let guard = registry.read().await;
@@ -1879,6 +1889,122 @@ async fn enrich_dry_run_response(
     val
 }
 
+fn is_vision_field_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "image"
+            | "img"
+            | "frame"
+            | "snapshot"
+            | "photo"
+            | "picture"
+            | "camera_image"
+            | "capture"
+            | "jpeg"
+            | "png"
+    ) || lower.ends_with("_image")
+        || lower.ends_with("_frame")
+        || lower.ends_with("_snapshot")
+}
+
+async fn draft_requires_vision(state: &ServerState, draft: &AgentSpecDraft) -> bool {
+    use neomind_ai_agent::model::{InputModality, InputSourceRef};
+    for req in &draft.input.requirements {
+        if matches!(req.result_type, InputModality::Image) {
+            return true;
+        }
+        match &req.source {
+            InputSourceRef::DeviceMetric { device_id, field } => {
+                if is_vision_field_name(field) {
+                    return true;
+                }
+                if let Ok((_, tpl)) = state
+                    .devices
+                    .service
+                    .get_device_with_template(device_id)
+                    .await
+                    && tpl.metrics.iter().any(|m| {
+                        m.name == *field
+                            && matches!(m.data_type, neomind_devices::MetricDataType::Binary)
+                    })
+                {
+                    return true;
+                }
+            }
+            InputSourceRef::WholeDevice { device_id } => {
+                if let Ok((cfg, tpl)) = state
+                    .devices
+                    .service
+                    .get_device_with_template(device_id)
+                    .await
+                {
+                    let dev_type_lower = cfg.device_type.to_ascii_lowercase();
+                    let has_cam_category = tpl.categories.iter().any(|c| {
+                        let lc = c.to_ascii_lowercase();
+                        lc.contains("vision") || lc.contains("camera")
+                    });
+                    let has_img_metric = tpl.metrics.iter().any(|m| is_vision_field_name(&m.name));
+                    if dev_type_lower.contains("camera")
+                        || dev_type_lower.contains("vision")
+                        || has_cam_category
+                        || has_img_metric
+                    {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// When an agent binds a camera/image source, no explicit `llm_backend_id` was
+/// supplied, and the active default backend is text-only, auto-select an
+/// available non-decision-only multimodal VLM backend so vision inspection works
+/// out of the box instead of silently failing on a text-only LLM.
+async fn maybe_autoselect_vlm_backend(
+    state: &ServerState,
+    draft: &mut AgentSpecDraft,
+) -> Option<String> {
+    if draft.llm_backend_id.is_some() || !draft_requires_vision(state, draft).await {
+        return None;
+    }
+    let manager = get_instance_manager().ok()?;
+    if let Some(active) = manager.get_active_instance()
+        && active.capabilities.supports_multimodal
+    {
+        return None;
+    }
+    let mut vlm_candidates: Vec<_> = manager
+        .list_instances()
+        .into_iter()
+        .filter(|inst| {
+            inst.capabilities.supports_multimodal && !inst.capabilities.is_decision_only()
+        })
+        .collect();
+    if vlm_candidates.is_empty() {
+        return Some(
+            "Agent binds camera/image input, but the active LLM backend does not support multimodal vision and no VLM backend is configured.".to_string(),
+        );
+    }
+    vlm_candidates.sort_by(|a, b| a.id.cmp(&b.id));
+    let chosen = &vlm_candidates[0];
+    let clean_model = neomind_core::decision::sanitize_decision_model_name(&chosen.model, None);
+    draft.llm_backend_id = Some(chosen.id.clone());
+    tracing::info!(
+        agent_name = %draft.name,
+        vlm_backend_id = %chosen.id,
+        vlm_model = %clean_model,
+        "Auto-selected multimodal VLM backend for camera/vision agent"
+    );
+    Some(format!(
+        "Auto-selected multimodal VLM backend '{}' ({}, model={}) because the active default LLM does not support image input.",
+        chosen.name, chosen.id, clean_model
+    ))
+}
+
 /// Create a new AI Agent.
 #[utoipa::path(
     post,
@@ -1891,11 +2017,15 @@ async fn enrich_dry_run_response(
 )]
 pub async fn create_agent(
     State(state): State<ServerState>,
-    Json(draft): Json<AgentSpecDraft>,
+    Json(mut draft): Json<AgentSpecDraft>,
 ) -> HandlerResult<AgentSpecResponse> {
     let rt = state.require_clean_slate().await?;
+    let autoselect_note = maybe_autoselect_vlm_backend(&state, &mut draft).await;
     let (agent, effective_plan) = rt.create(draft).map_err(map_agent_error)?;
-    let (channel_readiness, warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
+    let (channel_readiness, mut warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
+    if let Some(note) = autoselect_note {
+        warnings.push(note);
+    }
     ok(AgentSpecResponse {
         agent,
         effective_plan,
@@ -2386,11 +2516,34 @@ pub async fn test_agent_preview(
             OutputContract {
                 fields: schema
                     .iter()
-                    .map(|f| OutputField {
-                        name: f.name.clone(),
-                        depends_on: vec![],
-                        description: f.description.clone(),
-                        write_targets: vec![],
+                    .map(|f| {
+                        let field_type = match &f.field_type {
+                            neomind_storage::OperatorFieldType::Number => {
+                                Some(neomind_ai_agent::model::OutputFieldType::Number)
+                            }
+                            neomind_storage::OperatorFieldType::Text => {
+                                Some(neomind_ai_agent::model::OutputFieldType::Text)
+                            }
+                            neomind_storage::OperatorFieldType::Boolean => {
+                                Some(neomind_ai_agent::model::OutputFieldType::Boolean)
+                            }
+                            neomind_storage::OperatorFieldType::Enum(vals) => {
+                                Some(neomind_ai_agent::model::OutputFieldType::Enum(vals.clone()))
+                            }
+                            neomind_storage::OperatorFieldType::Score(levels) => Some(
+                                neomind_ai_agent::model::OutputFieldType::Score(levels.clone()),
+                            ),
+                            neomind_storage::OperatorFieldType::BoundedInt(range) => {
+                                Some(neomind_ai_agent::model::OutputFieldType::BoundedInt(*range))
+                            }
+                        };
+                        OutputField {
+                            name: f.name.clone(),
+                            depends_on: vec![],
+                            description: f.description.clone(),
+                            field_type,
+                            write_targets: vec![],
+                        }
                     })
                     .collect(),
                 publish: false,
@@ -3047,12 +3200,29 @@ pub async fn get_agent_stats(
 ) -> HandlerResult<Value> {
     let rt = require_agent(&state, &id).await?;
     let stats = rt.runtime_stats_json(&id);
+    let total_runs = stats.get("total_runs").cloned().unwrap_or(json!(0));
+    let successful_runs = stats.get("successful_runs").cloned().unwrap_or(json!(0));
+    let failed_runs = stats.get("failed_runs").cloned().unwrap_or(json!(0));
     ok(json!({
-        "total_executions": stats.get("total_runs").cloned().unwrap_or(json!(0)),
-        "successful_executions": stats.get("successful_runs").cloned().unwrap_or(json!(0)),
-        "failed_executions": stats.get("failed_runs").cloned().unwrap_or(json!(0)),
+        // Legacy aliases preserved for backward compatibility
+        "total_executions": total_runs,
+        "successful_executions": successful_runs,
+        "failed_executions": failed_runs,
         "avg_duration_ms": stats.get("avg_duration_ms").cloned().unwrap_or(json!(0)),
         "last_duration_ms": stats.get("last_duration_ms").cloned().unwrap_or(json!(null)),
+        // Full V2 runtime telemetry
+        "total_runs": total_runs,
+        "successful_runs": successful_runs,
+        "failed_runs": failed_runs,
+        "partial_runs": stats.get("partial_runs").cloned().unwrap_or(json!(0)),
+        "runs_today": stats.get("runs_today").cloned().unwrap_or(json!(0)),
+        "quota_day": stats.get("quota_day").cloned().unwrap_or(json!(null)),
+        "skipped_daily_limit": stats.get("skipped_daily_limit").cloned().unwrap_or(json!(0)),
+        "skipped_permit_timeout": stats.get("skipped_permit_timeout").cloned().unwrap_or(json!(0)),
+        "consecutive_failures": stats.get("consecutive_failures").cloned().unwrap_or(json!(0)),
+        "last_execution_at": stats.get("last_execution_at").cloned().unwrap_or(json!(null)),
+        "last_execution_id": stats.get("last_execution_id").cloned().unwrap_or(json!(null)),
+        "error_message": stats.get("error_message").cloned().unwrap_or(json!(null)),
     }))
 }
 
@@ -3795,5 +3965,15 @@ mod tests {
             Some("no_usable_event_data")
         );
         assert_eq!(skip_detail.result.unwrap().success_rate, 1.0);
+    }
+
+    #[test]
+    fn is_vision_field_name_matches_camera_metrics() {
+        assert!(is_vision_field_name("image"));
+        assert!(is_vision_field_name("Frame"));
+        assert!(is_vision_field_name("gate_snapshot"));
+        assert!(is_vision_field_name("front_camera_image"));
+        assert!(!is_vision_field_name("temperature"));
+        assert!(!is_vision_field_name("door_open"));
     }
 }

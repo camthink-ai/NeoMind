@@ -538,13 +538,18 @@ pub struct OperatorField {
 }
 
 /// Allowed value types for [`OperatorField`].
+/// Appended LAST so existing rows in `agents.redb` decode unchanged.
 #[derive(utoipa::ToSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", tag = "type", content = "values")]
+#[serde(rename_all = "snake_case", tag = "type", content = "values")]
 pub enum OperatorFieldType {
     Number,
     Text,
     Boolean,
     Enum(Vec<String>),
+    /// Ordered rubric levels (lowest first) for System One `score` fast-path.
+    Score(Vec<String>),
+    /// Constrained integer `[min, max]` (`step = 1`, `max - min <= 127` for System One `number`).
+    BoundedInt([i64; 2]),
 }
 
 /// Runtime tuning for a Structured-mode agent (L0). All costs are bounded:

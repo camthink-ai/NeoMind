@@ -25,6 +25,9 @@ pub enum AgentError {
     #[error("LLM error: {0}")]
     Llm(String),
 
+    #[error("LLM permit timeout: {0}")]
+    PermitTimeout(String),
+
     #[error("delivery error: {0}")]
     Delivery(String),
 

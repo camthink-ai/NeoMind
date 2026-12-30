@@ -190,7 +190,7 @@ export interface Alert {
   title: string
   message: string
   severity: 'info' | 'warning' | 'critical' | 'emergency' | string
-  status: 'active' | 'acknowledged' | 'resolved' | string
+  status: 'active' | 'acknowledged' | 'resolved' | 'false_positive' | 'archived' | string
   acknowledged: boolean
   // Backend sends 'timestamp' (ISO 8601 string)
   // Frontend may also use 'created_at' (number timestamp)

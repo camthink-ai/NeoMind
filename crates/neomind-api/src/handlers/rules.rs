@@ -2289,13 +2289,100 @@ fn convert_metric_data_type(dt: DeviceMetricDataType) -> neomind_rules::MetricDa
 /// This is shared between `validate_rule_handler` and `create_rule_handler` so that
 /// rule creation rejects rules that reference non-existent resources.
 async fn build_validation_context(state: &ServerState) -> neomind_rules::ValidationContext {
-    use neomind_rules::{DeviceInfo, ValidationContext};
+    use neomind_devices::MetricValue;
+    use neomind_rules::{DeviceInfo, MetricDataType, MetricInfo, ValidationContext};
+    use std::collections::{HashMap, HashSet};
 
     let mut context = ValidationContext::new();
 
+    // Collect any AI Agent declarative `write_targets` targeting specific devices so
+    // rules referencing those AI-written metrics pass validation even before the first run.
+    let mut ai_writeback_metrics: HashMap<String, Vec<(String, MetricDataType, Option<String>)>> =
+        HashMap::new();
+    if let Some(rt) = state.agents.clean_slate.read().await.as_ref() {
+        for (spec, _) in rt.list() {
+            for field in &spec.output.fields {
+                let mapped_type = match &field.field_type {
+                    Some(neomind_ai_agent::model::OutputFieldType::Boolean) => {
+                        MetricDataType::Boolean
+                    }
+                    Some(neomind_ai_agent::model::OutputFieldType::Number)
+                    | Some(neomind_ai_agent::model::OutputFieldType::Score(_))
+                    | Some(neomind_ai_agent::model::OutputFieldType::BoundedInt(_))
+                    | None => MetricDataType::Number,
+                    Some(neomind_ai_agent::model::OutputFieldType::Enum(_))
+                    | Some(neomind_ai_agent::model::OutputFieldType::Text) => {
+                        MetricDataType::String
+                    }
+                };
+                for wt in &field.write_targets {
+                    if let neomind_ai_agent::model::DeviceTargetRef::Device { device_id } =
+                        &wt.target
+                    {
+                        let metric_name = wt
+                            .metric
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| field.name.trim())
+                            .to_string();
+                        if !metric_name.is_empty() {
+                            ai_writeback_metrics
+                                .entry(device_id.clone())
+                                .or_default()
+                                .push((metric_name, mapped_type.clone(), wt.unit.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let all_devices = state.devices.service.list_devices();
     for device in all_devices {
-        let metrics = build_device_metrics_for_validation(&state.devices.service, &device);
+        let mut metrics = build_device_metrics_for_validation(&state.devices.service, &device);
+        let mut known_names: HashSet<String> = metrics.iter().map(|m| m.name.clone()).collect();
+
+        // Include live observed / dynamically written metrics (e.g. AI write-back or transform
+        // virtual metrics) already present on this device.
+        if let Ok(current) = state
+            .devices
+            .service
+            .get_current_metrics(&device.device_id)
+            .await
+        {
+            for (name, val) in current {
+                if !name.is_empty() && known_names.insert(name.clone()) {
+                    let data_type = match val {
+                        MetricValue::Float(_) | MetricValue::Integer(_) => MetricDataType::Number,
+                        MetricValue::Boolean(_) => MetricDataType::Boolean,
+                        _ => MetricDataType::String,
+                    };
+                    metrics.push(MetricInfo {
+                        name,
+                        data_type,
+                        unit: None,
+                        min_value: None,
+                        max_value: None,
+                    });
+                }
+            }
+        }
+
+        // Include metrics declared by active AI Agents' `write_targets` for this device.
+        if let Some(declared) = ai_writeback_metrics.get(&device.device_id) {
+            for (name, data_type, unit) in declared {
+                if !name.is_empty() && known_names.insert(name.clone()) {
+                    metrics.push(MetricInfo {
+                        name: name.clone(),
+                        data_type: data_type.clone(),
+                        unit: unit.clone(),
+                        min_value: None,
+                        max_value: None,
+                    });
+                }
+            }
+        }
 
         context.add_device(DeviceInfo {
             id: device.device_id.clone(),

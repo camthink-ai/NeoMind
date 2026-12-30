@@ -15,6 +15,7 @@ import { api } from "@/lib/api"
 import { useStore } from "@/store"
 import { cn } from "@/lib/utils"
 import type { LlmBackendInstance, MemorySystemConfig } from "@/types"
+import { DecisionGatewaySection } from "@/components/llm/backends/DecisionGatewaySection"
 import { SettingsRow, settingsGroup, settingsSectionTitle } from "./SettingsRow"
 
 interface AgentDefaultsConfig {
@@ -721,6 +722,9 @@ export function AiMemorySettingsTab() {
           )}
         </div>
       </section>
+
+      {/* Group 3: System One Decision Gateway & Business Gates */}
+      <DecisionGatewaySection isAdmin={!readOnly} />
     </div>
   )
 }

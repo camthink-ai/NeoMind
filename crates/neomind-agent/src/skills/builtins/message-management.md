@@ -10,17 +10,18 @@ origin: builtin
 priority: 80
 token_budget: 8000
 triggers:
-  keywords: [message, 消息, 通知, notification, channel, 通道, alert, 告警, 报警, send message, 发送消息, webhook channel, email channel, 邮件通道, 消息管理, severity, 严重程度, acknowledge, 确认, message channel, telegram, 钉钉, dingtalk, wecom, 企业微信, slack, feishu, 飞书, 飞书通知, IM, 发给IM, 发送给IM, IM通知, IM消息]
+  keywords: [message, 消息, 通知, notification, channel, 通道, alert, 告警, 报警, 新告警, 最近告警, 告警消息, 告警历史, 系统告警, send message, 发送消息, webhook channel, email channel, 邮件通道, 消息管理, severity, 严重程度, acknowledge, 确认, message channel, telegram, 钉钉, dingtalk, wecom, 企业微信, slack, feishu, 飞书, 飞书通知, IM, 发给IM, 发送给IM, IM通知, IM消息]
   tool_target:
     - tool: message
       actions: [list, get, send, read, ack, channel-list, channel-get, channel-create, channel-update, channel-delete, channel-test, channel-types, channel-type-schema]
 anti_triggers:
-  keywords: [dashboard, 仪表盘, agent, 代理, extension develop, 扩展开发, rule, 规则, device connect, 设备连接, push, 推送, data push]
+  keywords: [dashboard, 仪表盘, agent, 代理, extension develop, 扩展开发, device connect, 设备连接, push, 推送, data push]
 ---
 
 # message-management
 
 Platform notification center (create / query / ack) plus delivery channels — not device text or device control.
+To check whether new alerts fired or diagnose recent alerts, run `neomind message list` (and `neomind rule list` / `neomind rule history <id>` when asked about rule execution history) — do NOT substitute `neomind logs` or `transform executions` when the user asks for alert messages or rule history.
 For scheduled AI Agent completion reports to the built-in IM channel, configure the agent directly via `neomind agent update <ID> --notify '{"channels":["IM"],"on":"always"}'` (see `agent-management`); for one-off platform notifications, use `neomind message send`.
 Separate messages from channels. Discover channel types and configuration schema before creating an unfamiliar channel; use `--param key=value` or `--config` JSON. Never invent or fabricate placeholder webhook URLs, `hook_id`, tokens, or secrets in `channel-create` — if no suitable channel exists in `channel-list` and the user has not provided credentials, ask the user before creating a channel.
 A rule notify action creates a platform message. Channels receive messages according to their filters; an empty filter accepts all. Do not invent channel IDs inside rule actions.

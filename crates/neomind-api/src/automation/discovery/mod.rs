@@ -22,6 +22,7 @@ pub mod path_extractor;
 pub mod semantic_inference;
 pub mod statistics_analyzer;
 pub mod structure_analyzer;
+pub mod sysone_semantic;
 pub mod types;
 pub mod virtual_metric;
 

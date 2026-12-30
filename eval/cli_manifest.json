@@ -188,6 +188,7 @@
     "--format",
     "--help",
     "--json",
+    "--output",
     "--verbose"
    ],
    "help": [],
@@ -383,6 +384,7 @@
     "--help",
     "--json",
     "--set",
+    "--title",
     "--verbose"
    ]
   },
@@ -412,6 +414,7 @@
   },
   "device": {
    "control": [
+    "--commands",
     "--format",
     "--help",
     "--json",
@@ -455,16 +458,19 @@
     "--help",
     "--json",
     "--metric",
+    "--metrics",
     "--verbose"
    ],
    "help": [],
    "history": [
     "--compress",
+    "--end",
     "--format",
     "--help",
     "--json",
     "--limit",
     "--metric",
+    "--start",
     "--time-range",
     "--verbose"
    ],
@@ -590,6 +596,7 @@
     "--format",
     "--help",
     "--json",
+    "--search",
     "--verbose"
    ],
    "reload": [
@@ -640,6 +647,30 @@
     "--name",
     "--temperature",
     "--type",
+    "--verbose"
+   ],
+   "decide": [
+    "--backend",
+    "--batch",
+    "--choice",
+    "--concurrency",
+    "--format",
+    "--help",
+    "--image",
+    "--json",
+    "--max",
+    "--min",
+    "--noul",
+    "--options",
+    "--questions",
+    "--score",
+    "--state",
+    "--verbose"
+   ],
+   "decision-status": [
+    "--format",
+    "--help",
+    "--json",
     "--verbose"
    ],
    "delete": [
@@ -994,6 +1025,8 @@
     "--body",
     "--cooldown",
     "--description",
+    "--disable",
+    "--enable",
     "--enabled",
     "--for-duration",
     "--format",
@@ -1035,6 +1068,9 @@
     "--image-retention",
     "--interval-hours",
     "--json",
+    "--max-images-mb",
+    "--max-telemetry-mb",
+    "--min-free-disk-percent",
     "--system-metrics-retention",
     "--verbose"
    ],
@@ -1160,6 +1196,7 @@
     "--enabled",
     "--format",
     "--help",
+    "--id",
     "--json",
     "--name",
     "--output-prefix",

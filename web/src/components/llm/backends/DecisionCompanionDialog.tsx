@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, Scale, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -6,60 +6,106 @@ import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 import { confirm } from '@/hooks/use-confirm'
 import { toast } from '@/hooks/use-toast'
 import { api } from '@/lib/api'
-import type { BuiltinLlmStatus } from '@/types'
-import { fmtCtx, gpuTitle } from './types'
+import type {
+  BuiltinLlmStatus,
+  LlmBackendInstance,
+  SystemOneStatsResponse,
+} from '@/types'
+import { isNotFoundError } from './decisionCompanionMeta'
+import { DecisionRuntimeCards } from './DecisionRuntimeCards'
 
 interface DecisionCompanionDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   builtinStatus: BuiltinLlmStatus | null
+  externalDecisionInstance?: LlmBackendInstance | null
+  /** True when opened from an external decision backend card in BackendDetailView. */
+  focusExternal?: boolean
   invalidateAndSyncStore: () => Promise<void>
   onOpenWizardPicker?: () => void
+  onConnectExternalDecision?: () => void
 }
 
 export function DecisionCompanionDialog({
   open,
   onOpenChange,
   builtinStatus,
+  externalDecisionInstance,
+  focusExternal = false,
   invalidateAndSyncStore,
   onOpenWizardPicker,
+  onConnectExternalDecision,
 }: DecisionCompanionDialogProps) {
   const { t } = useTranslation(['plugins', 'common'])
   const [busy, setBusy] = useState(false)
   const [testing, setTesting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [testMs, setTestMs] = useState<number | null>(null)
+  const [stats, setStats] = useState<SystemOneStatsResponse | null>(null)
+  const requestSeqRef = useRef(0)
 
-  useEffect(() => {
-    if (!open) return
+  const resetDialogState = () => {
+    requestSeqRef.current += 1
+    setBusy(false)
+    setTesting(false)
     setError(null)
     setTestMs(null)
+    setStats(null)
+  }
+
+  useEffect(() => {
+    const seq = ++requestSeqRef.current
+    if (!open) {
+      setBusy(false)
+      setTesting(false)
+      setStats(null)
+      return
+    }
+    setError(null)
+    setTestMs(null)
+    if (typeof api.getSystemOneStats !== 'function') return
+    api
+      .getSystemOneStats()
+      .then((res) => {
+        if (requestSeqRef.current !== seq) return
+        setStats(res)
+      })
+      .catch((e) => {
+        if (requestSeqRef.current !== seq) return
+        // Older backends omit `/api/stats/systemone` (404); surface unexpected errors.
+        if (!isNotFoundError(e)) {
+          setError(e instanceof Error ? e.message : String(e))
+        }
+      })
   }, [open])
 
   const handleClose = () => {
+    resetDialogState()
     onOpenChange(false)
-    setError(null)
-    setTestMs(null)
   }
 
   const handleRestart = async () => {
+    const seq = requestSeqRef.current
     setBusy(true)
     setError(null)
     try {
       await api.restartBuiltinLlm({ decision_only: true })
+      if (requestSeqRef.current !== seq) return
       toast({ title: t('plugins:llm.builtinRestarted') })
       handleClose()
       await invalidateAndSyncStore()
     } catch (e) {
+      if (requestSeqRef.current !== seq) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
+      if (requestSeqRef.current === seq) setBusy(false)
     }
   }
 
   const handleDelete = async () => {
     const target = builtinStatus?.decision
     if (!target) return
+    const seq = requestSeqRef.current
     const confirmed = await confirm({
       title: t('plugins:llm.decisionCompanionSettings'),
       description: t('plugins:llm.decisionCompanionConfirmDelete'),
@@ -67,30 +113,56 @@ export function DecisionCompanionDialog({
       cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
       variant: 'destructive',
     })
-    if (!confirmed) return
+    if (!confirmed || requestSeqRef.current !== seq) return
     setBusy(true)
     setError(null)
     try {
       await api.deleteBuiltinLlmModel(target.model_id)
+      if (requestSeqRef.current !== seq) return
       toast({ title: t('plugins:llm.decisionCompanionDeleted') })
       handleClose()
       await invalidateAndSyncStore()
     } catch (e) {
+      if (requestSeqRef.current !== seq) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
+      if (requestSeqRef.current === seq) setBusy(false)
     }
   }
 
+  const globalDisabled = stats?.gateway?.global_enabled === false
+  const runtimeDetached = stats?.gateway?.runtime_detached === true
+  const showBuiltinCard = Boolean(builtinStatus?.decision) && !focusExternal
+  const showExternalCard =
+    Boolean(externalDecisionInstance) ||
+    (!builtinStatus?.decision && Boolean(stats?.runtime?.configured))
+
+  // Match backend resolve_decision_runtime(None) priority: external decision
+  // instances take precedence over builtin-decision-* when both are present.
+  const canTestRuntime =
+    !globalDisabled &&
+    !runtimeDetached &&
+    (focusExternal
+      ? Boolean(externalDecisionInstance)
+      : Boolean(externalDecisionInstance) ||
+        Boolean(builtinStatus?.decision?.running) ||
+        Boolean(stats?.runtime?.configured))
+
   const handleTest = async () => {
     const target = builtinStatus?.decision
-    if (!target) return
+    if (!canTestRuntime) return
+    const seq = requestSeqRef.current
     setTesting(true)
     setError(null)
     setTestMs(null)
     try {
+      const backendId = externalDecisionInstance
+        ? externalDecisionInstance.id
+        : target?.running
+          ? `builtin-decision-${target.model_id}`
+          : undefined
       const res = await api.runLlmDecision({
-        backend_id: `builtin-decision-${target.model_id}`,
+        ...(backendId ? { backend_id: backendId } : {}),
         state: 'Health check: server room temperature is normal at 22C.',
         questions: {
           ok: {
@@ -99,14 +171,16 @@ export function DecisionCompanionDialog({
           },
         },
       })
+      if (requestSeqRef.current !== seq) return
       setTestMs(res.latency_ms)
       toast({
         title: t('plugins:llm.decisionCompanionTestOk', { ms: res.latency_ms }),
       })
     } catch (e) {
+      if (requestSeqRef.current !== seq) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setTesting(false)
+      if (requestSeqRef.current === seq) setTesting(false)
     }
   }
 
@@ -114,11 +188,10 @@ export function DecisionCompanionDialog({
     <UnifiedFormDialog
       open={open}
       onOpenChange={(o) => {
-        onOpenChange(o)
         if (!o) {
-          setError(null)
-          setTestMs(null)
+          resetDialogState()
         }
+        onOpenChange(o)
       }}
       title={t('plugins:llm.decisionCompanionSettings')}
       icon={<Scale className="h-5 w-5 text-muted-foreground" />}
@@ -131,7 +204,7 @@ export function DecisionCompanionDialog({
           className="flex w-full flex-wrap items-center justify-between gap-2"
         >
           <div>
-            {builtinStatus?.decision && (
+            {showBuiltinCard && (
               <Button
                 size="sm"
                 variant="ghost"
@@ -159,98 +232,44 @@ export function DecisionCompanionDialog({
               type="button"
               size="sm"
               variant="outline"
-              disabled={testing || busy || !builtinStatus?.decision?.running}
+              disabled={testing || busy || !canTestRuntime}
               onClick={handleTest}
             >
               {testing && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
               {t('plugins:llm.decisionCompanionTestBtn')}
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={busy || testing || !builtinStatus?.decision}
-              onClick={handleRestart}
-            >
-              {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-              {t('plugins:llm.decisionCompanionRestart')}
-            </Button>
+            {showBuiltinCard && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy || testing}
+                onClick={handleRestart}
+              >
+                {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                {t('plugins:llm.decisionCompanionRestart')}
+              </Button>
+            )}
           </div>
         </div>
       }
     >
-      {builtinStatus?.decision && (
-        <div className="space-y-2 rounded-lg border border-border bg-muted-20 p-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate font-medium text-foreground">
-              {builtinStatus.decision.name}
-            </span>
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded border border-border bg-card px-2 py-0.5 text-mini font-medium text-foreground">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  builtinStatus.decision.running ? 'bg-success' : 'bg-muted-foreground'
-                }`}
-              />
-              {builtinStatus.decision.running
-                ? t('plugins:llm.decisionCompanionStatusRunning')
-                : t('plugins:llm.decisionCompanionStatusStopped')}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 text-muted-foreground">
-            <span>{t('plugins:llm.decisionCompanionEndpoint')}</span>
-            <span className="truncate font-mono text-mini text-foreground">
-              http://127.0.0.1:{builtinStatus.decision.port}/v1/systemone
-            </span>
-          </div>
-          {builtinStatus.decision.ctx != null && (
-            <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>{t('plugins:llm.companionCtxLabel')}</span>
-              <span className="font-mono text-mini text-foreground">
-                {fmtCtx(builtinStatus.decision.ctx)}
-              </span>
-            </div>
-          )}
-          {builtinStatus.decision.primitives && builtinStatus.decision.primitives.length > 0 && (
-            <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>{t('plugins:llm.decisionCompanionPrimitives')}</span>
-              <span className="truncate font-mono text-mini text-foreground">
-                {builtinStatus.decision.primitives.join(' · ')}
-              </span>
-            </div>
-          )}
-          {gpuTitle(builtinStatus.decision.gpu_offload) && (
-            <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>{t('plugins:llm.builtinNgl')}</span>
-              <span className="truncate font-mono text-mini text-foreground">
-                {gpuTitle(builtinStatus.decision.gpu_offload)}
-              </span>
-            </div>
-          )}
-          {(testMs != null || onOpenWizardPicker) && (
-            <div className="flex items-center justify-between gap-2 border-t border-border pt-2">
-              {testMs != null ? (
-                <span className="font-mono text-xs text-muted-foreground">
-                  {t('plugins:llm.decisionCompanionTestOk', { ms: testMs })}
-                </span>
-              ) : (
-                <span />
-              )}
-              {onOpenWizardPicker && (
-                <button
-                  type="button"
-                  disabled={busy || testing}
-                  className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
-                  onClick={() => {
-                    onOpenChange(false)
-                    onOpenWizardPicker()
-                  }}
-                >
-                  {t('plugins:llm.decisionCompanionManageModels')}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      <div className="space-y-3">
+        <DecisionRuntimeCards
+          showExternalCard={showExternalCard}
+          showBuiltinCard={showBuiltinCard}
+          externalDecisionInstance={externalDecisionInstance}
+          builtinStatus={builtinStatus}
+          stats={stats}
+          globalDisabled={globalDisabled}
+          runtimeDetached={runtimeDetached}
+          busy={busy}
+          testing={testing}
+          testMs={testMs}
+          onCloseForNavigation={handleClose}
+          onOpenWizardPicker={onOpenWizardPicker}
+          onConnectExternalDecision={onConnectExternalDecision}
+        />
+      </div>
     </UnifiedFormDialog>
   )
 }

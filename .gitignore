@@ -162,6 +162,8 @@ log/
 .smoke/
 .ui-audit
 __pycache__/
+.venv/
+venv/
 eval/sft/
 fused_model/
 eval/perception/reports/
