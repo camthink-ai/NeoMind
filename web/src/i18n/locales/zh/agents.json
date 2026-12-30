@@ -1217,10 +1217,13 @@
       "typeBoundedInt": "范围整数 (0..127)",
       "typeNumber": "数值",
       "typeText": "文本",
+      "enumValuesLabel": "枚举选项",
       "enumValuesPlaceholder": "逗号分隔候选值，如：正常, 告警, 故障",
+      "enumMinHint": "请至少填写 2 个非空选项（最多 12 个）",
       "scoreLevelsPlaceholder": "逗号分隔从低到高评分等级，如：1: 正常, 2: 轻微, 3: 严重",
       "rangeMin": "最小值",
-      "rangeMax": "最大值"
+      "rangeMax": "最大值",
+      "sysoneFastPathReady": "当前结构化字段均为 L0 决策类型（布尔/枚举/评分/范围整数）且未启用工具，运行可走 System One 毫秒级极速路径。"
     },
     "flow": {
       "stepWhat": "1. 做什么与看什么",

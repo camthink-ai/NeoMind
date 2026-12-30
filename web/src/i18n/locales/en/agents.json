@@ -1217,10 +1217,13 @@
       "typeBoundedInt": "Bounded int",
       "typeNumber": "Number",
       "typeText": "Text",
+      "enumValuesLabel": "Enum options",
       "enumValuesPlaceholder": "Comma-separated values, e.g. normal, warning, critical",
+      "enumMinHint": "Enter at least 2 non-empty options (max 12)",
       "scoreLevelsPlaceholder": "Comma-separated levels (low to high), e.g. 1: normal, 2: minor, 3: severe",
       "rangeMin": "Min",
-      "rangeMax": "Max"
+      "rangeMax": "Max",
+      "sysoneFastPathReady": "All output fields are L0 decision types (boolean/enum/score/bounded int) with tools disabled — eligible for the System One fast-path."
     },
     "flow": {
       "stepWhat": "1. Mission & Data Sources",

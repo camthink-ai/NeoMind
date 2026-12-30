@@ -18,6 +18,7 @@ import type {
   InputRequirement,
   NotifyPolicy,
   OperatorField,
+  OperatorFieldType,
   OutputContract,
   ToolPolicy,
   TriggerSpec,
@@ -263,9 +264,9 @@ function legacyResourcesToInput(resources?: AgentResource[] | null): InputContra
   return { requirements }
 }
 
-function normalizeFieldType(
-  ft?: OperatorField['field_type'] | null,
-): OperatorField['field_type'] | undefined {
+export function normalizeFieldType(
+  ft?: OperatorFieldType | null,
+): OperatorFieldType | undefined {
   if (!ft || typeof ft !== 'object' || typeof ft.type !== 'string') return undefined
   switch (ft.type) {
     case 'number':
@@ -275,12 +276,22 @@ function normalizeFieldType(
     case 'enum':
       return {
         type: 'enum',
-        values: Array.isArray(ft.values) ? ft.values.map((v) => String(v)) : [],
+        values: Array.isArray(ft.values)
+          ? ft.values
+              .map((v) => String(v).trim())
+              .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx)
+              .slice(0, 12)
+          : [],
       }
     case 'score':
       return {
         type: 'score',
-        values: Array.isArray(ft.values) ? ft.values.map((v) => String(v)) : [],
+        values: Array.isArray(ft.values)
+          ? ft.values
+              .map((v) => String(v).trim())
+              .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx)
+              .slice(0, 12)
+          : [],
       }
     case 'bounded_int':
       if (Array.isArray(ft.values) && ft.values.length === 2) {
@@ -303,12 +314,12 @@ function normalizeOutput(
   if (output && typeof output === 'object' && Array.isArray(output.fields)) {
     return {
       fields: output.fields.map((f) => {
-        const fieldType = normalizeFieldType(f?.field_type)
+        const field_type = normalizeFieldType(f?.field_type)
         return {
           name: typeof f?.name === 'string' ? f.name : '',
           description: f?.description,
+          ...(field_type ? { field_type } : {}),
           depends_on: Array.isArray(f?.depends_on) ? [...f.depends_on] : [],
-          ...(fieldType ? { field_type: fieldType } : {}),
           ...(Array.isArray(f?.write_targets) && f.write_targets.length > 0
             ? {
                 write_targets: f.write_targets.map((wt) => ({
@@ -332,12 +343,12 @@ function normalizeOutput(
   if (Array.isArray(legacySchema) && legacySchema.length > 0) {
     return {
       fields: legacySchema.map((f) => {
-        const fieldType = normalizeFieldType(f?.field_type)
+        const field_type = normalizeFieldType(f?.field_type)
         return {
           name: f.name,
           description: f.description,
+          ...(field_type ? { field_type } : {}),
           depends_on: [],
-          ...(fieldType ? { field_type: fieldType } : {}),
         }
       }),
       publish: true,

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { UnifiedLLMBackendsTab } from '../UnifiedLLMBackendsTab'
-import { DecisionCompanionDialog } from '../backends/DecisionCompanionDialog'
 
 vi.mock('@/store', () => ({
   useStore: Object.assign(
@@ -480,78 +479,10 @@ describe('UnifiedLLMBackendsTab decision companion', () => {
     expect(await screen.findByTestId('decision-vision-status')).toHaveTextContent(
       'plugins:llm.decisionCompanionVisionReady',
     )
-    const telemetryCard = await screen.findByTestId('decision-telemetry-card')
-    expect(telemetryCard).toHaveTextContent('plugins:llm.decisionCompanionTelemetryTitle')
-    expect(telemetryCard).toHaveTextContent('plugins:llm.pillarAlertTriage')
-    expect(telemetryCard).toHaveTextContent('plugins:llm.pillarMemoryGate')
-    expect(telemetryCard).toHaveTextContent('4/4')
-    expect(telemetryCard).toHaveTextContent('8/6')
+    // Telemetry & business gates live under Settings -> Agent & Memory, not in LLM Backends or the dialog
+    expect(screen.queryByTestId('decision-telemetry-card')).toBeNull()
     expect(container.querySelector('.text-info')).toBeNull()
     expect(container.querySelector('.bg-success-light')).toBeNull()
     expect(container.querySelector('.border-success')).toBeNull()
-  })
-
-  it('marks vision_fastpath as requiring vision when the active decision model is text-only', async () => {
-    vi.mocked(api.getSystemOneStats).mockResolvedValue({
-      runtime: {
-        configured: true,
-        active: true,
-        model: 'text-only-decider-2b',
-        supports_vision: false,
-        decision_only: true,
-        primitives: ['noul', 'choice', 'score'],
-      },
-      telemetry: {
-        total_calls: 1,
-        total_applied: 1,
-        total_skipped: 0,
-        total_errors: 0,
-        avg_latency_ms: 20,
-        by_pillar: {},
-        recent: [],
-      },
-      pillars_config: {
-        vision_fastpath: { mode: 'auto', threshold: 0.35, timeout_ms: 10000 },
-      },
-      gateway: {
-        global_enabled: true,
-        runtime_detached: false,
-        circuit_state: 'closed',
-        consecutive_failures: 0,
-        trip_count: 0,
-        fast_rejected_total: 0,
-        load_shed_total: 0,
-        cache_hits: 0,
-        cache_misses: 0,
-        cache_entries: 0,
-        fused_requests_total: 0,
-        in_flight_total: 0,
-        in_flight_p2: 0,
-        calibration_profile: 'default',
-      },
-    })
-
-    render(
-      <DecisionCompanionDialog
-        open
-        onOpenChange={vi.fn()}
-        builtinStatus={
-          {
-            running: true,
-            decision: {
-              installed: true,
-              running: true,
-              model_id: 'text-only-decider-2b',
-              supports_vision: false,
-            },
-          } as unknown as Parameters<typeof DecisionCompanionDialog>[0]['builtinStatus']
-        }
-        invalidateAndSyncStore={vi.fn().mockResolvedValue(undefined)}
-        onOpenWizardPicker={vi.fn()}
-      />,
-    )
-
-    const badge = await screen.findByTestId('pillar-vision-unsupported-vision_fastpath')
-    expect(badge.textContent).toBe('plugins:llm.pillarRequiresVision')
   })
 })

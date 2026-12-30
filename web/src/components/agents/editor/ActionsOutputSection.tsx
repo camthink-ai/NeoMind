@@ -62,7 +62,8 @@ function FieldValuesInput({
     const parsed = raw
       .split(/[,，]/)
       .map((s) => s.trim())
-      .filter(Boolean)
+      .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx)
+      .slice(0, 12)
     onChange(parsed)
   }
 
@@ -276,8 +277,8 @@ export function ActionsOutputSection({
     )
   }
 
-  const reindexOpenMap = (prev: Record<number, boolean>, removedIndex: number) => {
-    const next: Record<number, boolean> = {}
+  const reindexRecord = <T,>(prev: Record<number, T>, removedIndex: number) => {
+    const next: Record<number, T> = {}
     for (const [k, v] of Object.entries(prev)) {
       const idx = Number(k)
       if (idx < removedIndex) next[idx] = v
@@ -288,7 +289,7 @@ export function ActionsOutputSection({
 
   const removeAction = (index: number) => {
     onControlledActionsChange(controlledActions.filter((_, i) => i !== index))
-    setOpenActionDeps((prev) => reindexOpenMap(prev, index))
+    setOpenActionDeps((prev) => reindexRecord(prev, index))
   }
 
   const toggleActionDep = (index: number, key: string) => {
@@ -305,6 +306,25 @@ export function ActionsOutputSection({
     publish: Boolean(output?.publish),
   }
   const outputEnabled = outputContract.fields.length > 0
+
+  const isStructuredFastPathReady =
+    policyMode === 'disabled' &&
+    controlledActions.length === 0 &&
+    outputContract.fields.length > 0 &&
+    outputContract.fields.length <= 8 &&
+    outputContract.fields.every((f) => {
+      if (!f.name.trim()) return false
+      if (f.field_type?.type === 'boolean') return true
+      if (f.field_type?.type === 'enum' || f.field_type?.type === 'score') {
+        const vals = f.field_type.values.map((v) => v.trim()).filter(Boolean)
+        return vals.length >= 2 && vals.length <= 12
+      }
+      if (f.field_type?.type === 'bounded_int') {
+        const [lo, hi] = f.field_type.values
+        return Number.isInteger(lo) && Number.isInteger(hi) && hi > lo && hi - lo <= 127
+      }
+      return false
+    })
 
   const addOutputField = () => {
     const isFirstField = outputContract.fields.length === 0
@@ -636,6 +656,16 @@ export function ActionsOutputSection({
               />
             </div>
 
+            {isStructuredFastPathReady && (
+              <div
+                data-testid="sysone-fastpath-hint"
+                className="flex items-center gap-2 rounded-lg border border-primary/25 bg-primary-light px-3 py-2 text-xs text-primary"
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('editorV2.output.sysoneFastPathReady')}</span>
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {outputContract.fields.map((field, index) => (
                 <div
@@ -769,8 +799,8 @@ export function ActionsOutputSection({
                           fields: remaining,
                           publish: remaining.length > 0 ? outputContract.publish : false,
                         })
-                        setOpenFieldDeps((prev) => reindexOpenMap(prev, index))
-                        setOpenFieldTargets((prev) => reindexOpenMap(prev, index))
+                        setOpenFieldDeps((prev) => reindexRecord(prev, index))
+                        setOpenFieldTargets((prev) => reindexRecord(prev, index))
                       }}
                       aria-label={t('editorV2.output.remove')}
                     >
@@ -778,7 +808,7 @@ export function ActionsOutputSection({
                     </IconButton>
                   </div>
                   {(field.field_type?.type === 'enum' || field.field_type?.type === 'score') && (
-                    <div className="pt-0.5">
+                    <div className="space-y-1 pt-0.5">
                       <FieldValuesInput
                         values={field.field_type.values}
                         placeholder={
@@ -795,6 +825,11 @@ export function ActionsOutputSection({
                           })
                         }
                       />
+                      {field.field_type.values.length < 2 && (
+                        <p className="text-nano text-warning">
+                          {t('editorV2.output.enumMinHint')}
+                        </p>
+                      )}
                     </div>
                   )}
                   {field.field_type?.type === 'bounded_int' && (

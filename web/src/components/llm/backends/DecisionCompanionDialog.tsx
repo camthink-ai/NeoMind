@@ -9,17 +9,10 @@ import { api } from '@/lib/api'
 import type {
   BuiltinLlmStatus,
   LlmBackendInstance,
-  SystemOnePolicyUpdate,
   SystemOneStatsResponse,
 } from '@/types'
-import {
-  PILLAR_BOUNDS_BY_KEY,
-  buildPillarDrafts,
-  isNotFoundError,
-  type PillarDraft,
-} from './decisionCompanionMeta'
+import { isNotFoundError } from './decisionCompanionMeta'
 import { DecisionRuntimeCards } from './DecisionRuntimeCards'
-import { DecisionTelemetryPanel } from './DecisionTelemetryPanel'
 
 interface DecisionCompanionDialogProps {
   open: boolean
@@ -49,8 +42,6 @@ export function DecisionCompanionDialog({
   const [error, setError] = useState<string | null>(null)
   const [testMs, setTestMs] = useState<number | null>(null)
   const [stats, setStats] = useState<SystemOneStatsResponse | null>(null)
-  const [tuningOpen, setTuningOpen] = useState(false)
-  const [pillarDrafts, setPillarDrafts] = useState<Record<string, PillarDraft>>({})
   const requestSeqRef = useRef(0)
 
   const resetDialogState = () => {
@@ -60,8 +51,6 @@ export function DecisionCompanionDialog({
     setError(null)
     setTestMs(null)
     setStats(null)
-    setTuningOpen(false)
-    setPillarDrafts({})
   }
 
   useEffect(() => {
@@ -70,8 +59,6 @@ export function DecisionCompanionDialog({
       setBusy(false)
       setTesting(false)
       setStats(null)
-      setTuningOpen(false)
-      setPillarDrafts({})
       return
     }
     setError(null)
@@ -82,7 +69,6 @@ export function DecisionCompanionDialog({
       .then((res) => {
         if (requestSeqRef.current !== seq) return
         setStats(res)
-        setPillarDrafts(buildPillarDrafts(res.pillars_config))
       })
       .catch((e) => {
         if (requestSeqRef.current !== seq) return
@@ -198,76 +184,6 @@ export function DecisionCompanionDialog({
     }
   }
 
-  const applyPolicyUpdate = async (patch: SystemOnePolicyUpdate) => {
-    if (typeof api.updateSystemOnePolicy !== 'function') return
-    const seq = requestSeqRef.current
-    setBusy(true)
-    setError(null)
-    try {
-      const updated = await api.updateSystemOnePolicy(patch)
-      if (requestSeqRef.current !== seq) return
-      setStats(updated)
-      const freshDrafts = buildPillarDrafts(updated.pillars_config)
-      const patchedKeys = patch.pillars ? Object.keys(patch.pillars) : []
-      setPillarDrafts((prev) => {
-        if (patchedKeys.length === 0) return { ...freshDrafts, ...prev }
-        const next = { ...freshDrafts, ...prev }
-        for (const k of patchedKeys) {
-          if (freshDrafts[k]) next[k] = freshDrafts[k]
-        }
-        return next
-      })
-    } catch (e) {
-      if (requestSeqRef.current !== seq) return
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      if (requestSeqRef.current === seq) setBusy(false)
-    }
-  }
-
-  const handleApplyPillarTuning = (key: string) => {
-    const draft = pillarDrafts[key]
-    if (!draft) return
-    const bounds = PILLAR_BOUNDS_BY_KEY[key] ?? { min: 0.01, max: 0.99 }
-    const patch: { threshold?: number; timeout_ms?: number } = {}
-
-    if (draft.threshold.trim() !== '') {
-      const parsedThresh = Number(draft.threshold)
-      if (!Number.isFinite(parsedThresh)) {
-        setError(`Invalid threshold for ${key}`)
-        return
-      }
-      if (parsedThresh === 0) {
-        patch.threshold = 0
-      } else if (parsedThresh < bounds.min || parsedThresh > bounds.max) {
-        setError(`Threshold for ${key} must be 0 (reset) or between ${bounds.min} and ${bounds.max}`)
-        return
-      } else {
-        patch.threshold = Number(parsedThresh.toFixed(3))
-      }
-    }
-
-    if (draft.timeoutMs.trim() !== '') {
-      const parsedTimeout = Number(draft.timeoutMs)
-      if (!Number.isFinite(parsedTimeout)) {
-        setError(`Invalid timeout for ${key}`)
-        return
-      }
-      const rounded = Math.round(parsedTimeout)
-      if (rounded === 0) {
-        patch.timeout_ms = 0
-      } else if (rounded < 50 || rounded > 30_000) {
-        setError(`Timeout for ${key} must be 0 (reset) or between 50 and 30000 ms`)
-        return
-      } else {
-        patch.timeout_ms = rounded
-      }
-    }
-
-    if (patch.threshold === undefined && patch.timeout_ms === undefined) return
-    void applyPolicyUpdate({ pillars: { [key]: patch } })
-  }
-
   return (
     <UnifiedFormDialog
       open={open}
@@ -353,24 +269,6 @@ export function DecisionCompanionDialog({
           onOpenWizardPicker={onOpenWizardPicker}
           onConnectExternalDecision={onConnectExternalDecision}
         />
-
-        {stats && (
-          <DecisionTelemetryPanel
-            stats={stats}
-            canUpdatePolicy={typeof api.updateSystemOnePolicy === 'function'}
-            busy={busy}
-            testing={testing}
-            globalDisabled={globalDisabled}
-            tuningOpen={tuningOpen}
-            onToggleTuning={() => setTuningOpen((prev) => !prev)}
-            pillarDrafts={pillarDrafts}
-            onDraftChange={(key, next) =>
-              setPillarDrafts((prev) => ({ ...prev, [key]: next }))
-            }
-            onApplyPillarTuning={handleApplyPillarTuning}
-            onApplyPolicyUpdate={applyPolicyUpdate}
-          />
-        )}
       </div>
     </UnifiedFormDialog>
   )

@@ -358,6 +358,7 @@ describe('AgentEditor unified BuilderShell UX', () => {
     ])
 
     render(<AgentEditor open agent={typedAgent} onOpenChange={vi.fn()} onSave={onSave} />)
+    expect(screen.getByTestId('sysone-fastpath-hint')).toBeTruthy()
     fireEvent.click(screen.getByTestId('agent-editor-save'))
 
     await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
@@ -367,6 +368,87 @@ describe('AgentEditor unified BuilderShell UX', () => {
       { type: 'enum', values: ['normal', 'warning', 'critical'] },
       { type: 'score', values: ['1: safe', '2: low', '3: high'] },
       { type: 'bounded_int', values: [0, 20] },
+    ])
+  })
+
+  it('preserves OutputField field_type (boolean/enum) across edit and save, and edits enum options', async () => {
+    const onSave = vi.fn(async () => ({ warnings: [] }))
+    const sysoneAgent = {
+      id: 'sysone-struct-1',
+      name: 'Cold Room Gate',
+      user_prompt: 'Check door status and temperature alert.',
+      trigger: { kind: 'event', filter: {} },
+      tool_policy: 'disabled',
+      controlled_actions: [],
+      input: { requirements: [] },
+      output: {
+        publish: true,
+        fields: [
+          {
+            name: 'status',
+            description: 'Door state',
+            field_type: { type: 'enum', values: ['closed', 'open', 'closed', '  '] },
+            depends_on: [],
+          },
+          {
+            name: 'is_alert',
+            description: 'Alert flag',
+            field_type: { type: 'boolean' },
+            depends_on: [],
+          },
+        ],
+      },
+      notify: {
+        channels: [],
+        on_complete: false,
+        on_alert: true,
+        alert_depends_on: [],
+        on_failure: true,
+        pending_confirmation: false,
+      },
+    } as unknown as AgentSpec
+
+    const draft = specToDraft(sysoneAgent)
+    expect(draft.output?.fields).toEqual([
+      {
+        name: 'status',
+        description: 'Door state',
+        field_type: { type: 'enum', values: ['closed', 'open'] },
+        depends_on: [],
+      },
+      {
+        name: 'is_alert',
+        description: 'Alert flag',
+        field_type: { type: 'boolean' },
+        depends_on: [],
+      },
+    ])
+
+    render(<AgentEditor open agent={sysoneAgent} onOpenChange={vi.fn()} onSave={onSave} />)
+
+    // System One structured fast-path hint is shown for boolean/enum zero-tool schema.
+    expect(screen.getByTestId('sysone-fastpath-hint')).toBeTruthy()
+
+    // Editing enum options supports Chinese commas and deduplication without losing field_type.
+    const enumInput = screen.getByDisplayValue('closed, open') as HTMLInputElement
+    fireEvent.change(enumInput, { target: { value: 'closed，open, ajar' } })
+
+    fireEvent.click(screen.getByTestId('agent-editor-save'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    const savedDraft = (onSave.mock.calls as unknown as Array<[{ output?: { fields: unknown[] } }]>)[0][0]
+    expect(savedDraft.output?.fields).toEqual([
+      {
+        name: 'status',
+        description: 'Door state',
+        field_type: { type: 'enum', values: ['closed', 'open', 'ajar'] },
+        depends_on: [],
+      },
+      {
+        name: 'is_alert',
+        description: 'Alert flag',
+        field_type: { type: 'boolean' },
+        depends_on: [],
+      },
     ])
   })
 })
