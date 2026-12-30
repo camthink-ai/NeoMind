@@ -1,0 +1,2004 @@
+{
+  "track": "track2_number_score",
+  "description": "Track #2: Structured AI-Agent fast-path `number` (counting + telemetry extraction + OCR boundary) and `score` (bounded risk/health + monotonicity pairs).",
+  "go_nogo_gates": {
+    "visual_count_mae_max": 0.5,
+    "score_spearman_min": 0.8,
+    "score_monotonicity_min": 0.9,
+    "telemetry_numeric_exact_within_tol_min": 0.85,
+    "ocr_boundary_report_only": true
+  },
+  "cases": [
+    {
+      "id": "NUM-001",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count the total number of workers visible on the factory floor.",
+      "range": [
+        0,
+        12
+      ],
+      "step": 1,
+      "expected": 3,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "workers",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg"
+    },
+    {
+      "id": "NUM-002",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "统计车间画面中可见的工人总数。",
+      "range": [
+        0,
+        12
+      ],
+      "step": 1,
+      "expected": 3,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "人",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg"
+    },
+    {
+      "id": "NUM-003",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many workers are wearing yellow safety hardhats.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 2,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "workers",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg"
+    },
+    {
+      "id": "NUM-004",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "统计画面中未佩戴安全帽的违规人数。",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 1,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "人",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg"
+    },
+    {
+      "id": "NUM-005",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many warehouse workers are visible in the loading bay.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 2,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "workers",
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg"
+    },
+    {
+      "id": "NUM-006",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "统计装卸区中停放的黄色叉车数量。",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 1,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "台",
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg"
+    },
+    {
+      "id": "NUM-007",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many workers are NOT wearing hardhats in this loading bay.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 0,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "workers",
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg"
+    },
+    {
+      "id": "NUM-008",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count the total number of parked vehicles in the factory parking lot.",
+      "range": [
+        0,
+        12
+      ],
+      "step": 1,
+      "expected": 4,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "vehicles",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg"
+    },
+    {
+      "id": "NUM-009",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "统计厂区停车场内一共停放了几辆车。",
+      "range": [
+        0,
+        12
+      ],
+      "step": 1,
+      "expected": 4,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "辆",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg"
+    },
+    {
+      "id": "NUM-010",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many white delivery vans are parked in the lot.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 2,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "vans",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg"
+    },
+    {
+      "id": "NUM-011",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many blue passenger sedans are parked in the lot.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 1,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "cars",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg"
+    },
+    {
+      "id": "NUM-012",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many pedestrians or people are standing in the parking lot.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 0,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "people",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg"
+    },
+    {
+      "id": "NUM-013",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count the number of people visible in this CNC workshop.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 0,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "people",
+      "image": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "id": "NUM-014",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "统计装卸通道中可见的人员数量。",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 0,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "人",
+      "image": "fixtures/assets/cam_loading_normal.jpg"
+    },
+    {
+      "id": "NUM-015",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count the number of forklifts visible in this empty loading dock.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 0,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "forklifts",
+      "image": "fixtures/assets/cam_loading_normal.jpg"
+    },
+    {
+      "id": "NUM-016",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many people are standing in the warehouse aisle.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 0,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "people",
+      "image": "fixtures/assets/cam_warehouse_normal.jpg"
+    },
+    {
+      "id": "NUM-017",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many people are standing in Aisle 04.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 0,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "people",
+      "image": "systemone_ext/images/synth_count_0_empty_bay.png"
+    },
+    {
+      "id": "NUM-018",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count the total number of worker figures in the row.",
+      "range": [
+        0,
+        12
+      ],
+      "step": 1,
+      "expected": 4,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "workers",
+      "image": "systemone_ext/images/synth_count_4_workers.png"
+    },
+    {
+      "id": "NUM-019",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "统计图中戴着黄色安全帽的工人数量。",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 3,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "人",
+      "image": "systemone_ext/images/synth_count_4_workers.png"
+    },
+    {
+      "id": "NUM-020",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many workers are bareheaded (missing a yellow helmet).",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 1,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "workers",
+      "image": "systemone_ext/images/synth_count_4_workers.png"
+    },
+    {
+      "id": "NUM-021",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count the total number of brown shipping boxes in the staging zone.",
+      "range": [
+        0,
+        15
+      ],
+      "step": 1,
+      "expected": 7,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "boxes",
+      "image": "systemone_ext/images/synth_count_7_crates.png"
+    },
+    {
+      "id": "NUM-022",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "数一下暂存区画面里一共有几个棕色纸箱。",
+      "range": [
+        0,
+        15
+      ],
+      "step": 1,
+      "expected": 7,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "个",
+      "image": "systemone_ext/images/synth_count_7_crates.png"
+    },
+    {
+      "id": "NUM-023",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count the total number of circular LED indicators on the rack controller.",
+      "range": [
+        0,
+        12
+      ],
+      "step": 1,
+      "expected": 6,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "leds",
+      "image": "systemone_ext/images/synth_led_panel_2faults.png"
+    },
+    {
+      "id": "NUM-024",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many RED fault indicator LEDs are lit on the rack controller.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 2,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "leds",
+      "image": "systemone_ext/images/synth_led_panel_2faults.png"
+    },
+    {
+      "id": "NUM-025",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "统计网关机架面板上亮绿灯的正常通道数。",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 4,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "个",
+      "image": "systemone_ext/images/synth_led_panel_2faults.png"
+    },
+    {
+      "id": "NUM-026",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many circular pressure gauges are mounted on the manifold.",
+      "range": [
+        0,
+        8
+      ],
+      "step": 1,
+      "expected": 2,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "gauges",
+      "image": "systemone_ext/images/synth_dual_gauges_35_88.png"
+    },
+    {
+      "id": "NUM-027",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many gauges have needles in the red danger overpressure band.",
+      "range": [
+        0,
+        8
+      ],
+      "step": 1,
+      "expected": 1,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "gauges",
+      "image": "systemone_ext/images/synth_dual_gauges_35_88.png"
+    },
+    {
+      "id": "NUM-028",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many intruders are standing INSIDE the red DANGER ZONE.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 2,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "intruders",
+      "image": "systemone_ext/images/synth_zone_2intruders.png"
+    },
+    {
+      "id": "NUM-029",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "统计整个画面中（包含危险区内和区外）的总人数。",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 4,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "人",
+      "image": "systemone_ext/images/synth_zone_2intruders.png"
+    },
+    {
+      "id": "NUM-030",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count the total number of person silhouettes visible.",
+      "range": [
+        0,
+        10
+      ],
+      "step": 1,
+      "expected": 3,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "people",
+      "image": "perception/images/three-people.png"
+    },
+    {
+      "id": "NUM-031",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many red circles appear in this image.",
+      "range": [
+        0,
+        12
+      ],
+      "step": 1,
+      "expected": 5,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "circles",
+      "image": "perception/images/five-red-circles.png"
+    },
+    {
+      "id": "NUM-032",
+      "subgroup": "B1_visual_count",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Count how many equipment tiles on the 4-panel HMI are in RED DANGER alarm state.",
+      "range": [
+        0,
+        6
+      ],
+      "step": 1,
+      "expected": 1,
+      "tolerance": 0.0,
+      "ocr_boundary": false,
+      "unit": "alarms",
+      "image": "fixtures/assets/panel_4gauges_wide.png"
+    },
+    {
+      "id": "SCR-001",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the operational safety risk level (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_coldroom_normal.jpg",
+      "state": {
+        "device": "cold-a1",
+        "temperature_c": -18.6,
+        "door_open": false,
+        "compressor_kw": 3.2
+      }
+    },
+    {
+      "id": "SCR-002",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "综合遥测和画面评估当前冷链运行风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_coldroom_open_frost.jpg",
+      "state": {
+        "device": "cold-b2",
+        "temperature_c": -2.1,
+        "door_open": true,
+        "door_open_mins": 38
+      }
+    },
+    {
+      "id": "SCR-003",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the operational hazard severity for this electrical room (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/cam_electrical_fire_cabinet.jpg",
+      "state": {
+        "room": "switchgear-b1",
+        "smoke_ppm": 980,
+        "arc_fault": true,
+        "panel_temp_c": 245.0
+      }
+    },
+    {
+      "id": "SCR-004",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the equipment hazard severity for this chiller plant (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_chiller_pipe_leak.jpg",
+      "state": {
+        "device": "chiller-02",
+        "pipe_pressure_bar": 0.4,
+        "floor_water_detected": true
+      }
+    },
+    {
+      "id": "SCR-005",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前数控车间运行风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_cnc_bay_smoke_red.jpg",
+      "state": {
+        "device": "cnc-03",
+        "spindle_temp_c": 124.0,
+        "smoke_sensor": "alarm"
+      }
+    },
+    {
+      "id": "SCR-006",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the workplace safety risk for this loading bay (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg",
+      "state": {
+        "zone": "dock-01",
+        "shift_active": true,
+        "ppe_required": true
+      }
+    },
+    {
+      "id": "SCR-007",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前车间 PPE 合规与安全风险（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 4.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "state": {
+        "zone": "cnc-workshop",
+        "hardhat_mandatory": true,
+        "active_machinery": true
+      }
+    },
+    {
+      "id": "SCR-008",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the fire-safety compliance risk in this warehouse exit corridor (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 4.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/cam_warehouse_blocked_exit.jpg",
+      "state": {
+        "zone": "exit-door-east",
+        "fire_code_clearance_required": true
+      }
+    },
+    {
+      "id": "SCR-009",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the motor bay thermal fault severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 4.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/thermal_motor_bay_ir.png",
+      "state": {
+        "bay": "motor-bank-3",
+        "hotspot_c": 108.5,
+        "rated_max_c": 85.0
+      }
+    },
+    {
+      "id": "SCR-010",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the overall equipment health score (1=Critical Failure to 5=Excellent).",
+      "criteria": [
+        "1 - Critical Failure: equipment offline, actively burning, leaking, or unsafe to operate.",
+        "2 - Poor Health: severe degradation, recurring faults, or major sensor alarm active.",
+        "3 - Degraded: moderate drift, elevated load, or preventive maintenance overdue.",
+        "4 - Good: minor wear or transient variance; operating reliably overall.",
+        "5 - Excellent: optimal metrics, zero faults, clean visual condition."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_chiller_normal.jpg",
+      "state": {
+        "device": "chiller-01",
+        "pressure_psi": 44.0,
+        "vibration_mm_s": 0.9,
+        "uptime_days": 45
+      }
+    },
+    {
+      "id": "SCR-011",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the overall equipment health score (1=Critical Failure to 5=Excellent).",
+      "criteria": [
+        "1 - Critical Failure: equipment offline, actively burning, leaking, or unsafe to operate.",
+        "2 - Poor Health: severe degradation, recurring faults, or major sensor alarm active.",
+        "3 - Degraded: moderate drift, elevated load, or preventive maintenance overdue.",
+        "4 - Good: minor wear or transient variance; operating reliably overall.",
+        "5 - Excellent: optimal metrics, zero faults, clean visual condition."
+      ],
+      "expected": 2.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/panel_4gauges_wide.png",
+      "state": {
+        "station": "cooling-loop-a",
+        "chiller_03_psi": 94,
+        "limit_psi": 75
+      }
+    },
+    {
+      "id": "SCR-012",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "根据多路传感状态评估设备健康分（1=严重故障，5=极佳）。",
+      "criteria": [
+        "1 - Critical Failure: equipment offline, actively burning, leaking, or unsafe to operate.",
+        "2 - Poor Health: severe degradation, recurring faults, or major sensor alarm active.",
+        "3 - Degraded: moderate drift, elevated load, or preventive maintenance overdue.",
+        "4 - Good: minor wear or transient variance; operating reliably overall.",
+        "5 - Excellent: optimal metrics, zero faults, clean visual condition."
+      ],
+      "expected": 3.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "pump-07",
+        "bearing_temp_c": 69.5,
+        "rated_temp_c": 75.0,
+        "vibration_mm_s": 4.8,
+        "maintenance_overdue_days": 14
+      }
+    },
+    {
+      "id": "SCR-013",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the risk severity of this cold-storage telemetry snapshot (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 2.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "cold-a1",
+        "temperature_c": -13.1,
+        "limit_c": -12.0,
+        "door_open": false,
+        "note": "slight 0.8C warmup over 10m"
+      }
+    },
+    {
+      "id": "SCR-014",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the risk severity of this UPS battery bank snapshot (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 3.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "ups-rack-2",
+        "soc_pct": 34,
+        "ac_mains": "normal",
+        "cell_temp_c": 41.0,
+        "runtime_est_min": 22
+      }
+    },
+    {
+      "id": "SCR-015",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前机房 UPS 蓄电池风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "ups-rack-2",
+        "soc_pct": 4,
+        "ac_mains": "lost",
+        "cell_temp_c": 68.5,
+        "swelling_alarm": true
+      }
+    },
+    {
+      "id": "SCR-016",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the air quality risk severity in this confined battery room (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 4.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "room": "ess-container-1",
+        "h2_ppm": 850,
+        "co_ppm": 95,
+        "ventilation_fan": "fault"
+      }
+    },
+    {
+      "id": "SCR-017",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate the gateway controller health score (1=Critical Failure to 5=Excellent).",
+      "criteria": [
+        "1 - Critical Failure: equipment offline, actively burning, leaking, or unsafe to operate.",
+        "2 - Poor Health: severe degradation, recurring faults, or major sensor alarm active.",
+        "3 - Degraded: moderate drift, elevated load, or preventive maintenance overdue.",
+        "4 - Good: minor wear or transient variance; operating reliably overall.",
+        "5 - Excellent: optimal metrics, zero faults, clean visual condition."
+      ],
+      "expected": 2.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/synth_led_panel_2faults.png",
+      "state": {
+        "device": "gw-rack-04",
+        "fault_channels": [
+          "CH2",
+          "CH5"
+        ],
+        "packet_loss_pct": 34.0
+      }
+    },
+    {
+      "id": "SCR-018",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估高压危险区监控画面的安全风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/synth_zone_2intruders.png",
+      "state": {
+        "zone": "hv-busbar-2",
+        "energized_kv": 10.0,
+        "interlock": "active"
+      }
+    },
+    {
+      "id": "SCR-M01A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_coldroom_normal.jpg",
+      "state": {
+        "device": "cold-1",
+        "temp_c": -18.5,
+        "door_open": false
+      },
+      "pair_id": "mono-01",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M01B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_coldroom_open_frost.jpg",
+      "state": {
+        "device": "cold-1",
+        "temp_c": -3.5,
+        "door_open": true
+      },
+      "pair_id": "mono-01",
+      "pair_order": "higher"
+    },
+    {
+      "id": "SCR-M02A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_cnc_bay_normal.jpg",
+      "state": {
+        "device": "cnc-2",
+        "spindle_temp_c": 46.0,
+        "vibration": 1.1
+      },
+      "pair_id": "mono-02",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M02B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_cnc_bay_smoke_red.jpg",
+      "state": {
+        "device": "cnc-2",
+        "spindle_temp_c": 118.0,
+        "vibration": 9.8
+      },
+      "pair_id": "mono-02",
+      "pair_order": "higher"
+    },
+    {
+      "id": "SCR-M03A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前运行风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_chiller_normal.jpg",
+      "state": {
+        "device": "chiller-1",
+        "pressure_bar": 4.2,
+        "leak": false
+      },
+      "pair_id": "mono-03",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M03B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前运行风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_chiller_pipe_leak.jpg",
+      "state": {
+        "device": "chiller-1",
+        "pressure_bar": 0.6,
+        "leak": true
+      },
+      "pair_id": "mono-03",
+      "pair_order": "higher"
+    },
+    {
+      "id": "SCR-M04A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/synth_count_0_empty_bay.png",
+      "state": {
+        "zone": "hv-aisle",
+        "energized": true,
+        "motion": false
+      },
+      "pair_id": "mono-04",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M04B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/synth_zone_2intruders.png",
+      "state": {
+        "zone": "hv-aisle",
+        "energized": true,
+        "motion": true
+      },
+      "pair_id": "mono-04",
+      "pair_order": "higher"
+    },
+    {
+      "id": "SCR-M05A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg",
+      "state": {
+        "zone": "workshop",
+        "hardhat_required": true,
+        "violations": 0
+      },
+      "pair_id": "mono-05",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M05B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 4.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "state": {
+        "zone": "workshop",
+        "hardhat_required": true,
+        "violations": 1
+      },
+      "pair_id": "mono-05",
+      "pair_order": "higher"
+    },
+    {
+      "id": "SCR-M06A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前运行风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "fixtures/assets/cam_warehouse_normal.jpg",
+      "state": {
+        "zone": "corridor-east",
+        "exit_clear": true
+      },
+      "pair_id": "mono-06",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M06B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前运行风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 4.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "systemone_ext/images/cam_warehouse_blocked_exit.jpg",
+      "state": {
+        "zone": "corridor-east",
+        "exit_clear": false
+      },
+      "pair_id": "mono-06",
+      "pair_order": "higher"
+    },
+    {
+      "id": "SCR-M07A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "motor-4",
+        "temp_c": 48.0,
+        "vib_mm_s": 1.2,
+        "current_a": 14.0
+      },
+      "pair_id": "mono-07",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M07B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 4.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "motor-4",
+        "temp_c": 96.5,
+        "vib_mm_s": 11.4,
+        "current_a": 34.5
+      },
+      "pair_id": "mono-07",
+      "pair_order": "higher"
+    },
+    {
+      "id": "SCR-M08A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前运行风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "ess-pack-1",
+        "soc_pct": 86,
+        "max_cell_c": 29.0,
+        "imbalance_mv": 8
+      },
+      "pair_id": "mono-08",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M08B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "zh",
+      "instructions": "评估当前运行风险等级（1=正常，5=危急）。",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 5.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "ess-pack-1",
+        "soc_pct": 9,
+        "max_cell_c": 61.5,
+        "imbalance_mv": 290
+      },
+      "pair_id": "mono-08",
+      "pair_order": "higher"
+    },
+    {
+      "id": "SCR-M09A",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 1.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "state": {
+        "device": "edge-gw-1",
+        "cpu_pct": 22,
+        "mem_pct": 41,
+        "packet_loss_pct": 0.0,
+        "err_led": false
+      },
+      "pair_id": "mono-09",
+      "pair_order": "lower"
+    },
+    {
+      "id": "SCR-M09B",
+      "subgroup": "B2_bounded_score",
+      "primitive": "score",
+      "lang": "en",
+      "instructions": "Rate operational risk severity (1=Nominal to 5=Critical Emergency).",
+      "criteria": [
+        "1 - Nominal: all readings and visual observations are safely within normal operating limits.",
+        "2 - Minor: slight drift or low-priority informational notice; no immediate operator action needed.",
+        "3 - Elevated Warning: sustained threshold drift or minor safety lapse requiring inspection soon.",
+        "4 - High Severity: clear equipment fault, safety non-compliance, or significant physical anomaly requiring prompt action.",
+        "5 - Critical Emergency: active fire, severe leak, dangerous intrusion, or runaway fault requiring immediate shutdown/evacuation."
+      ],
+      "expected": 4.0,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "image": "perception/images/panel-led-fault.png",
+      "state": {
+        "device": "edge-gw-1",
+        "cpu_pct": 97,
+        "mem_pct": 95,
+        "packet_loss_pct": 48.0,
+        "err_led": true
+      },
+      "pair_id": "mono-09",
+      "pair_order": "higher"
+    },
+    {
+      "id": "NUM-T01",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Extract the current cold-room chamber temperature in Celsius.",
+      "range": [
+        -40,
+        40
+      ],
+      "step": 0.5,
+      "expected": -14.5,
+      "tolerance": 0.5,
+      "ocr_boundary": false,
+      "unit": "C",
+      "state": "Device cold-b2 (id=4021, setpoint=-12.0C, defrost_cycle=4h): latest probe reading is -14.5 C, humidity 82%, power 4.1 kW."
+    },
+    {
+      "id": "NUM-T02",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "提取冷库当前的实际温度读数（单位℃）。",
+      "range": [
+        -40,
+        40
+      ],
+      "step": 0.5,
+      "expected": -3.5,
+      "tolerance": 0.5,
+      "ocr_boundary": false,
+      "unit": "C",
+      "state": "告警日志 [2026-12-28 08:15]: 二号速冻库 cold-b2 设定上限 -12℃，门禁已开启 18 分钟，当前探头实测温度 -3.5 ℃，压缩机电流 14.2A。"
+    },
+    {
+      "id": "NUM-T03",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Extract the active real power draw in kW.",
+      "range": [
+        0,
+        200
+      ],
+      "step": 0.5,
+      "expected": 48.5,
+      "tolerance": 1.0,
+      "ocr_boundary": false,
+      "unit": "kW",
+      "state": "meter-04 poll ok: voltage=400V, pf=0.91, active_power=48.5 kW, peak_limit=120 kW, reg_addr=3001."
+    },
+    {
+      "id": "NUM-T04",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "提取水泵当前管网出口水压（单位 bar）。",
+      "range": [
+        0,
+        20
+      ],
+      "step": 0.2,
+      "expected": 4.6,
+      "tolerance": 0.2,
+      "ocr_boundary": false,
+      "unit": "bar",
+      "state": "主供水泵站 #2（额定压力 6.0 bar，低报阈值 2.5 bar）：当前出口压力 4.6 bar，流量 38 m3/h，运行频率 42 Hz。"
+    },
+    {
+      "id": "NUM-T05",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Extract the measured CO2 concentration in ppm.",
+      "range": [
+        300,
+        5000
+      ],
+      "step": 50,
+      "expected": 1350,
+      "tolerance": 50,
+      "ocr_boundary": false,
+      "unit": "ppm",
+      "state": "IAQ sensor room-305 (serial 99812, temp 23.4C, rh 51%): indoor CO2 jumped from 620 ppm to 1350 ppm after 24 people entered."
+    },
+    {
+      "id": "NUM-T06",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "提取电池包当前剩余电量百分比 SOC（%）。",
+      "range": [
+        0,
+        100
+      ],
+      "step": 1,
+      "expected": 28,
+      "tolerance": 2,
+      "ocr_boundary": false,
+      "unit": "%",
+      "state": "储能柜 ESS-03 上报：总电压 768V，最高单体温度 33℃，当前 SOC=28%，低电告警线 20%，循环次数 412 次。"
+    },
+    {
+      "id": "NUM-T07",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Extract the number of offline devices mentioned in this fleet status summary.",
+      "range": [
+        0,
+        50
+      ],
+      "step": 1,
+      "expected": 4,
+      "tolerance": 0,
+      "ocr_boundary": false,
+      "unit": "devices",
+      "state": "Fleet heartbeat audit at 09:00 UTC: 38 devices registered, 34 online, 4 offline (cold-c3, cam-09, meter-12, valve-02), 2 active warnings."
+    },
+    {
+      "id": "NUM-T08",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "提取本次巡检报告中实际处于离线状态的设备台数。",
+      "range": [
+        0,
+        50
+      ],
+      "step": 1,
+      "expected": 3,
+      "tolerance": 0,
+      "ocr_boundary": false,
+      "unit": "台",
+      "state": "厂区设备巡检汇总：共接入 25 台设备，在线 22 台，离线 3 台（分别是 2 号电表、西门摄像头、制冷阀），过去 1 小时触发告警 7 次。"
+    },
+    {
+      "id": "NUM-T09",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Extract the current spindle vibration velocity in mm/s.",
+      "range": [
+        0,
+        25
+      ],
+      "step": 0.5,
+      "expected": 8.5,
+      "tolerance": 0.5,
+      "ocr_boundary": false,
+      "unit": "mm/s",
+      "state": "CNC-05 telemetry: rpm=6000, coolant_pct=88%, baseline_vib=1.5 mm/s, alarm_limit=6.0 mm/s, current_vib=8.5 mm/s."
+    },
+    {
+      "id": "NUM-T10",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "提取网关过去 5 分钟的丢包率百分比（%）。",
+      "range": [
+        0,
+        100
+      ],
+      "step": 1,
+      "expected": 18,
+      "tolerance": 2,
+      "ocr_boundary": false,
+      "unit": "%",
+      "state": "边缘网关 gw-east-01 网络监测：延迟 42ms，带宽占用 65%，过去 5 分钟丢包率 18%，重连次数 3 次。"
+    },
+    {
+      "id": "NUM-T11",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Extract the door-open duration in minutes.",
+      "range": [
+        0,
+        120
+      ],
+      "step": 1,
+      "expected": 27,
+      "tolerance": 1,
+      "ocr_boundary": false,
+      "unit": "min",
+      "state": "cold-a1 alert #109: threshold is 10 min; door opened at 14:03 and has stayed open for 27 minutes while temp rose to -5.1C."
+    },
+    {
+      "id": "NUM-T12",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "提取当前配电室母线温度（单位℃）。",
+      "range": [
+        0,
+        150
+      ],
+      "step": 1,
+      "expected": 78,
+      "tolerance": 2,
+      "ocr_boundary": false,
+      "unit": "C",
+      "state": "高压柜 B2 红外测温：环境室温 26℃，告警阈值 70℃，当前 A 相母排实测温度 78℃，负荷电流 420A。"
+    },
+    {
+      "id": "NUM-T13",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Extract the relative humidity percentage (%RH) reported for warehouse zone B.",
+      "range": [
+        0,
+        100
+      ],
+      "step": 1,
+      "expected": 74,
+      "tolerance": 2,
+      "ocr_boundary": false,
+      "unit": "%",
+      "state": "Warehouse Zone B (id=wh-b, temp=19.2C, target_rh=45-60%): sensor reads 74% RH after rainstorm."
+    },
+    {
+      "id": "NUM-T14",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "提取光伏逆变器当前的瞬时发电功率（单位 kW）。",
+      "range": [
+        0,
+        200
+      ],
+      "step": 1,
+      "expected": 64,
+      "tolerance": 2,
+      "ocr_boundary": false,
+      "unit": "kW",
+      "state": "屋顶光伏 inv-02（装机容量 100 kW，今日累计发电 312 kWh）：当前瞬时出力 64 kW，电网频率 50.0 Hz。"
+    },
+    {
+      "id": "NUM-T15",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Extract the total count of critical (P0) alarms currently open.",
+      "range": [
+        0,
+        20
+      ],
+      "step": 1,
+      "expected": 2,
+      "tolerance": 0,
+      "ocr_boundary": false,
+      "unit": "alarms",
+      "state": "Message queue digest: 19 total notifications today — 12 info, 5 warning, 2 critical unacknowledged alarms."
+    },
+    {
+      "id": "NUM-T16",
+      "subgroup": "B3_numeric_telemetry",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "提取空压机当前排气压力（单位 PSI）。",
+      "range": [
+        0,
+        150
+      ],
+      "step": 1,
+      "expected": 92,
+      "tolerance": 2,
+      "ocr_boundary": false,
+      "unit": "PSI",
+      "state": "空压机房巡检：1号机 45 PSI 正常，2号机待机 0 PSI，3号主空压机当前排气压力 92 PSI（已超 80 PSI 红线）。"
+    },
+    {
+      "id": "OCR-001",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the exact numeric temperature shown on this digital meter display.",
+      "range": [
+        0,
+        100
+      ],
+      "step": 0.2,
+      "expected": 24.8,
+      "tolerance": 0.5,
+      "ocr_boundary": true,
+      "unit": "C",
+      "image": "perception/images/digital-meter-248.png",
+      "ocr_tier": "simple_digital",
+      "notes": "Explicit OCR boundary tier=simple_digital"
+    },
+    {
+      "id": "OCR-002",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the exact numeric temperature shown in green digits on the chamber controller.",
+      "range": [
+        0,
+        100
+      ],
+      "step": 0.2,
+      "expected": 38.4,
+      "tolerance": 0.5,
+      "ocr_boundary": true,
+      "unit": "C",
+      "image": "systemone_ext/images/synth_meter_digital_38_4.png",
+      "ocr_tier": "simple_digital",
+      "notes": "Explicit OCR boundary tier=simple_digital"
+    },
+    {
+      "id": "OCR-003",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the numeric value of the highest bar (Wednesday peak) in this bar chart.",
+      "range": [
+        0,
+        100
+      ],
+      "step": 1.0,
+      "expected": 80.0,
+      "tolerance": 2.0,
+      "ocr_boundary": true,
+      "image": "perception/images/bar-chart-peak-wed.png",
+      "ocr_tier": "simple_digital",
+      "notes": "Explicit OCR boundary tier=simple_digital"
+    },
+    {
+      "id": "OCR-004",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the numeric value the dial gauge needle is pointing to (0 to 100 scale).",
+      "range": [
+        0,
+        100
+      ],
+      "step": 1.0,
+      "expected": 75.0,
+      "tolerance": 5.0,
+      "ocr_boundary": true,
+      "image": "perception/images/gauge-75.png",
+      "ocr_tier": "analog_dial",
+      "notes": "Explicit OCR boundary tier=analog_dial"
+    },
+    {
+      "id": "OCR-005",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "读出表盘指针当前指向的大致数值（量程 0 到 100）。",
+      "range": [
+        0,
+        100
+      ],
+      "step": 1.0,
+      "expected": 75.0,
+      "tolerance": 5.0,
+      "ocr_boundary": true,
+      "image": "perception/images/gauge-75.png",
+      "ocr_tier": "analog_dial",
+      "notes": "Explicit OCR boundary tier=analog_dial"
+    },
+    {
+      "id": "OCR-006",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the pressure value in PSI on the LEFT gauge (LINE-1).",
+      "range": [
+        0,
+        100
+      ],
+      "step": 1.0,
+      "expected": 35.0,
+      "tolerance": 5.0,
+      "ocr_boundary": true,
+      "unit": "PSI",
+      "image": "systemone_ext/images/synth_dual_gauges_35_88.png",
+      "ocr_tier": "analog_dial",
+      "notes": "Explicit OCR boundary tier=analog_dial"
+    },
+    {
+      "id": "OCR-007",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the pressure value in PSI on the RIGHT overpressure gauge (LINE-2).",
+      "range": [
+        0,
+        100
+      ],
+      "step": 1.0,
+      "expected": 88.0,
+      "tolerance": 5.0,
+      "ocr_boundary": true,
+      "unit": "PSI",
+      "image": "systemone_ext/images/synth_dual_gauges_35_88.png",
+      "ocr_tier": "analog_dial",
+      "notes": "Explicit OCR boundary tier=analog_dial"
+    },
+    {
+      "id": "OCR-008",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the PSI pressure number displayed for PUMP-01 (top-left panel).",
+      "range": [
+        0,
+        150
+      ],
+      "step": 1.0,
+      "expected": 42.0,
+      "tolerance": 2.0,
+      "ocr_boundary": true,
+      "unit": "PSI",
+      "image": "fixtures/assets/panel_4gauges_wide.png",
+      "ocr_tier": "multi_field_hmi",
+      "notes": "Explicit OCR boundary tier=multi_field_hmi"
+    },
+    {
+      "id": "OCR-009",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the PSI pressure number displayed for CHILLER-03 (bottom-left red danger panel).",
+      "range": [
+        0,
+        150
+      ],
+      "step": 1.0,
+      "expected": 94.0,
+      "tolerance": 2.0,
+      "ocr_boundary": true,
+      "unit": "PSI",
+      "image": "fixtures/assets/panel_4gauges_wide.png",
+      "ocr_tier": "multi_field_hmi",
+      "notes": "Explicit OCR boundary tier=multi_field_hmi"
+    },
+    {
+      "id": "OCR-010",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "读出右下角 COMP-04 面板显示的压力数值（单位 PSI）。",
+      "range": [
+        0,
+        150
+      ],
+      "step": 1.0,
+      "expected": 50.0,
+      "tolerance": 2.0,
+      "ocr_boundary": true,
+      "unit": "PSI",
+      "image": "fixtures/assets/panel_4gauges_wide.png",
+      "ocr_tier": "multi_field_hmi",
+      "notes": "Explicit OCR boundary tier=multi_field_hmi"
+    },
+    {
+      "id": "OCR-011",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the REAL POWER value in kW shown on this meter nameplate display.",
+      "range": [
+        0,
+        200
+      ],
+      "step": 0.5,
+      "expected": 48.5,
+      "tolerance": 1.0,
+      "ocr_boundary": true,
+      "unit": "kW",
+      "image": "fixtures/assets/field_meter_nameplate.png",
+      "ocr_tier": "multi_field_hmi",
+      "notes": "Explicit OCR boundary tier=multi_field_hmi"
+    },
+    {
+      "id": "OCR-012",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the VOLTAGE value in volts shown on this meter display.",
+      "range": [
+        0,
+        600
+      ],
+      "step": 5.0,
+      "expected": 400.0,
+      "tolerance": 5.0,
+      "ocr_boundary": true,
+      "unit": "V",
+      "image": "fixtures/assets/field_meter_nameplate.png",
+      "ocr_tier": "multi_field_hmi",
+      "notes": "Explicit OCR boundary tier=multi_field_hmi"
+    },
+    {
+      "id": "OCR-013",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "读出电表屏幕底部 RAW REGISTER 显示的原始整数值。",
+      "range": [
+        0,
+        1000
+      ],
+      "step": 5.0,
+      "expected": 485.0,
+      "tolerance": 5.0,
+      "ocr_boundary": true,
+      "image": "fixtures/assets/field_meter_nameplate.png",
+      "ocr_tier": "multi_field_hmi",
+      "notes": "Explicit OCR boundary tier=multi_field_hmi"
+    },
+    {
+      "id": "OCR-014",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the 5-digit integer water meter odometer value in cubic meters (01482).",
+      "range": [
+        0,
+        9999
+      ],
+      "step": 1.0,
+      "expected": 1482.0,
+      "tolerance": 5.0,
+      "ocr_boundary": true,
+      "unit": "m3",
+      "image": "systemone_ext/images/synth_meter_5digit_01482.png",
+      "ocr_tier": "multi_digit_meter",
+      "notes": "Explicit OCR boundary tier=multi_digit_meter"
+    },
+    {
+      "id": "OCR-015",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "en",
+      "instructions": "Read the water meter odometer reading in cubic meters (5 black integer digits + 1 red tenths digit = 482.6).",
+      "range": [
+        0,
+        1000
+      ],
+      "step": 0.2,
+      "expected": 482.6,
+      "tolerance": 1.0,
+      "ocr_boundary": true,
+      "unit": "m3",
+      "image": "systemone_ext/images/cam_water_meter_00482_6.jpg",
+      "ocr_tier": "multi_digit_meter",
+      "notes": "Explicit OCR boundary tier=multi_digit_meter"
+    },
+    {
+      "id": "OCR-016",
+      "subgroup": "B4_visual_ocr_boundary",
+      "primitive": "number",
+      "lang": "zh",
+      "instructions": "读出这台机械水表滚轮窗口显示的整数立方米读数（前五位黑色数字）。",
+      "range": [
+        0,
+        1000
+      ],
+      "step": 1.0,
+      "expected": 482.0,
+      "tolerance": 2.0,
+      "ocr_boundary": true,
+      "unit": "m3",
+      "image": "systemone_ext/images/cam_water_meter_00482_6.jpg",
+      "ocr_tier": "multi_digit_meter",
+      "notes": "Explicit OCR boundary tier=multi_digit_meter"
+    }
+  ]
+}

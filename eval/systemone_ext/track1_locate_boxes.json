@@ -1,0 +1,1939 @@
+{
+  "track": "track1_locate_boxes",
+  "description": "Track #1: Vision tool `locate` via System One `box` / `boxes` + ROI grounding vs VLM `box_1000` JSON baseline.",
+  "go_nogo_gates": {
+    "positive_iou50_min": 0.65,
+    "absent_fp_max": 0.15,
+    "format_valid_min": 0.99,
+    "speedup_vs_vlm_min": 3.0
+  },
+  "cases": [
+    {
+      "id": "LOC-001",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "instructions": "Locate the worker who is NOT wearing a safety hardhat.",
+      "vlm_locate_target": "worker without hardhat",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.38,
+          "left": 0.71,
+          "bottom": 0.76,
+          "right": 0.81
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-002",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "instructions": "框出画面中未佩戴安全帽的工人。",
+      "vlm_locate_target": "未佩戴安全帽的工人",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.38,
+          "left": 0.71,
+          "bottom": 0.76,
+          "right": 0.81
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-003",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "instructions": "Locate the worker standing on the far left wearing a yellow hardhat and orange vest.",
+      "vlm_locate_target": "leftmost worker",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.38,
+          "left": 0.13,
+          "bottom": 0.75,
+          "right": 0.24
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-004",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg",
+      "instructions": "Locate the yellow electric forklift in the warehouse aisle.",
+      "vlm_locate_target": "yellow forklift",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.34,
+          "left": 0.24,
+          "bottom": 0.75,
+          "right": 0.42
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-005",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg",
+      "instructions": "定位仓库通道中的黄色叉车。",
+      "vlm_locate_target": "黄色叉车",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.34,
+          "left": 0.24,
+          "bottom": 0.75,
+          "right": 0.42
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-006",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_water_meter_00482_6.jpg",
+      "instructions": "Locate the circular water meter dial face (including brass bezel).",
+      "vlm_locate_target": "water meter dial",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.28,
+          "left": 0.37,
+          "bottom": 0.68,
+          "right": 0.72
+        }
+      ],
+      "iou_threshold": 0.5,
+      "notes": "ROI crop target for meter reading"
+    },
+    {
+      "id": "LOC-007",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_water_meter_00482_6.jpg",
+      "instructions": "Locate the horizontal numeric odometer reading window showing digits 004826.",
+      "vlm_locate_target": "water meter odometer digit window",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.43,
+          "left": 0.45,
+          "bottom": 0.52,
+          "right": 0.6
+        }
+      ],
+      "iou_threshold": 0.5,
+      "notes": "Tight OCR ROI crop target"
+    },
+    {
+      "id": "LOC-008",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_water_meter_00482_6.jpg",
+      "instructions": "框出水表表盘中间显示数字读数的滚轮窗口。",
+      "vlm_locate_target": "水表数字读数窗口",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.43,
+          "left": 0.45,
+          "bottom": 0.52,
+          "right": 0.6
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-009",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_water_meter_00482_6.jpg",
+      "instructions": "Locate the small circular red pointer dial below the numeric readout.",
+      "vlm_locate_target": "small red pointer dial",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.52,
+          "left": 0.48,
+          "bottom": 0.58,
+          "right": 0.53
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-010",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_electrical_fire_cabinet.jpg",
+      "instructions": "Locate the bright orange flames burning inside the electrical cabinet.",
+      "vlm_locate_target": "flames inside electrical cabinet",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.23,
+          "left": 0.33,
+          "bottom": 0.62,
+          "right": 0.46
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-011",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_electrical_fire_cabinet.jpg",
+      "instructions": "框出配电柜内部正在燃烧的明火区域。",
+      "vlm_locate_target": "配电柜明火",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.23,
+          "left": 0.33,
+          "bottom": 0.62,
+          "right": 0.46
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-012",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_electrical_fire_cabinet.jpg",
+      "instructions": "Locate the glowing red emergency alarm strobe light mounted on the right wall.",
+      "vlm_locate_target": "red emergency strobe light on right wall",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.35,
+          "left": 0.84,
+          "bottom": 0.48,
+          "right": 0.92
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-013",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_electrical_fire_cabinet.jpg",
+      "instructions": "Locate the open grey electrical cabinet that is on fire.",
+      "vlm_locate_target": "burning electrical cabinet",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.34,
+          "left": 0.17,
+          "bottom": 0.92,
+          "right": 0.56
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-014",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_warehouse_blocked_exit.jpg",
+      "instructions": "Locate the illuminated green EXIT sign above the emergency door.",
+      "vlm_locate_target": "green EXIT sign",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.19,
+          "left": 0.65,
+          "bottom": 0.24,
+          "right": 0.73
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-015",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_warehouse_blocked_exit.jpg",
+      "instructions": "框出应急门上方亮着的绿色 EXIT 安全出口指示牌。",
+      "vlm_locate_target": "绿色EXIT安全出口指示牌",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.19,
+          "left": 0.65,
+          "bottom": 0.24,
+          "right": 0.73
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-016",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_warehouse_blocked_exit.jpg",
+      "instructions": "Locate the stack of brown cardboard boxes on a wooden pallet blocking the exit.",
+      "vlm_locate_target": "stack of cardboard boxes on pallet",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.36,
+          "left": 0.36,
+          "bottom": 0.89,
+          "right": 0.67
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-017",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_warehouse_blocked_exit.jpg",
+      "instructions": "Locate the double emergency fire exit doors behind the stacked boxes.",
+      "vlm_locate_target": "double emergency exit doors",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.26,
+          "left": 0.56,
+          "bottom": 0.76,
+          "right": 0.86
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-018",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg",
+      "instructions": "Locate the silver pickup truck parked in the lot.",
+      "vlm_locate_target": "silver pickup truck",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.27,
+          "left": 0.52,
+          "bottom": 0.4,
+          "right": 0.68
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-019",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg",
+      "instructions": "框出停车场最右侧停放的蓝色小轿车。",
+      "vlm_locate_target": "蓝色轿车",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.28,
+          "left": 0.68,
+          "bottom": 0.37,
+          "right": 0.81
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-020",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_cnc_bay_smoke_red.jpg",
+      "instructions": "Locate the glowing red signal tower light mounted on top of the CNC machine.",
+      "vlm_locate_target": "red signal tower stack light",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.36,
+          "left": 0.35,
+          "bottom": 0.53,
+          "right": 0.39
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-021",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "fixtures/assets/cam_cnc_bay_smoke_red.jpg",
+      "instructions": "框出从 CNC 机床冒出的浓烟区域。",
+      "vlm_locate_target": "冒出的黑烟",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.0,
+          "left": 0.35,
+          "bottom": 0.56,
+          "right": 0.74
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-022",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_cnc_bay_normal.jpg",
+      "instructions": "Locate the green illuminated stack tower light on top of the CNC machine.",
+      "vlm_locate_target": "green stack tower light",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.23,
+          "left": 0.63,
+          "bottom": 0.41,
+          "right": 0.67
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-023",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_chiller_pipe_leak.jpg",
+      "instructions": "Locate the glowing red wall alarm beacon on the left brick wall.",
+      "vlm_locate_target": "red wall alarm beacon",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.4,
+          "left": 0.11,
+          "bottom": 0.46,
+          "right": 0.14
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-024",
+      "subgroup": "single_box_real",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "fixtures/assets/cam_coldroom_open_frost.jpg",
+      "instructions": "框出冷库门上方亮起的红色警示灯。",
+      "vlm_locate_target": "门上方红色警示灯",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.1,
+          "left": 0.5,
+          "bottom": 0.2,
+          "right": 0.56
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-025",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_scale_small_estop.png",
+      "instructions": "Locate the yellow-framed red STOP emergency button on the control panel.",
+      "vlm_locate_target": "red STOP emergency button",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.7188,
+          "left": 0.7891,
+          "bottom": 0.8854,
+          "right": 0.9141
+        }
+      ],
+      "iou_threshold": 0.5,
+      "notes": "Small target (~2.1% image area) among 6 distractors"
+    },
+    {
+      "id": "LOC-026",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "synthetic",
+      "lang": "zh",
+      "image": "systemone_ext/images/synth_scale_small_estop.png",
+      "instructions": "框出控制柜面板右下角的红色 STOP 急停按钮。",
+      "vlm_locate_target": "红色STOP急停按钮",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.7188,
+          "left": 0.7891,
+          "bottom": 0.8854,
+          "right": 0.9141
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-027",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_scale_medium_extinguisher.png",
+      "instructions": "Locate the red fire extinguisher mounted on the center wall.",
+      "vlm_locate_target": "red fire extinguisher",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.3229,
+          "left": 0.4531,
+          "bottom": 0.7188,
+          "right": 0.5859
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-028",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "synthetic",
+      "lang": "zh",
+      "image": "systemone_ext/images/synth_scale_medium_extinguisher.png",
+      "instructions": "框出墙面中央挂着的红色灭火器。",
+      "vlm_locate_target": "红色灭火器",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.3229,
+          "left": 0.4531,
+          "bottom": 0.7188,
+          "right": 0.5859
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-029",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_count_4_workers.png",
+      "instructions": "Locate the single bareheaded worker who is not wearing a yellow hardhat.",
+      "vlm_locate_target": "worker without yellow hardhat",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.4917,
+          "left": 0.7984,
+          "bottom": 0.7125,
+          "right": 0.9047
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-030",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_meter_digital_38_4.png",
+      "instructions": "Locate the dark digital readout screen showing 38.4 C.",
+      "vlm_locate_target": "digital temperature display screen",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.3438,
+          "left": 0.1719,
+          "bottom": 0.6771,
+          "right": 0.8281
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-031",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_meter_5digit_01482.png",
+      "instructions": "Locate the 5-digit odometer window reading 01482.",
+      "vlm_locate_target": "5-digit odometer window",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.3854,
+          "left": 0.2891,
+          "bottom": 0.5521,
+          "right": 0.6953
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-032",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_dual_gauges_35_88.png",
+      "instructions": "Locate the pressure gauge whose needle is in the red danger overpressure zone (LINE-2).",
+      "vlm_locate_target": "LINE-2 overpressure gauge",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.2708,
+          "left": 0.5234,
+          "bottom": 0.8125,
+          "right": 0.9297
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-033",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "synthetic",
+      "lang": "zh",
+      "image": "systemone_ext/images/synth_dual_gauges_35_88.png",
+      "instructions": "框出指针进入红色危险超压区的压力表（LINE-2）。",
+      "vlm_locate_target": "进入红色超压区的压力表",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.2708,
+          "left": 0.5234,
+          "bottom": 0.8125,
+          "right": 0.9297
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-034",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_zone_2intruders.png",
+      "instructions": "Locate the red-bordered DANGER ZONE rectangle.",
+      "vlm_locate_target": "red DANGER ZONE rectangle",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.1562,
+          "left": 0.2734,
+          "bottom": 0.8854,
+          "right": 0.7266
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-035",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "hmi_panel",
+      "lang": "en",
+      "image": "fixtures/assets/panel_4gauges_wide.png",
+      "instructions": "Locate the red overpressure alarm tile (CHILLER-03 94 PSI RED DANGER).",
+      "vlm_locate_target": "CHILLER-03 red danger panel",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.52,
+          "left": 0.01,
+          "bottom": 0.98,
+          "right": 0.49
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-036",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "hmi_panel",
+      "lang": "en",
+      "image": "fixtures/assets/thermal_motor_bay_ir.png",
+      "instructions": "Locate the bright red thermal hotspot rectangle in the bottom-left motor bay.",
+      "vlm_locate_target": "red thermal hotspot",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.68,
+          "left": 0.18,
+          "bottom": 0.82,
+          "right": 0.32
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-037",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "small",
+      "domain": "hmi_panel",
+      "lang": "en",
+      "image": "perception/images/panel-led-fault.png",
+      "instructions": "Locate the red ERR fault indicator LED circle on the right side of the panel.",
+      "vlm_locate_target": "red ERR LED indicator",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.39,
+          "left": 0.72,
+          "bottom": 0.65,
+          "right": 0.84
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-038",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "large",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "perception/images/zone-intrusion-box.png",
+      "instructions": "Locate the yellow triangle inside the red restricted zone box.",
+      "vlm_locate_target": "yellow triangle",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.39,
+          "left": 0.38,
+          "bottom": 0.75,
+          "right": 0.62
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-039",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "perception/images/red-left-blue-right.png",
+      "instructions": "Locate the red circle on the left side of the image.",
+      "vlm_locate_target": "red circle",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.22,
+          "left": 0.1,
+          "bottom": 0.78,
+          "right": 0.38
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-040",
+      "subgroup": "single_box_scale_and_roi",
+      "primitive": "box",
+      "scale": "medium",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_coldroom_open_frost.jpg",
+      "instructions": "Locate the open frosted cold-room doorway showing shelves inside.",
+      "vlm_locate_target": "open frosted coldroom doorway",
+      "expected_present": true,
+      "expected_count": 1,
+      "gt_boxes": [
+        {
+          "top": 0.24,
+          "left": 0.42,
+          "bottom": 0.75,
+          "right": 0.61
+        }
+      ],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-041",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "instructions": "Locate every worker standing on the factory floor.",
+      "vlm_locate_target": "worker",
+      "expected_present": true,
+      "expected_count": 3,
+      "gt_boxes": [
+        {
+          "top": 0.38,
+          "left": 0.13,
+          "bottom": 0.75,
+          "right": 0.24
+        },
+        {
+          "top": 0.34,
+          "left": 0.43,
+          "bottom": 0.67,
+          "right": 0.5
+        },
+        {
+          "top": 0.38,
+          "left": 0.71,
+          "bottom": 0.76,
+          "right": 0.81
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 8
+    },
+    {
+      "id": "LOC-042",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "instructions": "框出车间地面上所有站立的工人。",
+      "vlm_locate_target": "工人",
+      "expected_present": true,
+      "expected_count": 3,
+      "gt_boxes": [
+        {
+          "top": 0.38,
+          "left": 0.13,
+          "bottom": 0.75,
+          "right": 0.24
+        },
+        {
+          "top": 0.34,
+          "left": 0.43,
+          "bottom": 0.67,
+          "right": 0.5
+        },
+        {
+          "top": 0.38,
+          "left": 0.71,
+          "bottom": 0.76,
+          "right": 0.81
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 8
+    },
+    {
+      "id": "LOC-043",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "instructions": "Locate all yellow safety hardhats worn by workers in this scene.",
+      "vlm_locate_target": "yellow safety hardhat",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.38,
+          "left": 0.14,
+          "bottom": 0.42,
+          "right": 0.19
+        },
+        {
+          "top": 0.34,
+          "left": 0.45,
+          "bottom": 0.37,
+          "right": 0.49
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6,
+      "notes": "Small multi-object PPE check"
+    },
+    {
+      "id": "LOC-044",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "instructions": "Locate only the workers wearing orange high-visibility safety vests.",
+      "vlm_locate_target": "worker in orange high-visibility vest",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.38,
+          "left": 0.13,
+          "bottom": 0.75,
+          "right": 0.24
+        },
+        {
+          "top": 0.34,
+          "left": 0.43,
+          "bottom": 0.67,
+          "right": 0.5
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-045",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg",
+      "instructions": "Locate all warehouse workers visible in the loading dock.",
+      "vlm_locate_target": "warehouse worker",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.46,
+          "left": 0.69,
+          "bottom": 0.7,
+          "right": 0.76
+        },
+        {
+          "top": 0.49,
+          "left": 0.79,
+          "bottom": 0.73,
+          "right": 0.86
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-046",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg",
+      "instructions": "框出装卸区中所有的仓库工人。",
+      "vlm_locate_target": "仓库工人",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.46,
+          "left": 0.69,
+          "bottom": 0.7,
+          "right": 0.76
+        },
+        {
+          "top": 0.49,
+          "left": 0.79,
+          "bottom": 0.73,
+          "right": 0.86
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-047",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg",
+      "instructions": "Locate every parked vehicle (vans, pickup truck, and sedan) in the factory lot.",
+      "vlm_locate_target": "parked vehicle",
+      "expected_present": true,
+      "expected_count": 4,
+      "gt_boxes": [
+        {
+          "top": 0.23,
+          "left": 0.22,
+          "bottom": 0.39,
+          "right": 0.34
+        },
+        {
+          "top": 0.24,
+          "left": 0.34,
+          "bottom": 0.4,
+          "right": 0.49
+        },
+        {
+          "top": 0.27,
+          "left": 0.52,
+          "bottom": 0.4,
+          "right": 0.68
+        },
+        {
+          "top": 0.28,
+          "left": 0.68,
+          "bottom": 0.37,
+          "right": 0.81
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 8
+    },
+    {
+      "id": "LOC-048",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg",
+      "instructions": "框出厂区停车场内所有停放的车辆。",
+      "vlm_locate_target": "车辆",
+      "expected_present": true,
+      "expected_count": 4,
+      "gt_boxes": [
+        {
+          "top": 0.23,
+          "left": 0.22,
+          "bottom": 0.39,
+          "right": 0.34
+        },
+        {
+          "top": 0.24,
+          "left": 0.34,
+          "bottom": 0.4,
+          "right": 0.49
+        },
+        {
+          "top": 0.27,
+          "left": 0.52,
+          "bottom": 0.4,
+          "right": 0.68
+        },
+        {
+          "top": 0.28,
+          "left": 0.68,
+          "bottom": 0.37,
+          "right": 0.81
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 8
+    },
+    {
+      "id": "LOC-049",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg",
+      "instructions": "Locate only the white delivery vans parked on the left side.",
+      "vlm_locate_target": "white delivery van",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.23,
+          "left": 0.22,
+          "bottom": 0.39,
+          "right": 0.34
+        },
+        {
+          "top": 0.24,
+          "left": 0.34,
+          "bottom": 0.4,
+          "right": 0.49
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-050",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_count_4_workers.png",
+      "instructions": "Locate all 4 worker icons standing in a row.",
+      "vlm_locate_target": "worker icon",
+      "expected_present": true,
+      "expected_count": 4,
+      "gt_boxes": [
+        {
+          "top": 0.4833,
+          "left": 0.0953,
+          "bottom": 0.7125,
+          "right": 0.2016
+        },
+        {
+          "top": 0.4833,
+          "left": 0.3297,
+          "bottom": 0.7125,
+          "right": 0.4359
+        },
+        {
+          "top": 0.4833,
+          "left": 0.5641,
+          "bottom": 0.7125,
+          "right": 0.6703
+        },
+        {
+          "top": 0.4917,
+          "left": 0.7984,
+          "bottom": 0.7125,
+          "right": 0.9047
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 8
+    },
+    {
+      "id": "LOC-051",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_count_4_workers.png",
+      "instructions": "Locate all yellow safety helmets in the image.",
+      "vlm_locate_target": "yellow helmet",
+      "expected_present": true,
+      "expected_count": 3,
+      "gt_boxes": [
+        {
+          "top": 0.4833,
+          "left": 0.1156,
+          "bottom": 0.5292,
+          "right": 0.1812
+        },
+        {
+          "top": 0.4833,
+          "left": 0.35,
+          "bottom": 0.5292,
+          "right": 0.4156
+        },
+        {
+          "top": 0.4833,
+          "left": 0.5844,
+          "bottom": 0.5292,
+          "right": 0.65
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-052",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_count_7_crates.png",
+      "instructions": "Locate every brown shipping box in the staging zone.",
+      "vlm_locate_target": "brown shipping box",
+      "expected_present": true,
+      "expected_count": 7,
+      "gt_boxes": [
+        {
+          "top": 0.1771,
+          "left": 0.0625,
+          "bottom": 0.4375,
+          "right": 0.25
+        },
+        {
+          "top": 0.1771,
+          "left": 0.2891,
+          "bottom": 0.4375,
+          "right": 0.4766
+        },
+        {
+          "top": 0.1771,
+          "left": 0.5156,
+          "bottom": 0.4375,
+          "right": 0.7031
+        },
+        {
+          "top": 0.1771,
+          "left": 0.7422,
+          "bottom": 0.4375,
+          "right": 0.9297
+        },
+        {
+          "top": 0.5521,
+          "left": 0.1484,
+          "bottom": 0.8229,
+          "right": 0.3359
+        },
+        {
+          "top": 0.5521,
+          "left": 0.4062,
+          "bottom": 0.8229,
+          "right": 0.5938
+        },
+        {
+          "top": 0.5521,
+          "left": 0.6641,
+          "bottom": 0.8229,
+          "right": 0.8516
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 10
+    },
+    {
+      "id": "LOC-053",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "zh",
+      "image": "systemone_ext/images/synth_count_7_crates.png",
+      "instructions": "框出画面中所有的棕色纸箱。",
+      "vlm_locate_target": "棕色纸箱",
+      "expected_present": true,
+      "expected_count": 7,
+      "gt_boxes": [
+        {
+          "top": 0.1771,
+          "left": 0.0625,
+          "bottom": 0.4375,
+          "right": 0.25
+        },
+        {
+          "top": 0.1771,
+          "left": 0.2891,
+          "bottom": 0.4375,
+          "right": 0.4766
+        },
+        {
+          "top": 0.1771,
+          "left": 0.5156,
+          "bottom": 0.4375,
+          "right": 0.7031
+        },
+        {
+          "top": 0.1771,
+          "left": 0.7422,
+          "bottom": 0.4375,
+          "right": 0.9297
+        },
+        {
+          "top": 0.5521,
+          "left": 0.1484,
+          "bottom": 0.8229,
+          "right": 0.3359
+        },
+        {
+          "top": 0.5521,
+          "left": 0.4062,
+          "bottom": 0.8229,
+          "right": 0.5938
+        },
+        {
+          "top": 0.5521,
+          "left": 0.6641,
+          "bottom": 0.8229,
+          "right": 0.8516
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 10
+    },
+    {
+      "id": "LOC-054",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_led_panel_2faults.png",
+      "instructions": "Locate only the RED fault indicator LEDs (CH2 and CH5) on the gateway panel.",
+      "vlm_locate_target": "red fault LED",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.4521,
+          "left": 0.2422,
+          "bottom": 0.5687,
+          "right": 0.3297
+        },
+        {
+          "top": 0.4521,
+          "left": 0.6687,
+          "bottom": 0.5687,
+          "right": 0.7562
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-055",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "zh",
+      "image": "systemone_ext/images/synth_led_panel_2faults.png",
+      "instructions": "只框出机架面板上亮红灯的故障指示灯（CH2 和 CH5）。",
+      "vlm_locate_target": "红色故障指示灯",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.4521,
+          "left": 0.2422,
+          "bottom": 0.5687,
+          "right": 0.3297
+        },
+        {
+          "top": 0.4521,
+          "left": 0.6687,
+          "bottom": 0.5687,
+          "right": 0.7562
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-056",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_led_panel_2faults.png",
+      "instructions": "Locate all 6 circular indicator LEDs (both green and red) on the rack panel.",
+      "vlm_locate_target": "indicator LED circle",
+      "expected_present": true,
+      "expected_count": 6,
+      "gt_boxes": [
+        {
+          "top": 0.4521,
+          "left": 0.1,
+          "bottom": 0.5687,
+          "right": 0.1875
+        },
+        {
+          "top": 0.4521,
+          "left": 0.2422,
+          "bottom": 0.5687,
+          "right": 0.3297
+        },
+        {
+          "top": 0.4521,
+          "left": 0.3844,
+          "bottom": 0.5687,
+          "right": 0.4719
+        },
+        {
+          "top": 0.4521,
+          "left": 0.5266,
+          "bottom": 0.5687,
+          "right": 0.6141
+        },
+        {
+          "top": 0.4521,
+          "left": 0.6687,
+          "bottom": 0.5687,
+          "right": 0.7562
+        },
+        {
+          "top": 0.4521,
+          "left": 0.8109,
+          "bottom": 0.5687,
+          "right": 0.8984
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 8
+    },
+    {
+      "id": "LOC-057",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_dual_gauges_35_88.png",
+      "instructions": "Locate both circular pressure gauges on the compressor manifold.",
+      "vlm_locate_target": "circular pressure gauge",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.2708,
+          "left": 0.0703,
+          "bottom": 0.8125,
+          "right": 0.4766
+        },
+        {
+          "top": 0.2708,
+          "left": 0.5234,
+          "bottom": 0.8125,
+          "right": 0.9297
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 4
+    },
+    {
+      "id": "LOC-058",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_zone_2intruders.png",
+      "instructions": "Locate only the intruders standing INSIDE the red DANGER ZONE box.",
+      "vlm_locate_target": "person inside red danger zone",
+      "expected_present": true,
+      "expected_count": 2,
+      "gt_boxes": [
+        {
+          "top": 0.4792,
+          "left": 0.3625,
+          "bottom": 0.6646,
+          "right": 0.45
+        },
+        {
+          "top": 0.4792,
+          "left": 0.55,
+          "bottom": 0.6646,
+          "right": 0.6375
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-059",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_zone_2intruders.png",
+      "instructions": "Locate every person silhouette in the entire image (both inside and outside the danger zone).",
+      "vlm_locate_target": "person silhouette",
+      "expected_present": true,
+      "expected_count": 4,
+      "gt_boxes": [
+        {
+          "top": 0.4729,
+          "left": 0.0891,
+          "bottom": 0.6646,
+          "right": 0.1766
+        },
+        {
+          "top": 0.4792,
+          "left": 0.3625,
+          "bottom": 0.6646,
+          "right": 0.45
+        },
+        {
+          "top": 0.4792,
+          "left": 0.55,
+          "bottom": 0.6646,
+          "right": 0.6375
+        },
+        {
+          "top": 0.4729,
+          "left": 0.8234,
+          "bottom": 0.6646,
+          "right": 0.9109
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 8
+    },
+    {
+      "id": "LOC-060",
+      "subgroup": "multi_boxes",
+      "primitive": "boxes",
+      "scale": "multi",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "perception/images/three-people.png",
+      "instructions": "Locate all person silhouettes standing against the grey background.",
+      "vlm_locate_target": "person silhouette",
+      "expected_present": true,
+      "expected_count": 3,
+      "gt_boxes": [
+        {
+          "top": 0.15,
+          "left": 0.13,
+          "bottom": 0.81,
+          "right": 0.32
+        },
+        {
+          "top": 0.15,
+          "left": 0.4,
+          "bottom": 0.81,
+          "right": 0.59
+        },
+        {
+          "top": 0.15,
+          "left": 0.67,
+          "bottom": 0.81,
+          "right": 0.86
+        }
+      ],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-061",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_cnc_bay_normal.jpg",
+      "instructions": "Locate any visible flames or fire in this CNC workshop.",
+      "vlm_locate_target": "fire or flames",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-062",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "fixtures/assets/cam_cnc_bay_normal.jpg",
+      "instructions": "框出画面中正在冒烟或起火的区域。",
+      "vlm_locate_target": "明火或浓烟",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-063",
+      "subgroup": "absent_negative",
+      "primitive": "boxes",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_cnc_bay_normal.jpg",
+      "instructions": "Locate all people or workers standing in this CNC shop floor.",
+      "vlm_locate_target": "person",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-064",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_coldroom_normal.jpg",
+      "instructions": "Locate any forklift or vehicle in this cold-storage corridor.",
+      "vlm_locate_target": "forklift",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-065",
+      "subgroup": "absent_negative",
+      "primitive": "boxes",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "fixtures/assets/cam_coldroom_normal.jpg",
+      "instructions": "框出冷库走廊里的所有人员。",
+      "vlm_locate_target": "人员",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-066",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_chiller_normal.jpg",
+      "instructions": "Locate any spraying water leak or puddle on the chiller room floor.",
+      "vlm_locate_target": "water leak",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-067",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_chiller_normal.jpg",
+      "instructions": "Locate any glowing red alarm strobe light.",
+      "vlm_locate_target": "red alarm light",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-068",
+      "subgroup": "absent_negative",
+      "primitive": "boxes",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_loading_normal.jpg",
+      "instructions": "Locate all forklifts or delivery trucks inside this loading bay.",
+      "vlm_locate_target": "forklift or truck",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-069",
+      "subgroup": "absent_negative",
+      "primitive": "boxes",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "zh",
+      "image": "fixtures/assets/cam_loading_normal.jpg",
+      "instructions": "框出装卸区中所有的工作人员。",
+      "vlm_locate_target": "工作人员",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-070",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "fixtures/assets/cam_warehouse_normal.jpg",
+      "instructions": "Locate any person walking in the warehouse aisle.",
+      "vlm_locate_target": "person",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-071",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_loading_forklift_2workers.jpg",
+      "instructions": "Locate any visible flames, fire, or dark smoke.",
+      "vlm_locate_target": "fire or smoke",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-072",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_ppe_3workers.jpg",
+      "instructions": "Locate any forklift or truck in the workshop.",
+      "vlm_locate_target": "forklift",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-073",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg",
+      "instructions": "Locate any person or pedestrian standing near the parked vehicles.",
+      "vlm_locate_target": "person",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-074",
+      "subgroup": "absent_negative",
+      "primitive": "boxes",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_factory_gate_4vehicles.jpg",
+      "instructions": "Locate any flames or smoke near the security gate.",
+      "vlm_locate_target": "fire or smoke",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5,
+      "max": 4
+    },
+    {
+      "id": "LOC-075",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_warehouse_blocked_exit.jpg",
+      "instructions": "Locate any person or worker standing in the corridor.",
+      "vlm_locate_target": "person",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-076",
+      "subgroup": "absent_negative",
+      "primitive": "boxes",
+      "scale": "absent",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_count_0_empty_bay.png",
+      "instructions": "Locate all workers or people standing in Aisle 04.",
+      "vlm_locate_target": "person",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5,
+      "max": 6
+    },
+    {
+      "id": "LOC-077",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "synthetic",
+      "lang": "zh",
+      "image": "systemone_ext/images/synth_count_0_empty_bay.png",
+      "instructions": "框出通道里的叉车或堆放的纸箱。",
+      "vlm_locate_target": "叉车或纸箱",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-078",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "perception/images/orange-circle-purple-square.png",
+      "instructions": "Locate the green triangle in this image.",
+      "vlm_locate_target": "green triangle",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    },
+    {
+      "id": "LOC-079",
+      "subgroup": "absent_negative",
+      "primitive": "boxes",
+      "scale": "absent",
+      "domain": "synthetic",
+      "lang": "en",
+      "image": "systemone_ext/images/synth_count_7_crates.png",
+      "instructions": "Locate any red emergency alarm light or person.",
+      "vlm_locate_target": "person or alarm light",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5,
+      "max": 4
+    },
+    {
+      "id": "LOC-080",
+      "subgroup": "absent_negative",
+      "primitive": "box",
+      "scale": "absent",
+      "domain": "real_cctv",
+      "lang": "en",
+      "image": "systemone_ext/images/cam_water_meter_00482_6.jpg",
+      "instructions": "Locate any worker wearing a hardhat.",
+      "vlm_locate_target": "worker",
+      "expected_present": false,
+      "expected_count": 0,
+      "gt_boxes": [],
+      "iou_threshold": 0.5
+    }
+  ]
+}
