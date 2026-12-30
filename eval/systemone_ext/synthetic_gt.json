@@ -1,0 +1,303 @@
+{
+  "synth_scale_small_estop.png": {
+    "width": 640,
+    "height": 480,
+    "estop_box": {
+      "top": 0.7188,
+      "left": 0.7891,
+      "bottom": 0.8854,
+      "right": 0.9141
+    },
+    "area_ratio": 0.0208
+  },
+  "synth_scale_medium_extinguisher.png": {
+    "width": 640,
+    "height": 480,
+    "extinguisher_box": {
+      "top": 0.3229,
+      "left": 0.4531,
+      "bottom": 0.7188,
+      "right": 0.5859
+    },
+    "area_ratio": 0.0526
+  },
+  "synth_count_0_empty_bay.png": {
+    "width": 640,
+    "height": 480,
+    "people_count": 0,
+    "fault_led_count": 0
+  },
+  "synth_count_4_workers.png": {
+    "width": 640,
+    "height": 480,
+    "people_count": 4,
+    "hardhat_count": 3,
+    "person_boxes": [
+      {
+        "top": 0.4833,
+        "left": 0.0953,
+        "bottom": 0.7125,
+        "right": 0.2016
+      },
+      {
+        "top": 0.4833,
+        "left": 0.3297,
+        "bottom": 0.7125,
+        "right": 0.4359
+      },
+      {
+        "top": 0.4833,
+        "left": 0.5641,
+        "bottom": 0.7125,
+        "right": 0.6703
+      },
+      {
+        "top": 0.4917,
+        "left": 0.7984,
+        "bottom": 0.7125,
+        "right": 0.9047
+      }
+    ],
+    "hardhat_boxes": [
+      {
+        "top": 0.4833,
+        "left": 0.1156,
+        "bottom": 0.5292,
+        "right": 0.1812
+      },
+      {
+        "top": 0.4833,
+        "left": 0.35,
+        "bottom": 0.5292,
+        "right": 0.4156
+      },
+      {
+        "top": 0.4833,
+        "left": 0.5844,
+        "bottom": 0.5292,
+        "right": 0.65
+      }
+    ],
+    "bareheaded_box": {
+      "top": 0.4917,
+      "left": 0.7984,
+      "bottom": 0.7125,
+      "right": 0.9047
+    }
+  },
+  "synth_count_7_crates.png": {
+    "width": 640,
+    "height": 480,
+    "crate_count": 7,
+    "crate_boxes": [
+      {
+        "top": 0.1771,
+        "left": 0.0625,
+        "bottom": 0.4375,
+        "right": 0.25
+      },
+      {
+        "top": 0.1771,
+        "left": 0.2891,
+        "bottom": 0.4375,
+        "right": 0.4766
+      },
+      {
+        "top": 0.1771,
+        "left": 0.5156,
+        "bottom": 0.4375,
+        "right": 0.7031
+      },
+      {
+        "top": 0.1771,
+        "left": 0.7422,
+        "bottom": 0.4375,
+        "right": 0.9297
+      },
+      {
+        "top": 0.5521,
+        "left": 0.1484,
+        "bottom": 0.8229,
+        "right": 0.3359
+      },
+      {
+        "top": 0.5521,
+        "left": 0.4062,
+        "bottom": 0.8229,
+        "right": 0.5938
+      },
+      {
+        "top": 0.5521,
+        "left": 0.6641,
+        "bottom": 0.8229,
+        "right": 0.8516
+      }
+    ]
+  },
+  "synth_led_panel_2faults.png": {
+    "width": 640,
+    "height": 480,
+    "total_leds": 6,
+    "red_led_count": 2,
+    "green_led_count": 4,
+    "red_led_boxes": [
+      {
+        "top": 0.4521,
+        "left": 0.2422,
+        "bottom": 0.5687,
+        "right": 0.3297
+      },
+      {
+        "top": 0.4521,
+        "left": 0.6687,
+        "bottom": 0.5687,
+        "right": 0.7562
+      }
+    ],
+    "all_led_boxes": [
+      {
+        "top": 0.4521,
+        "left": 0.1,
+        "bottom": 0.5687,
+        "right": 0.1875
+      },
+      {
+        "top": 0.4521,
+        "left": 0.2422,
+        "bottom": 0.5687,
+        "right": 0.3297
+      },
+      {
+        "top": 0.4521,
+        "left": 0.3844,
+        "bottom": 0.5687,
+        "right": 0.4719
+      },
+      {
+        "top": 0.4521,
+        "left": 0.5266,
+        "bottom": 0.5687,
+        "right": 0.6141
+      },
+      {
+        "top": 0.4521,
+        "left": 0.6687,
+        "bottom": 0.5687,
+        "right": 0.7562
+      },
+      {
+        "top": 0.4521,
+        "left": 0.8109,
+        "bottom": 0.5687,
+        "right": 0.8984
+      }
+    ]
+  },
+  "synth_meter_digital_38_4.png": {
+    "width": 640,
+    "height": 480,
+    "reading": 38.4,
+    "display_box": {
+      "top": 0.3438,
+      "left": 0.1719,
+      "bottom": 0.6771,
+      "right": 0.8281
+    }
+  },
+  "synth_meter_5digit_01482.png": {
+    "width": 640,
+    "height": 480,
+    "reading": 1482.0,
+    "dial_box": {
+      "top": 0.0625,
+      "left": 0.1719,
+      "bottom": 0.9375,
+      "right": 0.8281
+    },
+    "odometer_box": {
+      "top": 0.3854,
+      "left": 0.2891,
+      "bottom": 0.5521,
+      "right": 0.6953
+    }
+  },
+  "synth_dual_gauges_35_88.png": {
+    "width": 640,
+    "height": 480,
+    "gauge_count": 2,
+    "left_value": 35.0,
+    "right_value": 88.0,
+    "gauge_boxes": [
+      {
+        "top": 0.2708,
+        "left": 0.0703,
+        "bottom": 0.8125,
+        "right": 0.4766
+      },
+      {
+        "top": 0.2708,
+        "left": 0.5234,
+        "bottom": 0.8125,
+        "right": 0.9297
+      }
+    ],
+    "overpressure_box": {
+      "top": 0.2708,
+      "left": 0.5234,
+      "bottom": 0.8125,
+      "right": 0.9297
+    }
+  },
+  "synth_zone_2intruders.png": {
+    "width": 640,
+    "height": 480,
+    "zone_box": {
+      "top": 0.1562,
+      "left": 0.2734,
+      "bottom": 0.8854,
+      "right": 0.7266
+    },
+    "total_people": 4,
+    "intruder_count": 2,
+    "intruder_boxes": [
+      {
+        "top": 0.4792,
+        "left": 0.3625,
+        "bottom": 0.6646,
+        "right": 0.45
+      },
+      {
+        "top": 0.4792,
+        "left": 0.55,
+        "bottom": 0.6646,
+        "right": 0.6375
+      }
+    ],
+    "all_person_boxes": [
+      {
+        "top": 0.4729,
+        "left": 0.0891,
+        "bottom": 0.6646,
+        "right": 0.1766
+      },
+      {
+        "top": 0.4792,
+        "left": 0.3625,
+        "bottom": 0.6646,
+        "right": 0.45
+      },
+      {
+        "top": 0.4792,
+        "left": 0.55,
+        "bottom": 0.6646,
+        "right": 0.6375
+      },
+      {
+        "top": 0.4729,
+        "left": 0.8234,
+        "bottom": 0.6646,
+        "right": 0.9109
+      }
+    ]
+  }
+}

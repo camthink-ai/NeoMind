@@ -2784,8 +2784,12 @@ fn global_decision_batch_semaphore() -> &'static tokio::sync::Semaphore {
 fn summarize_decision_error(err: &neomind_core::decision::DecisionError) -> String {
     match err {
         neomind_core::decision::DecisionError::InvalidRequest(msg) => msg.clone(),
-        neomind_core::decision::DecisionError::UnsupportedModel(_) => {
-            "Decision model does not support this request".to_string()
+        neomind_core::decision::DecisionError::UnsupportedModel(msg) => {
+            if msg.to_ascii_lowercase().contains("image") {
+                "Decision model does not support image inputs".to_string()
+            } else {
+                "Decision model does not support this request".to_string()
+            }
         }
         neomind_core::decision::DecisionError::Timeout(ms) => {
             format!("Decision request timed out after {ms}ms")
@@ -2841,6 +2845,11 @@ pub async fn decision_handler(
         )));
     }
     let runtime = resolve_decision_runtime_with_fallback(req.backend_id.as_deref())?;
+    if !req.images.is_empty() && !runtime.capabilities().supports_vision {
+        return Err(ErrorResponse::bad_request(
+            "Decision model does not support image inputs".to_string(),
+        ));
+    }
     let runtime_model = runtime.model_name().to_string();
     let images = req
         .images

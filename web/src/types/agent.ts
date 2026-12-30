@@ -320,12 +320,14 @@ export interface AgentResource {
 /**
  * Request to create a new AI Agent - matches backend CreateAgentRequest
  */
-/** Structured (L0) field type: number | text | boolean | enum(values) */
+/** Structured (L0) field type: number | text | boolean | enum | score | bounded_int */
 export type OperatorFieldType =
   | { type: 'number' }
   | { type: 'text' }
   | { type: 'boolean' }
   | { type: 'enum'; values: string[] }
+  | { type: 'score'; values: string[] }
+  | { type: 'bounded_int'; values: [number, number] }
 
 /** One output field of a structured agent — published as ai:{agentId}:{name} */
 export interface OperatorField {
@@ -840,6 +842,7 @@ export interface OutputFieldV2 {
   name: string
   depends_on?: string[]
   description?: string
+  field_type?: OperatorFieldType
   write_targets?: DeviceMetricTarget[]
 }
 

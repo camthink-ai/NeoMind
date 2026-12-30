@@ -414,6 +414,24 @@ pub fn structured_system_addon_with_alert(fields: &[OutputField], alert_enabled:
                     lines.push_str(&format!(" (enum: one of {joined})"));
                 }
                 crate::model::OutputFieldType::Enum(_) => lines.push_str(" (string)"),
+                crate::model::OutputFieldType::Score(levels) if levels.len() >= 2 => {
+                    let zero_based = levels
+                        .first()
+                        .is_some_and(|s| s.trim_start().starts_with('0'));
+                    let base = if zero_based { 0 } else { 1 };
+                    let top = base + levels.len() - 1;
+                    let rubric = levels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, lbl)| format!("{}={}", base + i, lbl.trim()))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    lines.push_str(&format!(" (score {base}..{top}: {rubric})"));
+                }
+                crate::model::OutputFieldType::Score(_) => lines.push_str(" (number)"),
+                crate::model::OutputFieldType::BoundedInt([lo, hi]) => {
+                    lines.push_str(&format!(" (integer in {lo}..={hi})"));
+                }
             }
         }
         if let Some(d) = &f.description {

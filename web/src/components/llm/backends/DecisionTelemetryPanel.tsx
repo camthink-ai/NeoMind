@@ -191,11 +191,24 @@ export function DecisionTelemetryPanel({
           const applied = pStats?.applied ?? 0
           const pillarControlsDisabled = opsDisabled || globalDisabled
           const pillarLabel = t(labelKey)
+          const visionUnavailable =
+            key === 'vision_fastpath' && stats.runtime?.supports_vision === false
 
           return (
             <div key={key} className="space-y-1 py-0.5">
               <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span className="min-w-0 truncate text-foreground">{pillarLabel}</span>
+                <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+                  <span className="truncate">{pillarLabel}</span>
+                  {visionUnavailable && (
+                    <span
+                      data-testid="pillar-vision-unsupported-vision_fastpath"
+                      title={t('plugins:llm.pillarRequiresVisionHint')}
+                      className="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-nano text-muted-foreground"
+                    >
+                      {t('plugins:llm.pillarRequiresVision')}
+                    </span>
+                  )}
+                </span>
                 <div className="flex shrink-0 items-center gap-2 font-mono text-mini tabular-nums">
                   {pCfg?.mode &&
                     (canUpdatePolicy ? (

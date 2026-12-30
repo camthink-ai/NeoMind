@@ -1208,7 +1208,19 @@
       "targetDevicePlaceholder": "选择目标设备",
       "targetMetricPlaceholder": "指标名（默认同字段名）",
       "targetMetricDefaultPlaceholder": "默认: {{field}}",
-      "targetUnitPlaceholder": "单位"
+      "targetUnitPlaceholder": "单位",
+      "fieldType": "字段类型",
+      "typeAuto": "自动",
+      "typeBoolean": "布尔 (是/否)",
+      "typeEnum": "枚举 (单选)",
+      "typeScore": "评分量表 (Score)",
+      "typeBoundedInt": "范围整数 (0..127)",
+      "typeNumber": "数值",
+      "typeText": "文本",
+      "enumValuesPlaceholder": "逗号分隔候选值，如：正常, 告警, 故障",
+      "scoreLevelsPlaceholder": "逗号分隔从低到高评分等级，如：1: 正常, 2: 轻微, 3: 严重",
+      "rangeMin": "最小值",
+      "rangeMax": "最大值"
     },
     "flow": {
       "stepWhat": "1. 做什么与看什么",

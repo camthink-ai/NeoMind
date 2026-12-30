@@ -2530,6 +2530,12 @@ pub async fn test_agent_preview(
                             neomind_storage::OperatorFieldType::Enum(vals) => {
                                 Some(neomind_ai_agent::model::OutputFieldType::Enum(vals.clone()))
                             }
+                            neomind_storage::OperatorFieldType::Score(levels) => Some(
+                                neomind_ai_agent::model::OutputFieldType::Score(levels.clone()),
+                            ),
+                            neomind_storage::OperatorFieldType::BoundedInt(range) => {
+                                Some(neomind_ai_agent::model::OutputFieldType::BoundedInt(*range))
+                            }
                         };
                         OutputField {
                             name: f.name.clone(),

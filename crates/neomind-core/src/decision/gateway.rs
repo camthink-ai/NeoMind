@@ -24,7 +24,7 @@ use super::{
     DecisionRuntime, record_decision_skip,
 };
 
-/// Canonical 10 active System One pillars accepted by hot policy updates.
+/// Canonical active System One pillars accepted by hot policy updates.
 pub const CANONICAL_SYSONE_PILLARS: &[&str] = &[
     "alert_triage",
     "patrol_gate",
@@ -36,6 +36,7 @@ pub const CANONICAL_SYSONE_PILLARS: &[&str] = &[
     "confirm_intent",
     "im_agent_routing",
     "im_outreach_gate",
+    "vision_fastpath",
 ];
 
 /// Traffic priority lane for a System One decision call.
@@ -957,6 +958,12 @@ impl DecisionRuntime for DecisionGateway {
                 return Err(DecisionError::Unavailable("global_disabled".into()));
             }
         }
+        if !req.images.is_empty() && !self.inner.capabilities().supports_vision {
+            record_decision_skip(pillar, "vision_unsupported");
+            return Err(DecisionError::UnsupportedModel(
+                "decision runtime does not support image inputs".to_string(),
+            ));
+        }
 
         // Tier-3 short-TTL deterministic cache (never caches confirm_intent).
         let cache_ttl = Duration::from_millis(self.cfg.cache_ttl_ms);
@@ -1245,7 +1252,10 @@ mod tests {
         }
 
         fn capabilities(&self) -> DecisionCapabilities {
-            DecisionCapabilities::default()
+            DecisionCapabilities {
+                supports_vision: true,
+                ..DecisionCapabilities::default()
+            }
         }
 
         fn model_name(&self) -> &str {
@@ -1713,5 +1723,72 @@ mod tests {
         let cb = gw.circuit.lock();
         assert_eq!(cb.state, CircuitState::HalfOpen);
         assert!(cb.probe_in_flight);
+    }
+
+    #[tokio::test]
+    async fn text_only_runtime_rejects_image_requests_without_tripping_circuit_breaker() {
+        struct TextOnlyMock {
+            calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl DecisionRuntime for TextOnlyMock {
+            async fn decide(&self, _req: DecisionRequest) -> Result<DecisionResponse, DecisionError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(DecisionResponse {
+                    id: Some("r-text".into()),
+                    model: "text-only-2b".into(),
+                    answers: IndexMap::new(),
+                    usage: None,
+                    latency_ms: 1,
+                })
+            }
+            fn capabilities(&self) -> DecisionCapabilities {
+                DecisionCapabilities {
+                    supports_vision: false,
+                    ..DecisionCapabilities::default()
+                }
+            }
+            fn model_name(&self) -> &str {
+                "text-only-2b"
+            }
+        }
+
+        let inner = Arc::new(TextOnlyMock {
+            calls: AtomicUsize::new(0),
+        });
+        let gw = DecisionGateway::new(
+            inner.clone(),
+            GatewayConfig {
+                cb_failure_threshold: 2,
+                ..Default::default()
+            },
+        );
+
+        for _ in 0..4 {
+            let mut req = mk_req(
+                "check",
+                "img",
+                super::super::DecisionRequestMeta::p1("api_decision"),
+            );
+            req.images.push(super::super::DecisionImage {
+                mime_type: "image/jpeg".into(),
+                data: "AAAA".into(),
+            });
+            let err = gw
+                .decide(req)
+                .await
+                .expect_err("text-only runtime must reject image requests upfront");
+            assert!(
+                matches!(err, DecisionError::UnsupportedModel(_)),
+                "expected UnsupportedModel, got {err:?}"
+            );
+        }
+
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 0);
+        let snap = gw.stats_snapshot();
+        assert_eq!(snap.circuit_state, CircuitState::Closed);
+        assert_eq!(snap.consecutive_failures, 0);
+        assert_eq!(snap.trip_count, 0);
     }
 }

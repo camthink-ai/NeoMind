@@ -135,7 +135,7 @@ neomind agent create --name '冷库巡检' --prompt '判断冷库状态' \
   --output-schema '[{"name":"status","field_type":{"type":"enum","values":["正常","异常"]},"description":"整体状态"},{"name":"score","field_type":{"type":"number"},"unit":"分"}]'
 ```
 
-Field types: `number`, `text`, `boolean`, `{"type":"enum","values":[...]}`.
+Field types: `number`, `text`, `boolean`, `{"type":"enum","values":[...]}`, `{"type":"score","values":["1: normal","2: minor","3: severe"]}` (ordered rubric levels, lowest first), `{"type":"bounded_int","values":[0,20]}` (discrete integer `[min, max]`; spans `max - min <= 127` on non-OCR tasks accelerate via System One).
 On structured agents the fields come from the single inference. On free/
 focused agents the contract rides along: after the run, one extra step
 renders the conclusion into the schema. Field NAMES become data-source keys

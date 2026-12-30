@@ -1,16 +1,21 @@
-//! Optional System One (`/v1/systemone`) fast-path for pure enum/boolean
+//! Optional System One (`/v1/systemone`) fast-path for schema-constrained
 //! structured agents (`ToolPolicy::Disabled`).
 //!
-//! When a structured agent declares ONLY `Boolean` and/or `Enum` output fields
-//! (no free-text prose or numeric regressions) AND a System One decision
-//! runtime is installed and enabled, all declared fields are evaluated in a
-//! single batched `/v1/systemone` forward pass (~50-150 ms) with exact schema
-//! fidelity.
+//! Supported fast-path output field types (validated by 320-case T4 eval):
+//! - `Boolean` → `noul`
+//! - `Enum(values)` → `choice`
+//! - `Score(levels)` → `score` (with `0-indexed` wire-to-rubric mapping)
+//! - `BoundedInt([min, max])` → `number` (`step = 1`, `max - min <= 127` discrete
+//!   128-bin ceiling, non-OCR visual counting / small-range integers only)
+//!
+//! Plain `Number` (unbounded floats / decimals), `Text`, wide integer spans
+//! (`> 128` bins), and visual meter/gauge OCR tasks ALWAYS fall back cleanly to
+//! the main LLM/VLM.
 //!
 //! **Graceful degradation**: when NO decision model is installed, global System
 //! One is off, `patrol_gate` is off, `NEOMIND_SYSTEMONE_STRUCTURED_FASTPATH=off`,
-//! any field is `Text`/`Number`/untyped, evidence has missing/stale items, or
-//! System One returns low certainty / errors, this module returns `None` and
+//! any field is ineligible, evidence has missing/stale items, or System One
+//! returns low certainty / errors, this module returns `None` and
 //! [`super::SinglePassRunner`] seamlessly falls back to the main LLM/VLM.
 
 use std::time::Duration;
@@ -34,6 +39,10 @@ const INTERNAL_ALERT_KEY: &str = "__sysone_alert";
 const MIN_FASTPATH_CERTAINTY: f32 = 0.25;
 const MAX_FASTPATH_FIELDS: usize = 8;
 const MAX_ENUM_OPTIONS: usize = 12;
+const MAX_SCORE_LEVELS: usize = 10;
+/// Empirical `d1-2B` hard discrete-bin ceiling (`(hi - lo) / step <= 127` for `step = 1`).
+/// Ranges wider than 128 bins fall back to a coarse continuous head and must stay on LLM/VLM.
+const MAX_BOUNDED_INT_SPAN: i64 = 127;
 
 fn structured_fastpath_enabled_by_env() -> bool {
     if let Ok(raw) = std::env::var("NEOMIND_SYSTEMONE_STRUCTURED_FASTPATH") {
@@ -45,6 +54,55 @@ fn structured_fastpath_enabled_by_env() -> bool {
     DecisionPillarMode::from_env("patrol_gate", "NEOMIND_SYSTEMONE_PATROL_GATE").is_enforcing()
 }
 
+fn looks_like_visual_ocr_task(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const EN_TOKENS: &[&str] = &[
+        "ocr",
+        "water meter",
+        "electric meter",
+        "gas meter",
+        "meter reading",
+        "analog dial",
+        "dial reading",
+        "gauge reading",
+        "pressure gauge",
+        "digital display",
+        "lcd",
+        "read the number",
+        "read the value",
+        "read the digit",
+        "numeric reading",
+        "license plate",
+        "serial number",
+        "barcode",
+    ];
+    if EN_TOKENS.iter().any(|tok| lower.contains(tok)) {
+        return true;
+    }
+    const ZH_TOKENS: &[&str] = &[
+        "读数",
+        "表盘",
+        "水表",
+        "电表",
+        "燃气表",
+        "压力表",
+        "仪表读",
+        "屏幕数字",
+        "液晶显示",
+        "车牌",
+        "序列号",
+        "条码",
+    ];
+    ZH_TOKENS.iter().any(|tok| text.contains(tok))
+}
+
+fn evidence_has_vision(evidence: &EvidenceReport) -> bool {
+    evidence.items.iter().any(|i| {
+        matches!(i.detail, Some(EvidenceDetail::Vision { .. }))
+            || matches!(i.result_type, crate::model::InputModality::Image)
+    })
+}
+
 fn field_is_decision_eligible(field: &OutputField) -> bool {
     match &field.field_type {
         Some(OutputFieldType::Boolean) => true,
@@ -52,6 +110,17 @@ fn field_is_decision_eligible(field: &OutputField) -> bool {
             values.len() >= 2
                 && values.len() <= MAX_ENUM_OPTIONS
                 && values.iter().all(|v| !v.trim().is_empty())
+        }
+        Some(OutputFieldType::Score(levels)) => {
+            levels.len() >= 2
+                && levels.len() <= MAX_SCORE_LEVELS
+                && levels.iter().all(|v| !v.trim().is_empty())
+        }
+        Some(OutputFieldType::BoundedInt([lo, hi])) => {
+            *lo < *hi
+                && hi
+                    .checked_sub(*lo)
+                    .is_some_and(|span| span <= MAX_BOUNDED_INT_SPAN)
         }
         _ => false,
     }
@@ -109,8 +178,9 @@ fn evidence_fits_fastpath_caps(evidence: &EvidenceReport) -> bool {
 }
 
 /// Strict eligibility predicate: zero-tool, no `controlled_actions` (which require
-/// full `injection_guard` screening in the main LLM port), typed boolean/enum-only
-/// schema, fresh complete evidence, non-interactive (no caller input follow-up).
+/// full `injection_guard` screening in the main LLM port), typed boolean/enum/score/
+/// constrained-integer schema, no visual OCR numeric reading, fresh complete evidence,
+/// non-interactive (no caller input follow-up).
 ///
 /// Periodic/event/invoke runs carry prior execution journal summaries in
 /// `prior_turns`; those must NOT disable the fast-path on execution #2+.
@@ -148,11 +218,28 @@ pub fn is_structured_sysone_eligible(
     if evidence.items.is_empty() || evidence.items.len() > 12 || !evidence.missing_keys.is_empty() {
         return false;
     }
-    evidence
+    if !evidence
         .items
         .iter()
         .all(|item| matches!(item.quality, EvidenceQuality::Fresh))
-        && evidence_fits_fastpath_caps(evidence)
+        || !evidence_fits_fastpath_caps(evidence)
+    {
+        return false;
+    }
+    // Anti-OCR gate: visual meter/dial/display reading must stay on VLM/OCR.
+    if evidence_has_vision(evidence)
+        && spec.output.fields.iter().any(|f| {
+            matches!(f.field_type, Some(OutputFieldType::BoundedInt(_)))
+                && (looks_like_visual_ocr_task(&f.name)
+                    || f.description
+                        .as_deref()
+                        .is_some_and(looks_like_visual_ocr_task)
+                    || looks_like_visual_ocr_task(&spec.user_prompt))
+        })
+    {
+        return false;
+    }
+    true
 }
 
 fn looks_like_base64_blob(s: &str) -> bool {
@@ -353,6 +440,46 @@ fn build_structured_request(
                     },
                 );
             }
+            Some(OutputFieldType::Score(levels)) => {
+                let instructions = match desc {
+                    Some(d) => format!(
+                        "Rate {} ({d}) strictly from task_instruction and evidence_items.",
+                        field.name
+                    ),
+                    None => format!(
+                        "Rate {} on the ordered rubric strictly from task_instruction and evidence_items.",
+                        field.name
+                    ),
+                };
+                questions.insert(
+                    field.name.clone(),
+                    DecisionQuestion::Score {
+                        instructions,
+                        criteria: levels.iter().map(|l| l.trim().to_string()).collect(),
+                    },
+                );
+            }
+            Some(OutputFieldType::BoundedInt([lo, hi])) => {
+                let instructions = match desc {
+                    Some(d) => format!(
+                        "Estimate integer {} ({d}) within [{lo}, {hi}] strictly from task_instruction and evidence_items.",
+                        field.name
+                    ),
+                    None => format!(
+                        "Estimate integer {} within [{lo}, {hi}] strictly from task_instruction and evidence_items.",
+                        field.name
+                    ),
+                };
+                questions.insert(
+                    field.name.clone(),
+                    DecisionQuestion::Number {
+                        instructions,
+                        range: [*lo as f64, *hi as f64],
+                        step: Some(1.0),
+                        unit: None,
+                    },
+                );
+            }
             _ => {}
         }
     }
@@ -396,7 +523,37 @@ fn build_structured_request(
     ))
 }
 
-fn normalized_answer_certainty(ans: &DecisionAnswer) -> f32 {
+fn normalized_field_certainty(field: &OutputField, ans: &DecisionAnswer) -> f32 {
+    if let (
+        Some(OutputFieldType::BoundedInt([lo, hi])),
+        DecisionAnswer::Number {
+            number,
+            interval,
+            confidence,
+            ..
+        },
+    ) = (&field.field_type, ans)
+    {
+        if let Some(c) = confidence
+            && c.is_finite()
+        {
+            return c.clamp(0.0, 1.0);
+        }
+        if !number.is_finite() {
+            return 0.0;
+        }
+        // `llama.cpp` d1-2B `number` omits `confidence` and emits `[p10, p90]` `interval`.
+        // Normalize interval width against the declared discrete span `[lo, hi]`.
+        if let Some([a, b]) = interval
+            && a.is_finite()
+            && b.is_finite()
+            && b >= a
+        {
+            let span = ((*hi - *lo) as f64).max(1.0);
+            return (1.0 - ((b - a) / span).clamp(0.0, 1.0)) as f32;
+        }
+        return ans.certainty();
+    }
     if let DecisionAnswer::Choice {
         choices: None,
         probabilities,
@@ -417,6 +574,18 @@ fn normalized_answer_certainty(ans: &DecisionAnswer) -> f32 {
     ans.certainty()
 }
 
+/// Map 0-indexed `/v1/systemone` `score` (`0..N-1`) to the rubric's natural scale:
+/// `0..N-1` when the first rubric label starts with `"0"`, otherwise `1..N`.
+fn map_wire_score_to_rubric(raw_score: f32, levels: &[String]) -> f64 {
+    let max_idx = levels.len().saturating_sub(1) as f64;
+    let clamped_idx = (raw_score as f64).clamp(0.0, max_idx);
+    let zero_based = levels
+        .first()
+        .is_some_and(|s| s.trim_start().starts_with('0'));
+    let base = if zero_based { 0.0 } else { 1.0 };
+    ((base + clamped_idx) * 100.0).round() / 100.0
+}
+
 fn parse_structured_response(
     spec: &AgentSpec,
     resp: &DecisionResponse,
@@ -429,7 +598,7 @@ fn parse_structured_response(
 
     for field in &spec.output.fields {
         let ans = resp.answers.get(&field.name)?;
-        let cert = normalized_answer_certainty(ans);
+        let cert = normalized_field_certainty(field, ans);
         if !cert.is_finite() || cert < MIN_FASTPATH_CERTAINTY {
             return None;
         }
@@ -450,6 +619,20 @@ fn parse_structured_response(
                     serde_json::Value::String(matched.clone()),
                 );
                 summary_parts.push(format!("{}={}", field.name, matched));
+            }
+            (Some(OutputFieldType::Score(levels)), DecisionAnswer::Score { score, .. })
+                if score.is_finite() =>
+            {
+                let mapped = map_wire_score_to_rubric(*score, levels);
+                map.insert(field.name.clone(), serde_json::json!(mapped));
+                summary_parts.push(format!("{}={}", field.name, mapped));
+            }
+            (Some(OutputFieldType::BoundedInt([lo, hi])), DecisionAnswer::Number { number, .. })
+                if number.is_finite() =>
+            {
+                let rounded = number.clamp(*lo as f64, *hi as f64).round() as i64;
+                map.insert(field.name.clone(), serde_json::json!(rounded));
+                summary_parts.push(format!("{}={}", field.name, rounded));
             }
             _ => return None,
         }
@@ -921,5 +1104,158 @@ mod tests {
             value: serde_json::Value::Object(wide_map),
         });
         assert!(!is_structured_sysone_eligible(&spec, &wide_ev, &[]));
+    }
+
+    #[tokio::test]
+    async fn evaluates_score_0indexed_and_bounded_int_with_interval_certainty() {
+        let spec = base_spec(vec![
+            OutputField {
+                name: "risk_score".into(),
+                depends_on: vec!["temp".into()],
+                description: Some("1=Nominal to 5=Critical".into()),
+                field_type: Some(OutputFieldType::Score(vec![
+                    "Nominal".into(),
+                    "Minor".into(),
+                    "Moderate".into(),
+                    "High".into(),
+                    "Critical".into(),
+                ])),
+                write_targets: vec![],
+            },
+            OutputField {
+                name: "worker_count".into(),
+                depends_on: vec!["temp".into()],
+                description: Some("Visible workers".into()),
+                field_type: Some(OutputFieldType::BoundedInt([0, 15])),
+                write_targets: vec![],
+            },
+            OutputField {
+                name: "is_alert".into(),
+                depends_on: vec!["temp".into()],
+                description: Some("Alert flag".into()),
+                field_type: Some(OutputFieldType::Boolean),
+                write_targets: vec![],
+            },
+        ]);
+        let mut answers = IndexMap::new();
+        // Real d1-2b returns 0-indexed score 3.0 -> maps to 4.0 on 1..5 rubric
+        answers.insert(
+            "risk_score".into(),
+            DecisionAnswer::Score {
+                score: 3.0,
+                probabilities: IndexMap::from([
+                    ("0".into(), 0.02),
+                    ("1".into(), 0.03),
+                    ("2".into(), 0.05),
+                    ("3".into(), 0.85),
+                    ("4".into(), 0.05),
+                ]),
+                legend: IndexMap::new(),
+                confidence: Some(0.85),
+            },
+        );
+        // Real d1-2b returns number with confidence=None and tight [p10, p90] interval
+        answers.insert(
+            "worker_count".into(),
+            DecisionAnswer::Number {
+                number: 3.0,
+                interval: Some([3.0, 4.0]),
+                unit: None,
+                confidence: None,
+            },
+        );
+        answers.insert("is_alert".into(), DecisionAnswer::Noul { noul: 0.92 });
+        let rt: Arc<dyn DecisionRuntime> = Arc::new(MockDecision {
+            answers,
+            vision: false,
+        });
+        let resolver: DecisionRuntimeResolver = Arc::new(move || Some(rt.clone()));
+        let out = try_structured_sysone(&spec, &fresh_evidence(), &[], Some(&resolver), true)
+            .await
+            .expect("Score + BoundedInt fast-path should succeed");
+        let sr = out.structured_result.expect("structured_result");
+        assert_eq!(sr["risk_score"], 4.0);
+        assert_eq!(sr["worker_count"], 3);
+        assert_eq!(sr["is_alert"], true);
+        assert!(out.alert_criteria_met);
+    }
+
+    #[test]
+    fn score_respects_zero_based_rubric_prefix() {
+        let zero_rubric = vec!["0: None".into(), "1: Mild".into(), "2: Severe".into()];
+        assert_eq!(map_wire_score_to_rubric(2.0, &zero_rubric), 2.0);
+        let one_rubric = vec!["1: Nominal".into(), "2: Warn".into(), "3: Critical".into()];
+        assert_eq!(map_wire_score_to_rubric(2.0, &one_rubric), 3.0);
+    }
+
+    #[test]
+    fn rejects_wide_bounded_int_unbounded_number_and_visual_ocr_to_llm() {
+        // Plain unbounded Number stays ineligible (safe default for floats/decimals)
+        let plain_num = base_spec(vec![OutputField {
+            name: "temperature_c".into(),
+            depends_on: vec![],
+            description: Some("Exact temperature".into()),
+            field_type: Some(OutputFieldType::Number),
+            write_targets: vec![],
+        }]);
+        assert!(!is_structured_sysone_eligible(
+            &plain_num,
+            &fresh_evidence(),
+            &[]
+        ));
+
+        // Span > 127 (> 128 discrete bins) must fall back to LLM
+        let wide_int = base_spec(vec![OutputField {
+            name: "rpm".into(),
+            depends_on: vec![],
+            description: Some("Motor RPM".into()),
+            field_type: Some(OutputFieldType::BoundedInt([0, 200])),
+            write_targets: vec![],
+        }]);
+        assert!(!is_structured_sysone_eligible(
+            &wide_int,
+            &fresh_evidence(),
+            &[]
+        ));
+
+        // Vision evidence + OCR prompt on BoundedInt([0, 100]) must fall back to VLM
+        let mut ocr_spec = base_spec(vec![OutputField {
+            name: "meter_reading".into(),
+            depends_on: vec!["cam".into()],
+            description: Some("Read pressure gauge dial reading".into()),
+            field_type: Some(OutputFieldType::BoundedInt([0, 100])),
+            write_targets: vec![],
+        }]);
+        ocr_spec.user_prompt = "Read the analog dial reading on the pressure gauge.".into();
+        let vision_ev = EvidenceReport {
+            items: vec![EvidenceItem {
+                key: "cam".into(),
+                source_id: "device:cam-1:image".into(),
+                result_type: InputModality::Image,
+                observed_at: Some(1000),
+                valid_window: None,
+                fetched_at: 1000,
+                quality: EvidenceQuality::Fresh,
+                detail: Some(EvidenceDetail::Vision {
+                    image_source_field: "image".into(),
+                    vision_path: "data:image/png;base64,AAAA".into(),
+                }),
+                binding_proof: "ok".into(),
+            }],
+            missing_keys: vec![],
+            skip_reason: None,
+        };
+        assert!(!is_structured_sysone_eligible(&ocr_spec, &vision_ev, &[]));
+
+        // Vision evidence + visual counting (non-OCR) on BoundedInt([0, 15]) MUST be eligible!
+        let mut count_spec = base_spec(vec![OutputField {
+            name: "worker_count".into(),
+            depends_on: vec!["cam".into()],
+            description: Some("Number of workers visible".into()),
+            field_type: Some(OutputFieldType::BoundedInt([0, 15])),
+            write_targets: vec![],
+        }]);
+        count_spec.user_prompt = "Count total workers visible in the workshop bay.".into();
+        assert!(is_structured_sysone_eligible(&count_spec, &vision_ev, &[]));
     }
 }

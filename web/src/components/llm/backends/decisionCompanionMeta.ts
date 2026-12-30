@@ -18,6 +18,7 @@ export const SYSONE_PILLAR_META: ReadonlyArray<SysOnePillarMeta> = [
   { key: 'confirm_intent', labelKey: 'plugins:llm.pillarConfirmIntent', minThreshold: 0.7, maxThreshold: 0.99 },
   { key: 'im_agent_routing', labelKey: 'plugins:llm.pillarImAgentRouting', minThreshold: 0.3, maxThreshold: 0.95 },
   { key: 'im_outreach_gate', labelKey: 'plugins:llm.pillarImOutreachGate', minThreshold: 0.35, maxThreshold: 0.95 },
+  { key: 'vision_fastpath', labelKey: 'plugins:llm.pillarVisionFastpath', minThreshold: 0.1, maxThreshold: 0.95 },
 ]
 
 export const PILLAR_BOUNDS_BY_KEY: Record<string, { min: number; max: number }> = Object.fromEntries(

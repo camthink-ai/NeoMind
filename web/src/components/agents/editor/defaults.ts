@@ -263,42 +263,83 @@ function legacyResourcesToInput(resources?: AgentResource[] | null): InputContra
   return { requirements }
 }
 
+function normalizeFieldType(
+  ft?: OperatorField['field_type'] | null,
+): OperatorField['field_type'] | undefined {
+  if (!ft || typeof ft !== 'object' || typeof ft.type !== 'string') return undefined
+  switch (ft.type) {
+    case 'number':
+    case 'text':
+    case 'boolean':
+      return { type: ft.type }
+    case 'enum':
+      return {
+        type: 'enum',
+        values: Array.isArray(ft.values) ? ft.values.map((v) => String(v)) : [],
+      }
+    case 'score':
+      return {
+        type: 'score',
+        values: Array.isArray(ft.values) ? ft.values.map((v) => String(v)) : [],
+      }
+    case 'bounded_int':
+      if (Array.isArray(ft.values) && ft.values.length === 2) {
+        const lo = Number(ft.values[0])
+        const hi = Number(ft.values[1])
+        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+          return { type: 'bounded_int', values: [Math.trunc(lo), Math.trunc(hi)] }
+        }
+      }
+      return undefined
+    default:
+      return undefined
+  }
+}
+
 function normalizeOutput(
   output?: OutputContract | null,
   legacySchema?: OperatorField[] | null,
 ): OutputContract {
   if (output && typeof output === 'object' && Array.isArray(output.fields)) {
     return {
-      fields: output.fields.map((f) => ({
-        name: typeof f?.name === 'string' ? f.name : '',
-        description: f?.description,
-        depends_on: Array.isArray(f?.depends_on) ? [...f.depends_on] : [],
-        ...(Array.isArray(f?.write_targets) && f.write_targets.length > 0
-          ? {
-              write_targets: f.write_targets.map((wt) => ({
-                target:
-                  wt?.target?.kind === 'trigger_device'
-                    ? { kind: 'trigger_device' as const }
-                    : {
-                        kind: 'device' as const,
-                        device_id: wt?.target?.kind === 'device' ? wt.target.device_id : '',
-                      },
-                ...(wt?.metric !== undefined ? { metric: wt.metric } : {}),
-                ...(wt?.unit !== undefined ? { unit: wt.unit } : {}),
-              })),
-            }
-          : {}),
-      })),
+      fields: output.fields.map((f) => {
+        const fieldType = normalizeFieldType(f?.field_type)
+        return {
+          name: typeof f?.name === 'string' ? f.name : '',
+          description: f?.description,
+          depends_on: Array.isArray(f?.depends_on) ? [...f.depends_on] : [],
+          ...(fieldType ? { field_type: fieldType } : {}),
+          ...(Array.isArray(f?.write_targets) && f.write_targets.length > 0
+            ? {
+                write_targets: f.write_targets.map((wt) => ({
+                  target:
+                    wt?.target?.kind === 'trigger_device'
+                      ? { kind: 'trigger_device' as const }
+                      : {
+                          kind: 'device' as const,
+                          device_id: wt?.target?.kind === 'device' ? wt.target.device_id : '',
+                        },
+                  ...(wt?.metric !== undefined ? { metric: wt.metric } : {}),
+                  ...(wt?.unit !== undefined ? { unit: wt.unit } : {}),
+                })),
+              }
+            : {}),
+        }
+      }),
       publish: Boolean(output.publish),
     }
   }
   if (Array.isArray(legacySchema) && legacySchema.length > 0) {
     return {
-      fields: legacySchema.map((f) => ({
-        name: f.name,
-        description: f.description,
-        depends_on: [],
-      })),
+      fields: legacySchema.map((f) => {
+        const fieldType = normalizeFieldType(f?.field_type)
+        return {
+          name: f.name,
+          description: f.description,
+          depends_on: [],
+          ...(fieldType ? { field_type: fieldType } : {}),
+        }
+      }),
       publish: true,
     }
   }
