@@ -847,7 +847,18 @@ async fn live_intent_pillars_confirm_and_im_router_e2e() {
     );
     assert_eq!(ok_v.action, SemanticConfirmAction::ConfirmAll);
     assert!(ts.pending_bulk_delete.is_none());
-    assert_eq!(ts.semantic_bulk_confirm_turn, Some((3, "rule".to_string())));
+    assert_eq!(
+        ts.semantic_bulk_confirm_turn,
+        Some((
+            3,
+            "rule".to_string(),
+            Some(
+                ["test-rule-a".to_string(), "test-rule-b".to_string()]
+                    .into_iter()
+                    .collect()
+            )
+        ))
+    );
     assert_eq!(ts.pending_cleared_bulk_events.len(), 1);
     assert_eq!(ts.pending_cleared_bulk_events[0].1, "confirmed");
 

@@ -5,21 +5,22 @@ import { useToast } from '@/hooks/use-toast'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 import { extractErrorMessage } from '@/lib/notify'
 import { api } from '@/lib/api'
+import type { DecisionCapabilities, ThinkingEffort } from '@/types/llm-backend'
 import type {
-  DecisionCapabilities,
-  ReasoningCapabilities,
-  ThinkingEffort,
-} from '@/types/llm-backend'
-import {
-  formatSamplingDecimal,
-  formatSamplingInt,
-  parseFiniteOr,
-  type DetectedCapabilities,
-  type LlamaCppServerInfo,
-  type MultimodalOverrideState,
-  type OllamaModelItem,
-  type ThinkingEffortState,
+  DetectedCapabilities,
+  LlamaCppServerInfo,
+  MultimodalOverrideState,
+  OllamaModelItem,
+  ThinkingEffortState,
 } from './types'
+import {
+  buildLocalLlmSubmitPayload,
+  createDefaultCapabilities,
+  defaultLocalEndpoint,
+  hydrateEditingInstance,
+  mergeLlamacppProbeCapabilities,
+  mergeOllamaModelCapabilities,
+} from './localLlmDialogHelpers'
 
 interface UseLocalLlmDialogStateParams {
   open: boolean
@@ -52,9 +53,7 @@ export function useLocalLlmDialogState({
   const [name, setName] = useState('')
   const [nameDirty, setNameDirty] = useState(false)
   const [nameError, setNameError] = useState<string | null>(null)
-  const [endpoint, setEndpoint] = useState(
-    isOllama ? 'http://localhost:11434' : 'http://127.0.0.1:8080'
-  )
+  const [endpoint, setEndpoint] = useState(defaultLocalEndpoint(isOllama))
 
   const [ollamaModels, setOllamaModels] = useState<OllamaModelItem[]>([])
   const [selectedModel, setSelectedModel] = useState('')
@@ -71,13 +70,9 @@ export function useLocalLlmDialogState({
   const [topK, setTopK] = useState('20')
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
-  const [detectedCapabilities, setDetectedCapabilities] = useState<DetectedCapabilities>({
-    supports_streaming: true,
-    supports_multimodal: false,
-    supports_thinking: true,
-    supports_tools: true,
-    max_context: isOllama ? 8192 : 4096,
-  })
+  const [detectedCapabilities, setDetectedCapabilities] = useState<DetectedCapabilities>(
+    createDefaultCapabilities(isOllama),
+  )
   const [capabilitiesProbed, setCapabilitiesProbed] = useState(false)
   const [overrideState, setOverrideState] = useState<MultimodalOverrideState>({
     override: null,
@@ -120,69 +115,31 @@ export function useLocalLlmDialogState({
           const match = list.find((m) => m.name === currentName)
           if (match) {
             setCapabilitiesProbed(true)
-            setDetectedCapabilities((prev) => ({
-              ...prev,
-              supports_streaming: true,
-              supports_multimodal: match.supports_multimodal,
-              supports_thinking: match.supports_thinking,
-              supports_tools: match.supports_tools,
-              max_context: match.max_context,
-              reasoning: match.reasoning ?? prev.reasoning,
-            }))
+            setDetectedCapabilities((prev) => mergeOllamaModelCapabilities(prev, match))
           } else {
             setCapabilitiesProbed(false)
-            if (!isEditing) {
-              setDetectedCapabilities({
-                supports_streaming: true,
-                supports_multimodal: false,
-                supports_thinking: true,
-                supports_tools: true,
-                decision: null,
-                max_context: 8192,
-              })
-            }
+            if (!isEditing) setDetectedCapabilities(createDefaultCapabilities(true))
           }
         } else if (list.length > 0 && !selectedModelRef.current) {
           const first = list[0]
           setSelectedModel(first.name)
           selectedModelRef.current = first.name
           setCapabilitiesProbed(true)
-          setDetectedCapabilities((prev) => ({
-            ...prev,
-            supports_streaming: true,
-            supports_multimodal: first.supports_multimodal,
-            supports_thinking: first.supports_thinking,
-            supports_tools: first.supports_tools,
-            max_context: first.max_context,
-            reasoning: first.reasoning ?? prev.reasoning,
-          }))
-          if (allowAutoName) {
-            setName((cur) => cur || first.name)
-          }
+          setDetectedCapabilities((prev) => mergeOllamaModelCapabilities(prev, first))
+          if (allowAutoName) setName((cur) => cur || first.name)
         }
       } catch (err) {
         if (reqId !== fetchSeqRef.current) return
         setOllamaConnected(false)
         setOllamaModels([])
         setCapabilitiesProbed(false)
-        if (!isEditing) {
-          setDetectedCapabilities({
-            supports_streaming: true,
-            supports_multimodal: false,
-            supports_thinking: true,
-            supports_tools: true,
-            decision: null,
-            max_context: 8192,
-          })
-        }
+        if (!isEditing) setDetectedCapabilities(createDefaultCapabilities(true))
         handleErrorRef.current(err as Error, { operation: 'Fetch Ollama models', showToast: false })
       } finally {
-        if (reqId === fetchSeqRef.current) {
-          setLoadingModels(false)
-        }
+        if (reqId === fetchSeqRef.current) setLoadingModels(false)
       }
     },
-    [isEditing]
+    [isEditing],
   )
 
   const fetchLlamacppServerInfo = useCallback(
@@ -190,76 +147,46 @@ export function useLocalLlmDialogState({
       const reqId = ++fetchSeqRef.current
       setLoadingLlamacppInfo(true)
       setLlamacppProbeFailed(false)
+      const resetAfterFailedProbe = () => {
+        setLlamacppServerInfo(null)
+        setLlamacppProbeFailed(true)
+        setCapabilitiesProbed(false)
+        if (!isEditing) {
+          setDetectedCapabilities(createDefaultCapabilities(false))
+        } else if ((targetEndpoint ?? '').trim() !== initialEndpointRef.current.trim()) {
+          setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
+        }
+      }
       try {
         const cleanKey =
           targetApiKey && targetApiKey !== API_KEY_MASK ? targetApiKey.trim() : undefined
         const response = (await api.listLlamaCppServerInfo(
           targetEndpoint,
-          cleanKey || undefined
+          cleanKey || undefined,
         )) as LlamaCppServerInfo
         if (reqId !== fetchSeqRef.current) return
         if (response.status === 'ok') {
           setLlamacppServerInfo(response)
           setCapabilitiesProbed(true)
-          setDetectedCapabilities((prev) => ({
-            ...prev,
-            supports_streaming:
-              response.capabilities.supports_streaming ??
-              !response.capabilities.decision?.decision_only,
-            supports_multimodal: response.capabilities.supports_multimodal,
-            supports_thinking: response.capabilities.supports_thinking,
-            supports_tools: response.capabilities.supports_tools,
-            decision: response.capabilities.decision ?? null,
-            max_context: response.capabilities.max_context,
-          }))
+          setDetectedCapabilities((prev) => mergeLlamacppProbeCapabilities(prev, response))
           if (allowAutoName && response.server?.model_name) {
             setName((cur) => cur || response.server.model_name!)
           }
         } else {
-          setLlamacppServerInfo(null)
-          setLlamacppProbeFailed(true)
-          setCapabilitiesProbed(false)
-          if (!isEditing) {
-            setDetectedCapabilities({
-              supports_streaming: true,
-              supports_multimodal: false,
-              supports_thinking: true,
-              supports_tools: true,
-              decision: null,
-              max_context: 4096,
-            })
-          } else if ((targetEndpoint ?? '').trim() !== initialEndpointRef.current.trim()) {
-            setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
-          }
+          resetAfterFailedProbe()
         }
       } catch (err) {
         if (reqId !== fetchSeqRef.current) return
-        setLlamacppServerInfo(null)
-        setLlamacppProbeFailed(true)
-        setCapabilitiesProbed(false)
-        if (!isEditing) {
-          setDetectedCapabilities({
-            supports_streaming: true,
-            supports_multimodal: false,
-            supports_thinking: true,
-            supports_tools: true,
-            decision: null,
-            max_context: 4096,
-          })
-        } else if ((targetEndpoint ?? '').trim() !== initialEndpointRef.current.trim()) {
-          setDetectedCapabilities((prev) => ({ ...prev, decision: null }))
-        }
+        resetAfterFailedProbe()
         handleErrorRef.current(err as Error, {
           operation: 'Fetch llama.cpp server info',
           showToast: false,
         })
       } finally {
-        if (reqId === fetchSeqRef.current) {
-          setLoadingLlamacppInfo(false)
-        }
+        if (reqId === fetchSeqRef.current) setLoadingLlamacppInfo(false)
       }
     },
-    [isEditing]
+    [isEditing],
   )
 
   useEffect(() => {
@@ -282,92 +209,37 @@ export function useLocalLlmDialogState({
     setSubmitError(null)
     setNameError(null)
     setAdvancedOpen(false)
+    setLlamacppServerInfo(null)
+    setLlamacppProbeFailed(false)
+    setOllamaConnected(null)
+    // Start unprobed until the live probe succeeds so saving without a live probe
+    // omits `capabilities` and lets the backend preserve saved fields or run fresh
+    // `/api/show` / model-name inference without stale frontend clobbering.
+    setCapabilitiesProbed(false)
 
     if (editingInstance) {
-      const cfg = (editingInstance.config || {}) as Record<string, unknown>
-      const ep =
-        typeof cfg.endpoint === 'string' && cfg.endpoint
-          ? cfg.endpoint
-          : isOllama
-            ? 'http://localhost:11434'
-            : 'http://127.0.0.1:8080'
-      const savedModel = typeof cfg.model === 'string' ? cfg.model : ''
-      const configuredKey = Boolean(
-        (editingInstance as { api_key_configured?: boolean }).api_key_configured
-      )
-      const savedKey = configuredKey
-        ? API_KEY_MASK
-        : typeof cfg.api_key === 'string'
-          ? cfg.api_key
-          : ''
-
-      initialEndpointRef.current = ep
+      const hydrated = hydrateEditingInstance(editingInstance, isOllama)
+      initialEndpointRef.current = hydrated.endpoint
+      initialDecisionRef.current = hydrated.initialDecision
       setName(editingInstance.name)
       setNameDirty(true)
-      setEndpoint(ep)
-      setSelectedModel(savedModel)
-      setApiKey(savedKey)
-      setTemperature(formatSamplingDecimal(cfg.temperature, '0.7'))
-      setTopP(formatSamplingDecimal(cfg.top_p, '0.9'))
-      setTopK(formatSamplingInt(cfg.top_k, '20'))
-      setLlamacppServerInfo(null)
-      setLlamacppProbeFailed(false)
-      setOllamaConnected(null)
-
-      // Start unprobed until the live probe succeeds so saving without a live probe
-      // omits `capabilities` and lets the backend preserve saved fields or run fresh
-      // `/api/show` / model-name inference without stale frontend clobbering.
-      setCapabilitiesProbed(false)
-      const caps = (editingInstance as { capabilities?: Record<string, unknown> }).capabilities
-      if (caps) {
-        const savedDecision = (caps.decision as DecisionCapabilities | null | undefined) ?? null
-        initialDecisionRef.current = savedDecision
-        setDetectedCapabilities({
-          supports_streaming:
-            caps.supports_streaming !== undefined
-              ? Boolean(caps.supports_streaming)
-              : !savedDecision?.decision_only,
-          supports_multimodal: Boolean(caps.supports_multimodal),
-          supports_thinking: Boolean(caps.supports_thinking),
-          supports_tools: caps.supports_tools !== undefined ? Boolean(caps.supports_tools) : true,
-          decision: savedDecision,
-          max_context:
-            typeof caps.max_context === 'number' ? caps.max_context : isOllama ? 8192 : 4096,
-          reasoning: caps.reasoning as ReasoningCapabilities | undefined,
-        })
-        setOverrideState({
-          override: (caps.multimodal_user_override as boolean | null | undefined) ?? null,
-          effective: Boolean(caps.supports_multimodal),
-          source: (caps.multimodal_source as string | null | undefined) ?? null,
-          pending: false,
-        })
-      } else {
-        initialDecisionRef.current = null
-        setDetectedCapabilities({
-          supports_streaming: true,
-          supports_multimodal: false,
-          supports_thinking: true,
-          supports_tools: true,
-          decision: null,
-          max_context: isOllama ? 8192 : 4096,
-        })
-        setOverrideState({ override: null, effective: false, source: null, pending: false })
-      }
-
-      const savedEffort = cfg.thinking_effort as ThinkingEffort | undefined
-      const savedEnabled = cfg.thinking_enabled
-      setThinkingState({
-        effort: savedEffort ?? (savedEnabled === false ? 'none' : 'high'),
-        pending: false,
-      })
+      setEndpoint(hydrated.endpoint)
+      setSelectedModel(hydrated.savedModel)
+      setApiKey(hydrated.savedKey)
+      setTemperature(hydrated.temperature)
+      setTopP(hydrated.topP)
+      setTopK(hydrated.topK)
+      setDetectedCapabilities(hydrated.detectedCapabilities)
+      setOverrideState(hydrated.overrideState)
+      setThinkingState(hydrated.thinkingState)
 
       if (isOllama) {
-        void fetchOllamaModels(ep, savedModel, false)
+        void fetchOllamaModels(hydrated.endpoint, hydrated.savedModel, false)
       } else {
-        void fetchLlamacppServerInfo(ep, savedKey, false)
+        void fetchLlamacppServerInfo(hydrated.endpoint, hydrated.savedKey, false)
       }
     } else {
-      const defEp = isOllama ? 'http://localhost:11434' : 'http://127.0.0.1:8080'
+      const defEp = defaultLocalEndpoint(isOllama)
       initialEndpointRef.current = defEp
       initialDecisionRef.current = null
       setName('')
@@ -375,22 +247,11 @@ export function useLocalLlmDialogState({
       setEndpoint(defEp)
       setSelectedModel('')
       setOllamaModels([])
-      setOllamaConnected(null)
-      setLlamacppServerInfo(null)
-      setLlamacppProbeFailed(false)
       setApiKey('')
       setTemperature('0.7')
       setTopP('0.9')
       setTopK('20')
-      setCapabilitiesProbed(false)
-      setDetectedCapabilities({
-        supports_streaming: true,
-        supports_multimodal: false,
-        supports_thinking: true,
-        supports_tools: true,
-        decision: null,
-        max_context: isOllama ? 8192 : 4096,
-      })
+      setDetectedCapabilities(createDefaultCapabilities(isOllama))
       setOverrideState({ override: null, effective: false, source: null, pending: false })
       setThinkingState({ effort: 'high', pending: false })
 
@@ -411,14 +272,7 @@ export function useLocalLlmDialogState({
     setLlamacppServerInfo(null)
     setLlamacppProbeFailed(false)
     if (!isEditing) {
-      setDetectedCapabilities({
-        supports_streaming: true,
-        supports_multimodal: false,
-        supports_thinking: true,
-        supports_tools: true,
-        decision: null,
-        max_context: isOllama ? 8192 : 4096,
-      })
+      setDetectedCapabilities(createDefaultCapabilities(isOllama))
     } else {
       const nextMatchesInitial = nextEndpoint.trim() === initialEndpointRef.current.trim()
       setDetectedCapabilities((prev) => ({
@@ -430,9 +284,7 @@ export function useLocalLlmDialogState({
 
   const applyOllamaModelSelection = (modelName: string, autoFillName: boolean) => {
     setSelectedModel(modelName)
-    if (autoFillName && !isEditing && !nameDirty) {
-      setName(modelName)
-    }
+    if (autoFillName && !isEditing && !nameDirty) setName(modelName)
     const found = ollamaModels.find((m) => m.name === modelName)
     if (found) {
       setCapabilitiesProbed(true)
@@ -451,29 +303,14 @@ export function useLocalLlmDialogState({
         }))
       }
     } else {
-      // Unprobed manual model name (e.g. typed before pull): clear stale probe
-      // state so create omits `capabilities` and backend infers from model name.
       setCapabilitiesProbed(false)
-      if (!isEditing) {
-        setDetectedCapabilities({
-          supports_streaming: true,
-          supports_multimodal: false,
-          supports_thinking: true,
-          supports_tools: true,
-          decision: null,
-          max_context: 8192,
-        })
-      }
+      if (!isEditing) setDetectedCapabilities(createDefaultCapabilities(true))
     }
   }
 
-  const handleOllamaModelChange = (modelName: string) => {
-    applyOllamaModelSelection(modelName, true)
-  }
-
-  const handleManualOllamaModelChange = (modelName: string) => {
+  const handleOllamaModelChange = (modelName: string) => applyOllamaModelSelection(modelName, true)
+  const handleManualOllamaModelChange = (modelName: string) =>
     applyOllamaModelSelection(modelName, false)
-  }
 
   const patchMultimodalOverride = async (value: boolean | null) => {
     if (!editingInstance || overrideState.pending) return
@@ -533,45 +370,24 @@ export function useLocalLlmDialogState({
     setSaving(true)
     setSubmitError(null)
     try {
-      const tempVal = parseFiniteOr(temperature, 0.7, { min: 0, max: 2 })
-      const topPVal = parseFiniteOr(topP, 0.9, { min: 0, max: 1 })
-      const topKVal = parseFiniteOr(topK, 20, { integer: true, min: 0 })
-
-      const keyProvided =
-        apiKey.trim() && apiKey !== API_KEY_MASK ? apiKey.trim() : undefined
-
-      const endpointChanged =
-        isEditing && endpoint.trim() !== initialEndpointRef.current.trim()
-      const liveModel =
-        !isOllama && llamacppServerInfo?.status === 'ok'
-          ? llamacppServerInfo.server.model_name
-          : undefined
-      const savedModel =
-        !endpointChanged || isOllama
-          ? (editingInstance?.config?.model as string | undefined)
-          : undefined
-      const resolvedModel = isOllama
-        ? selectedModel.trim() || savedModel
-        : liveModel || savedModel
-
-      const payload: Record<string, unknown> = {
-        endpoint: isEditing && !endpointChanged ? initialEndpointRef.current : endpoint.trim(),
-        temperature: tempVal,
-        top_p: topPVal,
-        top_k: topKVal,
-        // Send capabilities ONLY after a live probe succeeded for the current endpoint/model.
-        // Omitting capabilities on unprobed creates/edits lets the backend preserve existing
-        // fields or run fresh `/api/show` / model-name inference without stale overwrites.
-        ...(capabilitiesProbed ? { capabilities: detectedCapabilities } : {}),
-        ...(resolvedModel ? { model: resolvedModel } : {}),
-        ...(!isOllama && keyProvided ? { api_key: keyProvided } : {}),
-      }
+      const payload = buildLocalLlmSubmitPayload({
+        isOllama,
+        isEditing,
+        endpoint,
+        initialEndpoint: initialEndpointRef.current,
+        temperature,
+        topP,
+        topK,
+        apiKey,
+        selectedModel,
+        editingInstance,
+        llamacppServerInfo,
+        capabilitiesProbed,
+        detectedCapabilities,
+      })
 
       if (isEditing && editingInstance) {
-        await onUpdate(editingInstance.id, {
-          ...payload,
-          name: name.trim(),
-        })
+        await onUpdate(editingInstance.id, { ...payload, name: name.trim() })
         toast({
           title: t('common:success'),
           description: t('plugins:instanceUpdated', {
@@ -593,11 +409,7 @@ export function useLocalLlmDialogState({
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setSubmitError(message)
-      toast({
-        title: t('common:failed'),
-        description: message,
-        variant: 'destructive',
-      })
+      toast({ title: t('common:failed'), description: message, variant: 'destructive' })
     } finally {
       setSaving(false)
     }

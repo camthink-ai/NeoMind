@@ -3909,13 +3909,15 @@ mod retry_and_dedup_regression_tests {
         }
 
         let _ = manager.flush_outreach_digest().await.unwrap();
-        let a_sent = bodies_a.lock().unwrap();
-        assert_eq!(a_sent.len(), 1);
-        assert!(a_sent[0].contains("SecretA"));
-        assert!(
-            !a_sent[0].contains("SecretB"),
-            "cross-channel leak detected"
-        );
+        {
+            let a_sent = bodies_a.lock().unwrap();
+            assert_eq!(a_sent.len(), 1);
+            assert!(a_sent[0].contains("SecretA"));
+            assert!(
+                !a_sent[0].contains("SecretB"),
+                "cross-channel leak detected"
+            );
+        }
 
         // Only team_b's failed entry must remain queued, and its failed attempt must not
         // leave a duplicate undelivered digest message stored in-app.

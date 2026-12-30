@@ -75,12 +75,12 @@ export function DecisionGatewaySection({
     )
   }
 
-  const hasCustomOverride = Object.keys(stats.gateway?.pillars_override ?? {}).length > 0
-  const shouldShow =
-    hasDecisionBackend ||
-    Boolean(stats.runtime?.configured) ||
-    (stats.telemetry?.total_calls ?? 0) > 0 ||
-    hasCustomOverride
+  // Hide the entire gateway section once no decision backend is configured —
+  // stale in-process telemetry counts or persisted pillar overrides must not
+  // keep an apparently "enabled" panel visible after the decision model is deleted.
+  // Manual Bypass All / Detach still report `stats.runtime.configured === true`
+  // via `peek_configured_decision_runtime()`.
+  const shouldShow = hasDecisionBackend || Boolean(stats.runtime?.configured)
   if (!shouldShow) return null
 
   const canUpdatePolicy = isAdmin && typeof api.updateSystemOnePolicy === 'function'

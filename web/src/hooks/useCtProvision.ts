@@ -10,15 +10,10 @@ import {
   SoftapHttpCtTransport,
   SoftapTransportError,
   isTauriEnv,
-  CONFIG_SET_TIMEOUT_MS,
   CT_PROV_BLE_SCAN_MS,
   SCAN_NETWORKS_TIMEOUT_MS,
-  formatProvUserMessage,
-  getStashedWebDevice,
-  rediscoverBleDevice,
   retainActiveBleSession,
   scanCtDevicesWithWebStash,
-  setStashedWebDevice,
   softapFailureKind,
   softapHostForModel,
   stopBleScan,
@@ -30,15 +25,19 @@ import {
   type SetConfigResult,
 } from '@/lib/ct-prov'
 import {
-  buildCtConfigSections,
   connectBleGattWithGuard,
-  isCtDisconnectError,
   resolveSoftapConnectTarget,
   withTimeout,
   type ApplyConfigOptions,
   type CtProvisionChannel,
   type UseCtProvisionReturn,
 } from './ctProvisionHelpers'
+import {
+  runApplyCtConfig,
+  runBleReconnectAttempt,
+  type CtProvisionBleContext,
+  type InFlightBleReconnect,
+} from './ctProvisionBleOps'
 
 export type { CtProvisionChannel, UseCtProvisionReturn }
 
@@ -64,11 +63,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
   /** Bumped on disconnect/cancel so in-flight scan/connect ignore late results. */
   const opGenRef = useRef(0)
   /** Active reconnect promise for coalescing concurrent reconnect requests for the same target. */
-  const inFlightReconnectRef = useRef<{
-    targetId: string
-    promoteError: () => void
-    promise: Promise<{ ok: boolean; gen: number; cancelled: boolean; error?: string }>
-  } | null>(null)
+  const inFlightReconnectRef = useRef<InFlightBleReconnect | null>(null)
   /** Unregister from the process-wide BLE session registry (does not release). */
   const clearBleRetainRef = useRef<(() => void) | null>(null)
   /** Stable disconnect entry for retainActiveBleSession (avoids stale closures). */
@@ -103,6 +98,28 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       /* ignore */
     }
   }, [])
+
+  const buildBleContext = useCallback(
+    (): CtProvisionBleContext => ({
+      channel,
+      clientRef,
+      transportRef,
+      selectedScanRef,
+      connectedRef,
+      opGenRef,
+      inFlightReconnectRef,
+      clearBleRetainRef,
+      disconnectImplRef,
+      disposeSession,
+      clearBleRetain,
+      setConnectedState,
+      setConnecting,
+      setProvisioning,
+      setProvisioningStep,
+      setError,
+    }),
+    [channel, clearBleRetain, disposeSession, setConnectedState],
+  )
 
   const checkAdapter = useCallback(async (): Promise<'ok' | 'off' | 'unavailable'> => {
     if (channel === 'ap') return 'ok'
@@ -268,138 +285,8 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
   )
 
   const reconnectBleInternal = useCallback(
-    async (opts?: {
-      silentError?: boolean
-    }): Promise<{ ok: boolean; gen: number; cancelled: boolean; error?: string }> => {
-      if (channel !== 'ble') {
-        return { ok: false, gen: opGenRef.current, cancelled: false }
-      }
-      const target = selectedScanRef.current
-      if (!target) {
-        return { ok: false, gen: opGenRef.current, cancelled: false }
-      }
-      // Coalesce concurrent reconnect attempts for the SAME target so rapid clicks
-      // or Apply-during-Reconnect do not mutually cancel each other; if any caller
-      // wants visible error reporting, promote the in-flight attempt out of silent mode.
-      const existing = inFlightReconnectRef.current
-      if (existing && existing.targetId === target.id) {
-        if (!opts?.silentError) existing.promoteError()
-        return await existing.promise
-      }
-      const gen = ++opGenRef.current
-      let silentError = Boolean(opts?.silentError)
-      setConnecting(true)
-      setError(null)
-      const preservedWebDevice = getStashedWebDevice()
-      const restoreStashedIfCurrent = () => {
-        if (
-          gen === opGenRef.current &&
-          preservedWebDevice &&
-          preservedWebDevice.id === target.id
-        ) {
-          setStashedWebDevice(preservedWebDevice)
-        }
-      }
-      const run = (async (): Promise<{
-        ok: boolean
-        gen: number
-        cancelled: boolean
-        error?: string
-      }> => {
-        let localTransport: BleGattCtTransport | null = null
-        let localClient: CtSessionClient | null = null
-        const cleanupLocal = async () => {
-          if (localClient) {
-            if (clientRef.current === localClient) clientRef.current = null
-            if (transportRef.current === localTransport) transportRef.current = null
-            await localClient.dispose().catch(() => {})
-          } else if (localTransport) {
-            if (transportRef.current === localTransport) transportRef.current = null
-            await localTransport.close().catch(() => {})
-          }
-        }
-        try {
-          await disposeSession()
-          restoreStashedIfCurrent()
-          if (gen !== opGenRef.current) {
-            return { ok: false, gen, cancelled: true }
-          }
-
-          const found = await rediscoverBleDevice(target.id, 6_000)
-          if (gen !== opGenRef.current) {
-            return { ok: false, gen, cancelled: true }
-          }
-          if (!found) {
-            throw new Error('No device connected')
-          }
-
-          const { channelGatt, attachTransport } = await connectBleGattWithGuard(
-            target.id,
-            20_000,
-            () => gen !== opGenRef.current,
-            () => setConnectedState(false),
-          )
-          if (gen !== opGenRef.current) {
-            await channelGatt.disconnect()
-            return { ok: false, gen, cancelled: true }
-          }
-
-          localTransport = new BleGattCtTransport(channelGatt)
-          attachTransport(localTransport)
-          transportRef.current = localTransport
-          await withTimeout(localTransport.start(), 25_000, 'BLE subscribe')
-          if (gen !== opGenRef.current) {
-            await cleanupLocal()
-            return { ok: false, gen, cancelled: true }
-          }
-
-          localClient = new CtSessionClient(localTransport)
-          await localClient.open()
-          if (gen !== opGenRef.current) {
-            await cleanupLocal()
-            return { ok: false, gen, cancelled: true }
-          }
-
-          clientRef.current = localClient
-          setConnectedState(true)
-          clearBleRetain()
-          clearBleRetainRef.current = retainActiveBleSession(() => {
-            disconnectImplRef.current()
-          })
-          return { ok: true, gen, cancelled: false }
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err)
-          if (gen !== opGenRef.current) {
-            await cleanupLocal()
-            return { ok: false, gen, cancelled: true }
-          }
-          if (!silentError) {
-            setError(msg)
-          }
-          setConnectedState(false)
-          await disposeSession()
-          restoreStashedIfCurrent()
-          return { ok: false, gen, cancelled: false, error: msg }
-        } finally {
-          if (gen === opGenRef.current) setConnecting(false)
-        }
-      })()
-      const entry = {
-        targetId: target.id,
-        promoteError: () => {
-          silentError = false
-        },
-        promise: run,
-      }
-      inFlightReconnectRef.current = entry
-      void run.finally(() => {
-        if (inFlightReconnectRef.current === entry) {
-          inFlightReconnectRef.current = null
-        }
-      })
-      return await run
-    },
-    [channel, clearBleRetain, disposeSession, setConnectedState],
+    (opts?: { silentError?: boolean }) => runBleReconnectAttempt(buildBleContext(), opts),
+    [buildBleContext],
   )
 
   const reconnectBle = useCallback(
@@ -488,74 +375,9 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
   )
 
   const applyConfig = useCallback(
-    async (opts: ApplyConfigOptions): Promise<SetConfigResult> => {
-      let activeGen = opGenRef.current
-      const targetDeviceId = selectedScanRef.current?.id ?? null
-      const isCancelled = () =>
-        activeGen !== opGenRef.current ||
-        (channel === 'ble' &&
-          targetDeviceId !== null &&
-          selectedScanRef.current?.id !== targetDeviceId)
-      if (!clientRef.current && channel !== 'ble') {
-        const err = new Error('Not connected')
-        setError(err.message)
-        throw err
-      }
-      setProvisioning(true)
-      setError(null)
-      try {
-        if (channel === 'ble' && (!connectedRef.current || !clientRef.current)) {
-          const re = await reconnectBleInternal()
-          if (re.cancelled) throw new Error('Provisioning cancelled')
-          activeGen = re.gen
-          if (isCancelled()) throw new Error('Provisioning cancelled')
-          if (!re.ok || !clientRef.current) {
-            throw new Error(re.error || 'No device connected')
-          }
-        }
-        if (isCancelled()) throw new Error('Provisioning cancelled')
-        const activeClient = clientRef.current
-        if (!activeClient) throw new Error('Not connected')
-        setProvisioningStep('writingConfig')
-        const pruned = buildCtConfigSections(opts, capabilities)
-        let result: SetConfigResult
-        let clientForClose: CtSessionClient = activeClient
-        try {
-          result = await withTimeout(activeClient.setConfig(pruned, CONFIG_SET_TIMEOUT_MS), CONFIG_SET_TIMEOUT_MS + 5_000, 'config.set')
-        } catch (err) {
-          if (isCancelled()) throw new Error('Provisioning cancelled')
-          if (channel !== 'ble' || !isCtDisconnectError(err, formatProvUserMessage)) throw err
-          const re = await reconnectBleInternal()
-          if (re.cancelled) throw new Error('Provisioning cancelled')
-          activeGen = re.gen
-          if (isCancelled()) throw new Error('Provisioning cancelled')
-          if (!re.ok || !clientRef.current) throw err
-          clientForClose = clientRef.current
-          result = await withTimeout(clientRef.current.setConfig(pruned, CONFIG_SET_TIMEOUT_MS), CONFIG_SET_TIMEOUT_MS + 5_000, 'config.set')
-        }
-        if (isCancelled()) throw new Error('Provisioning cancelled')
-        setProvisioningStep('closing')
-        try {
-          await clientForClose.closeSession()
-        } catch { /* Device may drop link after close — acceptable */ }
-        if (isCancelled()) throw new Error('Provisioning cancelled')
-        setProvisioningStep('done')
-        setConnectedState(false)
-        clearBleRetain()
-        await disposeSession()
-        return result
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err)
-        if (!isCancelled()) setError(msg)
-        throw err instanceof Error ? err : new Error(msg)
-      } finally {
-        if (!isCancelled()) {
-          setProvisioning(false)
-          setProvisioningStep(null)
-        }
-      }
-    },
-    [capabilities, channel, clearBleRetain, disposeSession, reconnectBleInternal, setConnectedState],
+    (opts: ApplyConfigOptions): Promise<SetConfigResult> =>
+      runApplyCtConfig(buildBleContext(), opts, capabilities, reconnectBleInternal),
+    [buildBleContext, capabilities, reconnectBleInternal],
   )
 
   const disconnect = useCallback(() => {

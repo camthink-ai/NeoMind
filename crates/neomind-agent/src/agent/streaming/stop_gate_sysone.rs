@@ -319,7 +319,7 @@ fn build_stop_gate_decision_request_from_state(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-utils"))]
 pub(crate) fn build_stop_gate_decision_request(
     gate_input: &str,
     timeout_ms: u64,
@@ -710,7 +710,7 @@ pub(crate) async fn evaluate_semantic_stop_gate_structured(
 
 /// Evaluate the Semantic Stop Gate for a no-tool assistant reply using
 /// env-driven System One offload policy (`NEOMIND_SYSTEMONE_STOP_GATE`).
-#[cfg(test)]
+#[cfg(all(test, feature = "test-utils"))]
 pub(crate) async fn evaluate_semantic_stop_gate_with_config(
     llm_interface: &crate::llm::LlmInterface,
     gate_input: String,

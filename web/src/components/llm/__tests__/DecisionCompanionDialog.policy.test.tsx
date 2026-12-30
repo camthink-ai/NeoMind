@@ -438,4 +438,53 @@ describe('DecisionGatewaySection and DecisionCompanionDialog', () => {
     const badge = await screen.findByTestId('pillar-vision-unsupported-vision_fastpath')
     expect(badge.textContent).toBe('plugins:llm.pillarRequiresVision')
   })
+
+  it('hides DecisionGatewaySection when no decision model is configured even with prior telemetry and overrides', async () => {
+    vi.mocked(api.getSystemOneStats).mockResolvedValue({
+      runtime: {
+        configured: false,
+        active: false,
+        model: null,
+        supports_vision: false,
+        decision_only: false,
+        primitives: [],
+      },
+      telemetry: {
+        total_calls: 12,
+        total_applied: 4,
+        total_skipped: 8,
+        total_errors: 0,
+        avg_latency_ms: 95,
+        by_pillar: {},
+        recent: [],
+      },
+      pillars_config: {
+        alert_triage: { mode: 'shadow', threshold: 0.75, timeout_ms: 5000 },
+      },
+      gateway: {
+        global_enabled: true,
+        runtime_detached: false,
+        circuit_state: 'closed',
+        consecutive_failures: 0,
+        trip_count: 0,
+        fast_rejected_total: 0,
+        load_shed_total: 0,
+        cache_hits: 0,
+        cache_misses: 0,
+        cache_entries: 0,
+        fused_requests_total: 0,
+        in_flight_total: 0,
+        in_flight_p2: 0,
+        calibration_profile: 'default',
+        pillars_override: { alert_triage: { mode: 'shadow' } },
+      },
+    })
+
+    render(<DecisionGatewaySection isAdmin />)
+
+    await waitFor(() => {
+      expect(api.getSystemOneStats).toHaveBeenCalledTimes(1)
+    })
+    expect(screen.queryByTestId('decision-telemetry-card')).toBeNull()
+  })
 })

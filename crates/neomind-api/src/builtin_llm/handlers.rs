@@ -195,11 +195,17 @@ fn is_companion_role(role: Option<&str>) -> bool {
 
 /// The installed decision companion (`role == "decision"`), if any.
 /// Honors `.active-decision` when multiple decision models coexist on disk,
-/// falling back to the first installed decision entry from directory scan.
+/// respects the explicit disabled sentinel written when the user deletes the
+/// active decision model while older ones remain on disk, and otherwise falls
+/// back to the first installed decision entry from directory scan.
 pub(crate) fn installed_decision_companion(mdir: &Path) -> Option<InstalledModel> {
-    let chosen_id = read_active_decision(mdir)
-        .filter(|id| is_installed_decision(mdir, id))
-        .and_then(|id| installed_model_by_id(mdir, &id));
+    let chosen_id = match read_active_decision_pointer(mdir) {
+        ActiveDecisionPointer::Disabled => return None,
+        ActiveDecisionPointer::Model(id) => is_installed_decision(mdir, &id)
+            .then(|| installed_model_by_id(mdir, &id))
+            .flatten(),
+        ActiveDecisionPointer::Unset => None,
+    };
     let mut companion = chosen_id.or_else(|| {
         installed_model_ids(mdir)
             .into_iter()
@@ -748,16 +754,59 @@ pub fn clear_active_model(mdir: &Path) {
 /// The id of the active decision companion (`/v1/systemone`) when multiple
 /// decision models are installed on disk.
 const ACTIVE_DECISION_FILE: &str = ".active-decision";
+/// Sentinel persisted in `.active-decision` when the user deletes the active
+/// decision model while other decision models remain on disk, preventing the
+/// background watchdog from silently reviving an unselected leftover model.
+const ACTIVE_DECISION_DISABLED_SENTINEL: &str = "__none__";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActiveDecisionPointer {
+    Unset,
+    Disabled,
+    Model(String),
+}
+
+fn read_active_decision_pointer(mdir: &Path) -> ActiveDecisionPointer {
+    match std::fs::read_to_string(mdir.join(ACTIVE_DECISION_FILE)) {
+        Ok(raw) => match raw.trim() {
+            "" => ActiveDecisionPointer::Unset,
+            ACTIVE_DECISION_DISABLED_SENTINEL => ActiveDecisionPointer::Disabled,
+            id => ActiveDecisionPointer::Model(id.to_string()),
+        },
+        Err(_) => ActiveDecisionPointer::Unset,
+    }
+}
+
+fn restore_active_decision_pointer(mdir: &Path, ptr: &ActiveDecisionPointer) {
+    match ptr {
+        ActiveDecisionPointer::Unset => clear_active_decision(mdir),
+        ActiveDecisionPointer::Disabled => disable_active_decision(mdir),
+        ActiveDecisionPointer::Model(id) => write_active_decision(mdir, id),
+    }
+}
 
 pub fn read_active_decision(mdir: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(mdir.join(ACTIVE_DECISION_FILE)).ok()?;
-    let id = raw.trim().to_string();
-    (!id.is_empty()).then_some(id)
+    match read_active_decision_pointer(mdir) {
+        ActiveDecisionPointer::Model(id) => Some(id),
+        ActiveDecisionPointer::Unset | ActiveDecisionPointer::Disabled => None,
+    }
 }
 
 pub fn write_active_decision(mdir: &Path, id: &str) {
     if let Err(e) = std::fs::write(mdir.join(ACTIVE_DECISION_FILE), format!("{id}\n")) {
         tracing::warn!(error = %e, id, "builtin llm: failed to persist active-decision pointer");
+    }
+}
+
+pub fn disable_active_decision(mdir: &Path) {
+    if let Err(e) = std::fs::write(
+        mdir.join(ACTIVE_DECISION_FILE),
+        format!("{ACTIVE_DECISION_DISABLED_SENTINEL}\n"),
+    ) {
+        tracing::warn!(
+            error = %e,
+            "builtin llm: failed to persist disabled active-decision sentinel"
+        );
     }
 }
 
@@ -1628,7 +1677,7 @@ async fn import_rknn3_from_dir(
         let _ = std::fs::remove_dir_all(&backup_dir);
         None
     } else if is_decision_companion {
-        let prev_active_decision = read_active_decision(&mdir);
+        let prev_active_decision = read_active_decision_pointer(&mdir);
         write_active_decision(&mdir, &id);
         if super::server::health_check(cfg.decision_port).await {
             kill_process_on_port(cfg.decision_port);
@@ -1646,11 +1695,7 @@ async fn import_rknn3_from_dir(
                         if had_existing {
                             let _ = std::fs::rename(&backup_dir, &model_dir);
                         }
-                        if let Some(prev) = prev_active_decision.as_deref() {
-                            write_active_decision(&mdir, prev);
-                        } else {
-                            clear_active_decision(&mdir);
-                        }
+                        restore_active_decision_pointer(&mdir, &prev_active_decision);
                         if let Ok(manager) = get_instance_manager() {
                             let _ =
                                 ensure_decision_companion(&state.data_dir, &cfg, &manager).await;
@@ -2055,7 +2100,7 @@ async fn import_gguf_from_path(
 
         let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
         let cfg = BuiltinConfig::from_env();
-        let prev_active_decision = read_active_decision(&mdir);
+        let prev_active_decision = read_active_decision_pointer(&mdir);
         write_active_decision(&mdir, &id);
         let spawned_endpoint = if cfg.stopped {
             let _ = std::fs::remove_dir_all(&backup_dir);
@@ -2086,11 +2131,7 @@ async fn import_gguf_from_path(
                             if had_existing {
                                 let _ = std::fs::rename(&backup_dir, mdir.join(&id));
                             }
-                            if let Some(prev) = prev_active_decision.as_deref() {
-                                write_active_decision(&mdir, prev);
-                            } else {
-                                clear_active_decision(&mdir);
-                            }
+                            restore_active_decision_pointer(&mdir, &prev_active_decision);
                             let _ =
                                 ensure_decision_companion(&state.data_dir, &cfg, &manager).await;
                             return Err(ErrorResponse::internal(format!(
@@ -4725,8 +4766,18 @@ pub async fn delete_model_handler(
                 false
             }
         };
-        if deleted && read_active_decision(&mdir).as_deref() == Some(model_id.as_str()) {
-            clear_active_decision(&mdir);
+        if deleted {
+            let has_remaining_decision = installed_model_ids(&mdir)
+                .into_iter()
+                .any(|id| is_installed_decision(&mdir, &id));
+            if !has_remaining_decision {
+                clear_active_decision(&mdir);
+            } else if is_active_dec {
+                // Deleting the active decision model must not let the background
+                // watchdog silently revive an unselected leftover decision model
+                // on disk; keep decision inactive until the user switches/installs.
+                disable_active_decision(&mdir);
+            }
         }
         return ok(
             json!({ "deleted": deleted, "model_id": model_id, "companion": true, "role": "decision" }),
@@ -5160,7 +5211,7 @@ pub async fn restart_handler(
     // whether the main builtin model is healthy or absent (cloud main model).
     if scope == RestartScope::DecisionOnly {
         let manager = get_manager()?;
-        let prev_active_decision = read_active_decision(&mdir_switch);
+        let prev_active_decision = read_active_decision_pointer(&mdir_switch);
         if let Some(ref want) = requested_decision_model {
             write_active_decision(&mdir_switch, want);
         }
@@ -5178,11 +5229,7 @@ pub async fn restart_handler(
             }
             Err(skip) => {
                 if requested_decision_model.is_some() {
-                    if let Some(prev) = prev_active_decision.as_deref() {
-                        write_active_decision(&mdir_switch, prev);
-                    } else {
-                        clear_active_decision(&mdir_switch);
-                    }
+                    restore_active_decision_pointer(&mdir_switch, &prev_active_decision);
                 }
                 return match skip {
                     CompanionSkip::NotInstalled => Err(ErrorResponse::not_found(
@@ -6747,6 +6794,21 @@ mod rknn3_tests {
 
         clear_active_decision(&dir);
         assert!(read_active_decision(&dir).is_none());
+
+        // Explicit disable sentinel prevents silently auto-falling back to a
+        // leftover decision model after the active decision model is deleted,
+        // until the user explicitly activates/installs another decision model.
+        disable_active_decision(&dir);
+        assert!(read_active_decision(&dir).is_none());
+        assert!(installed_decision_companion(&dir).is_none());
+        assert!(!is_active_decision_model(&dir, "dec-alpha"));
+        assert!(!is_active_decision_model(&dir, "dec-beta"));
+
+        write_active_decision(&dir, "dec-alpha");
+        assert_eq!(
+            installed_decision_companion(&dir).map(|m| m.manifest.id),
+            Some("dec-alpha".to_string())
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

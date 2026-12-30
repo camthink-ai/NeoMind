@@ -1290,7 +1290,7 @@ mod tests {
                     }
                     if !has_auth {
                         let _ = sock
-                            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                             .await;
                         return;
                     }
@@ -1308,7 +1308,7 @@ mod tests {
                         "PUT" => {
                             store.lock().await.insert(path.to_string(), body);
                             let _ = sock
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                                 .await;
                         }
                         "HEAD" => {
@@ -1316,12 +1316,12 @@ mod tests {
                                 path == "/neomind-imgs" || store.lock().await.contains_key(path);
                             if exists {
                                 let _ = sock
-                                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                                     .await;
                             } else {
                                 let _ = sock
                                     .write_all(
-                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                     )
                                     .await;
                             }
@@ -1329,7 +1329,7 @@ mod tests {
                         "GET" => {
                             if let Some(data) = store.lock().await.get(path).cloned() {
                                 let resp_head = format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+                                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                     data.len()
                                 );
                                 let _ = sock.write_all(resp_head.as_bytes()).await;
@@ -1337,7 +1337,7 @@ mod tests {
                             } else {
                                 let _ = sock
                                     .write_all(
-                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                     )
                                     .await;
                             }
@@ -1345,7 +1345,7 @@ mod tests {
                         _ => {
                             let _ = sock
                                 .write_all(
-                                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n",
+                                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 )
                                 .await;
                         }
@@ -1458,7 +1458,7 @@ mod tests {
                 let _ = sock.read(&mut buf).await;
                 let _ = sock
                     .write_all(
-                        b"HTTP/1.1 301 Moved Permanently\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\n\r\n",
+                        b"HTTP/1.1 301 Moved Permanently\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     )
                     .await;
             }
@@ -1504,19 +1504,19 @@ mod tests {
                         "HEAD" => {
                             head_hits.fetch_add(1, Ordering::Relaxed);
                             let _ = sock
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                                 .await;
                         }
                         "PUT" => {
                             put_hits.fetch_add(1, Ordering::Relaxed);
                             let _ = sock
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                                 .await;
                         }
                         _ => {
                             let _ = sock
                                 .write_all(
-                                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n",
+                                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 )
                                 .await;
                         }
@@ -1643,7 +1643,9 @@ mod tests {
                     }
                     put_hits.fetch_add(1, Ordering::Relaxed);
                     let _ = sock
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
                         .await;
                 });
             }
