@@ -38,42 +38,7 @@ fn read_bounded_regular_file(
     flag_name: &str,
     max_bytes: u64,
 ) -> Result<String> {
-    use std::io::Read;
-    // Check path metadata before opening so FIFOs/sockets/devices cannot block `File::open`.
-    let meta = std::fs::metadata(path)
-        .map_err(|e| anyhow::anyhow!("failed to inspect {flag_name} '{}': {e}", path.display()))?;
-    if !meta.is_file() {
-        anyhow::bail!("{flag_name} '{}' must be a regular file", path.display());
-    }
-    if meta.len() > max_bytes {
-        anyhow::bail!(
-            "{flag_name} '{}' is too large ({} bytes; max {} bytes)",
-            path.display(),
-            meta.len(),
-            max_bytes
-        );
-    }
-    let file = std::fs::File::open(path)
-        .map_err(|e| anyhow::anyhow!("failed to open {flag_name} '{}': {e}", path.display()))?;
-    let fmeta = file
-        .metadata()
-        .map_err(|e| anyhow::anyhow!("failed to inspect {flag_name} '{}': {e}", path.display()))?;
-    if !fmeta.is_file() {
-        anyhow::bail!("{flag_name} '{}' must be a regular file", path.display());
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| anyhow::anyhow!("failed to read {flag_name} '{}': {e}", path.display()))?;
-    if (buf.len() as u64) > max_bytes {
-        anyhow::bail!(
-            "{flag_name} '{}' is too large (> {} bytes)",
-            path.display(),
-            max_bytes
-        );
-    }
-    String::from_utf8(buf)
-        .map_err(|e| anyhow::anyhow!("{flag_name} '{}' is not valid UTF-8: {e}", path.display()))
+    crate::json_arg::read_bounded_regular_file(path, flag_name, max_bytes)
 }
 
 fn parse_transform_body_object(

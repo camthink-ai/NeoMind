@@ -395,8 +395,10 @@ impl MessageManager {
             // Pre-flight target channel check before persisting a new in-app digest row:
             // - Deleted channels are pruned permanently (including `pending_digest_channels`).
             // - Disabled or filter-rejected channels re-queue silently without spamming messages.redb.
+            // - Unscoped (`target_channels: None`) digests target human-facing IM channels ONLY
+            //   (never duplicating onto machine-to-machine `webhook`/`console`/`memory` channels).
             enum ChannelPreflight {
-                Deliver,
+                Deliver(Option<Vec<String>>),
                 DropDeleted,
                 RequeueSilently,
             }
@@ -410,27 +412,32 @@ impl MessageManager {
                     {
                         ChannelPreflight::RequeueSilently
                     } else {
-                        ChannelPreflight::Deliver
+                        ChannelPreflight::Deliver(None)
                     }
                 } else {
                     let names = channels.list_names().await;
-                    if names.is_empty() {
+                    let mut total_im_channels = 0usize;
+                    let mut deliverable_im: Vec<String> = Vec::new();
+                    for name in &names {
+                        let Some(ch) = channels.get(name).await else {
+                            continue;
+                        };
+                        if matches!(ch.channel_type(), "webhook" | "console" | "memory") {
+                            continue;
+                        }
+                        total_im_channels += 1;
+                        if channels.is_enabled_effective(name).await
+                            && channels.get_filter(name).await.matches(&digest)
+                        {
+                            deliverable_im.push(name.clone());
+                        }
+                    }
+                    if total_im_channels == 0 {
                         ChannelPreflight::DropDeleted
+                    } else if deliverable_im.is_empty() {
+                        ChannelPreflight::RequeueSilently
                     } else {
-                        let mut any_deliverable = false;
-                        for name in &names {
-                            if channels.is_enabled_effective(name).await
-                                && channels.get_filter(name).await.matches(&digest)
-                            {
-                                any_deliverable = true;
-                                break;
-                            }
-                        }
-                        if any_deliverable {
-                            ChannelPreflight::Deliver
-                        } else {
-                            ChannelPreflight::RequeueSilently
-                        }
+                        ChannelPreflight::Deliver(Some(deliverable_im))
                     }
                 }
             };
@@ -444,21 +451,22 @@ impl MessageManager {
                     failed_entries.extend(group_entries);
                     continue;
                 }
-                ChannelPreflight::Deliver => {}
+                ChannelPreflight::Deliver(override_targets) => {
+                    if let Some(im_targets) = override_targets {
+                        digest.target_channels = Some(im_targets);
+                    }
+                }
             }
 
-            match self.try_create_message(digest).await {
+            // Deliver first and persist/broadcast `MessageCreated` ONLY when at least one
+            // target channel accepted the digest — prevents phantom EventBus broadcasts
+            // and transient `GET /api/messages` exposure during channel outages.
+            match self.try_create_message_inner(digest, true).await {
                 Ok((msg, report)) => {
                     combined_report.attempted |= report.attempted;
                     combined_report.delivered_any |= report.delivered_any;
                     combined_report.failures.extend(report.failures);
                     if !report.delivered_any {
-                        // Roll back the undelivered in-app digest row so transient send
-                        // failures never accumulate duplicate digest spam across cycles.
-                        self.messages.write().await.remove(&msg.id);
-                        if let Some(store) = self.storage.read().await.clone() {
-                            let _ = store.delete_async(msg.id.to_string()).await;
-                        }
                         failed_entries.extend(group_entries);
                     } else {
                         self.mark_digest_entries_resolved(
@@ -477,8 +485,27 @@ impl MessageManager {
         }
 
         if !failed_entries.is_empty() {
+            // Re-coalesce multi-channel entries that failed across >1 channel back into a
+            // single `DigestEntry` so `pending_digest_count()` does not inflate K-fold.
+            let mut coalesced: Vec<crate::im_outreach_sysone::DigestEntry> = Vec::new();
+            for entry in failed_entries {
+                if let Some(existing) = coalesced.iter_mut().find(|e| {
+                    e.message_id == entry.message_id
+                        && e.timestamp == entry.timestamp
+                        && e.title == entry.title
+                        && e.source == entry.source
+                }) {
+                    for ch in entry.target_channels {
+                        if !existing.target_channels.contains(&ch) {
+                            existing.target_channels.push(ch);
+                        }
+                    }
+                } else {
+                    coalesced.push(entry);
+                }
+            }
             let mut q = self.digest_queue.write().await;
-            for entry in failed_entries.into_iter().rev() {
+            for entry in coalesced.into_iter().rev() {
                 if q.len() < MAX_DIGEST_QUEUE {
                     q.push_front(entry);
                 }
@@ -701,6 +728,14 @@ impl MessageManager {
 
     /// Create and send a message, reporting the delivery outcome.
     pub async fn try_create_message(&self, message: Message) -> Result<(Message, DeliveryReport)> {
+        self.try_create_message_inner(message, false).await
+    }
+
+    async fn try_create_message_inner(
+        &self,
+        message: Message,
+        persist_only_if_delivered: bool,
+    ) -> Result<(Message, DeliveryReport)> {
         let id = message.id.clone();
         let _is_active = message.is_active();
         let severity = message.severity;
@@ -797,19 +832,21 @@ impl MessageManager {
         }
 
         let mut message = message;
-        // Store in memory for all message types (Notification and DataPush)
-        self.messages
-            .write()
-            .await
-            .insert(id.clone(), message.clone());
-
-        // Persist to storage if available (for all message types)
-        if let Some(store) = self.storage.read().await.as_ref() {
-            let stored = Self::message_to_stored(&message);
-            store
-                .insert_async(stored)
+        if !persist_only_if_delivered {
+            // Store in memory for all message types (Notification and DataPush)
+            self.messages
+                .write()
                 .await
-                .map_err(|e| Error::Storage(format!("Failed to persist message: {}", e)))?;
+                .insert(id.clone(), message.clone());
+
+            // Persist to storage if available (for all message types)
+            if let Some(store) = self.storage.read().await.as_ref() {
+                let stored = Self::message_to_stored(&message);
+                store
+                    .insert_async(stored)
+                    .await
+                    .map_err(|e| Error::Storage(format!("Failed to persist message: {}", e)))?;
+            }
         }
 
         // System One triage (or explicit caller) marked this alert as a false
@@ -1160,6 +1197,23 @@ impl MessageManager {
                 "ALL notification channels failed for message '{}' (after retries) — message stored, delivery lost",
                 message.title
             );
+        }
+
+        if persist_only_if_delivered {
+            if !report.delivered_any {
+                return Ok((message, report));
+            }
+            self.messages
+                .write()
+                .await
+                .insert(id.clone(), message.clone());
+            if let Some(store) = self.storage.read().await.as_ref() {
+                let stored = Self::message_to_stored(&message);
+                store
+                    .insert_async(stored)
+                    .await
+                    .map_err(|e| Error::Storage(format!("Failed to persist message: {}", e)))?;
+            }
         }
 
         // Publish MessageCreated event to EventBus if configured
@@ -3847,5 +3901,113 @@ mod retry_and_dedup_regression_tests {
         let q = manager.digest_queue.read().await;
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].title, "Paused");
+    }
+
+    #[tokio::test]
+    async fn flush_outreach_digest_unscoped_skips_webhooks_no_phantom_events_and_coalesces_multichannel()
+     {
+        struct MockChannel {
+            name: String,
+            ch_type: &'static str,
+            enabled: bool,
+            fail: bool,
+            sends: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl MessageChannel for MockChannel {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn channel_type(&self) -> &str {
+                self.ch_type
+            }
+            fn is_enabled(&self) -> bool {
+                self.enabled
+            }
+            async fn send(&self, _msg: &Message) -> Result<()> {
+                self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if self.fail {
+                    return Err(anyhow::anyhow!("outage").into());
+                }
+                Ok(())
+            }
+        }
+
+        let manager = MessageManager::new();
+        let bus = Arc::new(neomind_core::EventBus::new());
+        let mut rx = bus.subscribe();
+        manager.set_event_bus(bus).await;
+
+        let webhook_sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tg_sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fs_sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let reg = manager.channels().await;
+            let w = reg.write().await;
+            w.register(Arc::new(MockChannel {
+                name: "ops_webhook".into(),
+                ch_type: "webhook",
+                enabled: true,
+                fail: false,
+                sends: webhook_sends.clone(),
+            }))
+            .await;
+            w.register(Arc::new(MockChannel {
+                name: "ops_tg".into(),
+                ch_type: "telegram",
+                enabled: true,
+                fail: true,
+                sends: tg_sends.clone(),
+            }))
+            .await;
+            w.register(Arc::new(MockChannel {
+                name: "ops_fs".into(),
+                ch_type: "feishu",
+                enabled: true,
+                fail: true,
+                sends: fs_sends.clone(),
+            }))
+            .await;
+        }
+
+        let ts = chrono::Utc::now();
+        {
+            let mut q = manager.digest_queue.write().await;
+            // 1) Unscoped entry: must only target IM channels (not ops_webhook)
+            q.push_back(crate::im_outreach_sysone::DigestEntry {
+                timestamp: ts,
+                severity: "warning".into(),
+                source: "src-unscoped".into(),
+                title: "UnscopedAlert".into(),
+                summary: "should not duplicate to webhook".into(),
+                target_channels: vec![],
+                message_id: None,
+            });
+            // 2) Multi-channel entry targeting both failing IM channels: must re-coalesce to 1 entry
+            q.push_back(crate::im_outreach_sysone::DigestEntry {
+                timestamp: ts,
+                severity: "warning".into(),
+                source: "src-multi".into(),
+                title: "MultiAlert".into(),
+                summary: "two failing IMs".into(),
+                target_channels: vec!["ops_tg".into(), "ops_fs".into()],
+                message_id: Some("mid-1".into()),
+            });
+        }
+
+        let res = manager.flush_outreach_digest().await.unwrap();
+        assert!(res.is_none());
+        assert_eq!(
+            webhook_sends.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "unscoped digest must never fan out to webhook channels"
+        );
+        assert!(
+            rx.try_recv().is_none(),
+            "failed digest flush must not publish phantom MessageCreated events"
+        );
+        assert_eq!(manager.messages.read().await.len(), 0);
+        // Queue stays at 2 entries (1 unscoped + 1 coalesced multi-channel), NOT 3.
+        assert_eq!(manager.pending_digest_count().await, 2);
     }
 }

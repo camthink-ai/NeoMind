@@ -853,6 +853,7 @@ fn js_references_image_data(code: &str) -> bool {
     let mut in_quote: Option<u8> = None;
     let mut last_sig_byte: Option<u8> = None;
     let mut last_ident = String::new();
+    let mut ident_open = false;
     let mut ident_after_dot = false;
     let mut saw_newline = false;
 
@@ -886,6 +887,10 @@ fn js_references_image_data(code: &str) -> bool {
     // Probe whether `/` at `start` starts a same-line regex literal (used after ASI newlines).
     let looks_like_same_line_regex = |start: usize| -> bool {
         let mut j = start + 1;
+        if j >= bytes.len() {
+            return false;
+        }
+        let starts_with_ws = matches!(bytes[j], b' ' | b'\t');
         let mut in_class = false;
         let mut closed = false;
         while j < bytes.len() {
@@ -925,23 +930,34 @@ fn js_references_image_data(code: &str) -> bool {
         while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
             j += 1;
         }
-        j >= bytes.len()
-            || matches!(
-                bytes[j],
-                b'.' | b';'
-                    | b','
-                    | b')'
-                    | b']'
-                    | b'}'
-                    | b'\n'
-                    | b'\r'
-                    | b'?'
-                    | b':'
-                    | b'&'
-                    | b'|'
-                    | b'='
-                    | b'!'
-            )
+        if j >= bytes.len() {
+            return !starts_with_ws;
+        }
+        let next = bytes[j];
+        // A leading space right after `/` (e.g. `a\n  / __imageData.length /\n  2;` or
+        // `a\n  / __imageData.length/i;`) is chained division unless immediately followed by `.`
+        // (method call like `/ foo/.test(s)`).
+        if starts_with_ws && next != b'.' {
+            return false;
+        }
+        if matches!(next, b'\n' | b'\r') {
+            // If the next line begins with an operand (`2`, `foo`, `(`), the trailing `/`
+            // was a multi-line division operator, not a regex closing delimiter.
+            let mut k = j;
+            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < bytes.len()
+                && (bytes[k].is_ascii_digit() || matches!(bytes[k], b'(' | b'[' | b'+' | b'-'))
+            {
+                return false;
+            }
+            return true;
+        }
+        matches!(
+            next,
+            b'.' | b';' | b',' | b')' | b']' | b'}' | b'?' | b':' | b'&' | b'|' | b'=' | b'!'
+        )
     };
 
     while i < bytes.len() {
@@ -957,6 +973,7 @@ fn js_references_image_data(code: &str) -> bool {
                 stripped.push(b' ');
                 last_sig_byte = Some(q);
                 last_ident.clear();
+                ident_open = false;
                 ident_after_dot = false;
                 saw_newline = false;
             } else {
@@ -976,6 +993,7 @@ fn js_references_image_data(code: &str) -> bool {
                 stripped.push(b' ');
                 last_sig_byte = Some(b'`');
                 last_ident.clear();
+                ident_open = false;
                 ident_after_dot = false;
                 saw_newline = false;
                 i += 1;
@@ -987,6 +1005,7 @@ fn js_references_image_data(code: &str) -> bool {
                 stripped.push(b' ');
                 last_sig_byte = Some(b'{');
                 last_ident.clear();
+                ident_open = false;
                 ident_after_dot = false;
                 saw_newline = false;
                 i += 2;
@@ -1014,6 +1033,7 @@ fn js_references_image_data(code: &str) -> bool {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
+            ident_open = false;
             stripped.push(b' ');
             continue;
         }
@@ -1026,6 +1046,7 @@ fn js_references_image_data(code: &str) -> bool {
                 i += 1;
             }
             i = (i + 2).min(bytes.len());
+            ident_open = false;
             stripped.push(b' ');
             continue;
         }
@@ -1039,6 +1060,7 @@ fn js_references_image_data(code: &str) -> bool {
             stripped.push(b);
             stripped.push(b);
             last_ident.clear();
+            ident_open = false;
             ident_after_dot = false;
             saw_newline = false;
             last_sig_byte = Some(if is_postfix { b')' } else { b });
@@ -1077,6 +1099,7 @@ fn js_references_image_data(code: &str) -> bool {
             stripped.push(b' ');
             last_sig_byte = Some(b')');
             last_ident.clear();
+            ident_open = false;
             ident_after_dot = false;
             saw_newline = false;
             continue;
@@ -1090,6 +1113,7 @@ fn js_references_image_data(code: &str) -> bool {
                 if *depth == 0 {
                     template_expr_depths.pop();
                     in_template_text = true;
+                    ident_open = false;
                     stripped.push(b' ');
                     i += 1;
                     continue;
@@ -1098,22 +1122,27 @@ fn js_references_image_data(code: &str) -> bool {
         }
 
         if is_ident_char(b) {
-            if !last_sig_byte.is_some_and(is_ident_char) {
+            if !ident_open {
                 ident_after_dot = last_sig_byte == Some(b'.');
                 last_ident.clear();
+                ident_open = true;
             }
             last_ident.push(b as char);
             last_sig_byte = Some(b);
             saw_newline = false;
         } else if !b.is_ascii_whitespace() {
             last_ident.clear();
+            ident_open = false;
             ident_after_dot = false;
             last_sig_byte = Some(b);
             saw_newline = false;
-        } else if b == b'\n' {
-            saw_newline = true;
-            if matches!(last_sig_byte, Some(b';') | None) {
-                last_sig_byte = Some(b'\n');
+        } else {
+            ident_open = false;
+            if b == b'\n' {
+                saw_newline = true;
+                if matches!(last_sig_byte, Some(b';') | None) {
+                    last_sig_byte = Some(b'\n');
+                }
             }
         }
 
@@ -1347,6 +1376,19 @@ mod tests {
         ));
         assert!(js_references_image_data(
             "const ratio = a\n  / __imageData.length\n  / 2;\nreturn ratio;"
+        ));
+        // Semicolon-less JS (`1\nreturn`, `else return`) and multi-line chained division.
+        assert!(!js_references_image_data(
+            "const x = 1\nreturn /__imageData/.test(s)"
+        ));
+        assert!(js_references_image_data(
+            "if (a) x(); else return /'/g.test(s) ? __imageData : null"
+        ));
+        assert!(js_references_image_data(
+            "const r = a\n  / __imageData.length /\n  2;\nreturn r;"
+        ));
+        assert!(js_references_image_data(
+            "const r = a\n  / __imageData.length/i;\nreturn r;"
         ));
     }
 }

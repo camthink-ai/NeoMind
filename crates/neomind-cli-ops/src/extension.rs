@@ -780,9 +780,13 @@ fn load_invoke_params(
     params_json: Option<&str>,
     params_file: Option<&std::path::Path>,
 ) -> Result<serde_json::Value> {
+    const MAX_PARAMS_FILE_BYTES: u64 = 1024 * 1024;
     if let Some(path) = params_file {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("failed to read --params-file {}: {e}", path.display()))?;
+        let text = crate::json_arg::read_bounded_regular_file(
+            path,
+            "--params-file",
+            MAX_PARAMS_FILE_BYTES,
+        )?;
         let v = crate::json_arg::parse_json_arg(text.trim())
             .map_err(|e| anyhow::anyhow!("--params-file must contain a JSON object: {e}"))?;
         if !v.is_object() && !v.is_null() {

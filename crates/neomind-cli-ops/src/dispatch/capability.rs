@@ -240,8 +240,14 @@ fn load_classify_params(
     params_json: Option<&str>,
     params_file: Option<&Path>,
 ) -> Result<serde_json::Value, String> {
+    const MAX_PARAMS_FILE_BYTES: u64 = 1024 * 1024;
     if let Some(path) = params_file {
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let text = crate::json_arg::read_bounded_regular_file(
+            path,
+            "--params-file",
+            MAX_PARAMS_FILE_BYTES,
+        )
+        .map_err(|e| e.to_string())?;
         let v = crate::json_arg::parse_json_arg_str(text.trim())?;
         if !v.is_object() && !v.is_null() {
             return Err("params file must be a JSON object".into());

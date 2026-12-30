@@ -277,24 +277,9 @@ fn parse_json_arg_or_file(raw: &str) -> std::result::Result<serde_json::Value, S
             return Err("Empty file path after '@'".to_string());
         }
         let path = std::path::Path::new(path_str);
-        let meta = std::fs::metadata(path)
-            .map_err(|e| format!("Failed to inspect JSON file '{}': {e}", path.display()))?;
-        if !meta.is_file() {
-            return Err(format!(
-                "JSON path '{}' is not a regular file",
-                path.display()
-            ));
-        }
-        if meta.len() > MAX_CLI_JSON_FILE_BYTES {
-            return Err(format!(
-                "JSON file '{}' size ({} bytes) exceeds maximum {} MiB",
-                path.display(),
-                meta.len(),
-                MAX_CLI_JSON_FILE_BYTES / (1024 * 1024)
-            ));
-        }
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read JSON file '{}': {e}", path.display()))?;
+        let content =
+            crate::json_arg::read_bounded_regular_file(path, "JSON file", MAX_CLI_JSON_FILE_BYTES)
+                .map_err(|e| format!("{e:#}"))?;
         return crate::json_arg::parse_json_arg(&content).map_err(|e| format!("{e:#}"));
     }
     crate::json_arg::parse_json_arg(trimmed).map_err(|e| format!("{e:#}"))
@@ -312,24 +297,15 @@ fn load_image_as_data_url(spec: &str) -> std::result::Result<String, String> {
         return Ok(img.to_data_url());
     }
     let path = std::path::Path::new(trimmed);
-    let meta = std::fs::metadata(path)
-        .map_err(|e| format!("Failed to inspect image file '{}': {e}", path.display()))?;
-    if !meta.is_file() {
-        return Err(format!(
-            "Image path '{}' is not a regular file",
-            path.display()
-        ));
+    let bytes = crate::json_arg::read_bounded_regular_file_bytes(
+        path,
+        "image file",
+        MAX_CLI_DECIDE_IMAGE_BYTES,
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    if bytes.is_empty() {
+        return Err(format!("Image file '{}' is empty", path.display()));
     }
-    if meta.len() == 0 || meta.len() > MAX_CLI_DECIDE_IMAGE_BYTES {
-        return Err(format!(
-            "Image file '{}' size ({} bytes) must be between 1 byte and {} MiB",
-            path.display(),
-            meta.len(),
-            MAX_CLI_DECIDE_IMAGE_BYTES / (1024 * 1024)
-        ));
-    }
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("Failed to read image file '{}': {e}", path.display()))?;
     let mime = sniff_image_mime(&bytes).ok_or_else(|| {
         format!(
             "File '{}' is not a supported image (expected JPEG, PNG, WebP, or GIF)",
@@ -601,6 +577,21 @@ pub async fn decide(client: &ApiClient, args: DecideArgs) -> Result<CliResponse>
             "Provide at least one question via --noul, --choice + --options, --score, --questions, or --batch".to_string(),
             "MISSING_QUESTIONS",
             "Example: neomind llm decide --state \"temp=-4C\" --noul \"Is temp above -12C?\"",
+        ));
+    }
+
+    if args.images.len() > neomind_core::decision::MAX_DECISION_IMAGES {
+        return Ok(CliResponse::error_with_suggestion(
+            format!(
+                "Too many --image attachments ({}; maximum is {})",
+                args.images.len(),
+                neomind_core::decision::MAX_DECISION_IMAGES
+            ),
+            "INVALID_ARGUMENTS",
+            format!(
+                "Provide at most {} --image arguments per decision call.",
+                neomind_core::decision::MAX_DECISION_IMAGES
+            ),
         ));
     }
 

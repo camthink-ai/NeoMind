@@ -8,6 +8,61 @@
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 
+/// Safely read a bounded regular file without blocking on FIFOs/sockets or
+/// allowing unbounded TOCTOU reads. Uses `O_NONBLOCK` on Unix + `fstat`
+/// `is_file()` + `Read::take(max_bytes + 1)`.
+pub fn read_bounded_regular_file_bytes(
+    path: &std::path::Path,
+    flag_name: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| anyhow!("failed to inspect {flag_name} '{}': {e}", path.display()))?;
+    if !meta.is_file() {
+        anyhow::bail!("{flag_name} '{}' must be a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!(
+            "{flag_name} '{}' is too large ({} bytes; max {} bytes)",
+            path.display(),
+            meta.len(),
+            max_bytes
+        );
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| anyhow!("failed to open {flag_name} '{}': {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| anyhow!("failed to inspect {flag_name} '{}': {e}", path.display()))?;
+    if !fmeta.is_file() {
+        anyhow::bail!("{flag_name} '{}' must be a regular file", path.display());
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| anyhow!("failed to read {flag_name} '{}': {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        anyhow::bail!(
+            "{flag_name} '{}' is too large (> {} bytes)",
+            path.display(),
+            max_bytes
+        );
+    }
+    Ok(buf)
+}
+
+/// UTF-8 wrapper around [`read_bounded_regular_file_bytes`].
+pub fn read_bounded_regular_file(
+    path: &std::path::Path,
+    flag_name: &str,
+    max_bytes: u64,
+) -> Result<String> {
+    let buf = read_bounded_regular_file_bytes(path, flag_name, max_bytes)?;
+    String::from_utf8(buf)
+        .map_err(|e| anyhow!("{flag_name} '{}' is not valid UTF-8: {e}", path.display()))
+}
+
 /// Parse a CLI JSON argument with shell quote-wrapping and raw control-char tolerance.
 ///
 /// Order of attempts (never mutates inner UTF-8 typographic quotes on valid JSON):

@@ -98,26 +98,56 @@ struct DeviceInFlightCoordinator {
     state: parking_lot::Mutex<HashMap<String, DeviceInFlightSlot>>,
 }
 
+fn merge_missing_image_fields(
+    target: &mut serde_json::Value,
+    source_with_image: &serde_json::Value,
+) {
+    if json_value_contains_image(target, 0) || !json_value_contains_image(source_with_image, 0) {
+        return;
+    }
+    if let (Some(dst_vals), Some(src_vals)) = (
+        target.get_mut("values").and_then(|v| v.as_object_mut()),
+        source_with_image.get("values").and_then(|v| v.as_object()),
+    ) {
+        for (k, v) in src_vals {
+            if json_value_contains_image(v, 0) && !dst_vals.contains_key(k) {
+                dst_vals.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if !json_value_contains_image(target, 0) {
+        *target = source_with_image.clone();
+    }
+}
+
 impl DeviceInFlightCoordinator {
+    fn is_in_flight(&self, device_id: &str) -> bool {
+        self.state.lock().contains_key(device_id)
+    }
+
     fn try_begin_or_enqueue(
         &self,
         device_id: &str,
-        batch: PendingDeviceBatch,
+        mut batch: PendingDeviceBatch,
     ) -> Option<PendingDeviceBatch> {
         let mut map = self.state.lock();
         if let Some(slot) = map.get_mut(device_id) {
             if batch.seq < slot.last_seq {
                 // Late-resuming task carrying an older snapshot: preserve any
-                // image-dirty signal without overwriting newer `raw_data`.
+                // image-dirty signal without overwriting newer scalar `raw_data`
+                // (merging only missing image fields if the newer snapshot lost them).
                 if batch.had_new_image {
                     if let Some(ref mut existing) = slot.pending {
                         existing.had_new_image = true;
+                        merge_missing_image_fields(&mut existing.raw_data, &batch.raw_data);
                     } else if !slot.active_had_new_image {
-                        // Active worker started from a newer non-image heartbeat;
-                        // schedule a follow-up pass with the latest snapshot and
-                        // `had_new_image = true` so the vision transform still runs.
+                        let mut raw_data = slot
+                            .latest_raw_data
+                            .clone()
+                            .unwrap_or_else(|| batch.raw_data.clone());
+                        merge_missing_image_fields(&mut raw_data, &batch.raw_data);
                         slot.pending = Some(PendingDeviceBatch {
-                            raw_data: slot.latest_raw_data.clone().unwrap_or(batch.raw_data),
+                            raw_data,
                             device_type: slot.latest_device_type.clone().or(batch.device_type),
                             had_new_image: true,
                             seq: slot.last_seq,
@@ -126,8 +156,14 @@ impl DeviceInFlightCoordinator {
                 }
                 return None;
             }
-            let had_new_image =
-                slot.pending.as_ref().is_some_and(|p| p.had_new_image) || batch.had_new_image;
+            let prev_had_image = slot.pending.as_ref().is_some_and(|p| p.had_new_image);
+            let had_new_image = prev_had_image || batch.had_new_image;
+            if prev_had_image
+                && !batch.had_new_image
+                && let Some(prev) = slot.pending.as_ref()
+            {
+                merge_missing_image_fields(&mut batch.raw_data, &prev.raw_data);
+            }
             slot.last_seq = batch.seq;
             slot.latest_raw_data = Some(batch.raw_data.clone());
             slot.latest_device_type = batch.device_type.clone();
@@ -344,6 +380,7 @@ impl TransformEventService {
                                 entries.sort_unstable_by_key(|(_, ts)| *ts);
                                 let drop: std::collections::HashSet<String> = entries
                                     .into_iter()
+                                    .filter(|(k, _)| !in_flight_coordinator.is_in_flight(k))
                                     .take(MAX_TRACKED_DEVICES / 2)
                                     .map(|(k, _)| k)
                                     .collect();

@@ -394,12 +394,19 @@ fn resolve_mqtt_config(
                 "custom_mqtt.qos must be 0, 1, or 2",
             ));
         }
-        let topic_prefix = custom
+        let raw_topic = custom
             .topic_prefix
-            .as_ref()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(default_prefix);
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(t) = raw_topic
+            && t.trim_matches('/').is_empty()
+        {
+            return Err(ErrorResponse::bad_request(
+                "custom_mqtt.topic_prefix must contain a valid non-slash topic path",
+            ));
+        }
+        let topic_prefix = raw_topic.map(|s| s.to_string()).unwrap_or(default_prefix);
         let client_id = custom
             .client_id
             .as_ref()

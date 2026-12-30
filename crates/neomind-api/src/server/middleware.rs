@@ -296,6 +296,10 @@ fn data_change_domain(path: &str) -> Option<String> {
         {
             None
         }
+        // Mutating LLM backend CRUD lives under `/api/llm-backends*` (maps to UI `llm` domain);
+        // read-only connectivity probes (`POST /api/llm-backends/:id/test`) are excluded.
+        "llm-backends" if path.trim_end_matches('/').ends_with("/test") => None,
+        "llm-backends" => Some("llm".to_string()),
         "devices"
         | "device-types"
         | "automations"
@@ -400,8 +404,13 @@ mod data_change_tests {
         assert_eq!(data_change_domain("/api/llm/decision"), None);
         assert_eq!(data_change_domain("/api/llm/decision/batch"), None);
         assert_eq!(data_change_domain("/api/llm/generate"), None);
+        assert_eq!(data_change_domain("/api/llm-backends/b1/test"), None);
         assert_eq!(
-            data_change_domain("/api/llm/backends"),
+            data_change_domain("/api/llm-backends"),
+            Some("llm".to_string())
+        );
+        assert_eq!(
+            data_change_domain("/api/llm-backends/b1/activate"),
             Some("llm".to_string())
         );
         // auth / events / telemetry / chat-ws never emit
