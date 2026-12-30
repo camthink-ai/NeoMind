@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use neomind_core::decision::{
     DecisionAnswer, DecisionPillarMode, DecisionQuestion, DecisionRequest, DecisionRequestMeta,
-    DecisionResponse, DecisionRuntime, IndexMap, clip_chars, is_d1_capable_runtime,
+    DecisionResponse, DecisionRuntime, IndexMap, is_d1_capable_runtime,
 };
 
 pub const DEFAULT_MEMORY_GATE_THRESHOLD: f32 = 0.45;
@@ -47,10 +47,14 @@ impl Default for MemoryGateConfig {
 
 impl MemoryGateConfig {
     pub fn from_env() -> Self {
+        Self::from_env_for_model(None)
+    }
+
+    pub fn from_env_for_model(model: Option<&str>) -> Self {
         let mode = DecisionPillarMode::from_env("memory_gate", "NEOMIND_SYSTEMONE_MEMORY_GATE");
         let threshold = neomind_core::decision::effective_pillar_threshold(
             "memory_gate",
-            None,
+            model,
             "NEOMIND_SYSTEMONE_MEMORY_THRESHOLD",
             DEFAULT_MEMORY_GATE_THRESHOLD,
         )
@@ -83,6 +87,23 @@ pub enum MemoryGateOutcome {
         category: Option<String>,
         latency_ms: u64,
     },
+}
+
+fn clip_head_tail(s: &str, head: usize, tail: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= head + tail {
+        return trimmed.to_string();
+    }
+    let h: String = trimmed.chars().take(head).collect();
+    let t: String = trimmed
+        .chars()
+        .rev()
+        .take(tail)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{}\n...\n{}", h.trim_end(), t.trim_start())
 }
 
 pub fn build_memory_gate_request(
@@ -140,8 +161,8 @@ pub fn build_memory_gate_request(
     DecisionRequest {
         model: None,
         state: serde_json::json!({
-            "user_message": clip_chars(user_message, 600),
-            "assistant_reply": clip_chars(assistant_reply, 800),
+            "user_message": clip_head_tail(user_message, 250, 350),
+            "assistant_reply": clip_head_tail(assistant_reply, 300, 500),
         }),
         questions,
         images: Vec::new(),
@@ -239,7 +260,7 @@ pub async fn evaluate_memory_extract_gate_with_runtime(
     match res {
         Ok(Ok(resp)) => match parse_memory_gate_response(&resp) {
             Ok((p_worth, category)) => {
-                let should_skip = p_worth < cfg.threshold || category == "none";
+                let should_skip = p_worth < cfg.threshold || (category == "none" && p_worth < 0.70);
                 if cfg.mode == MemoryGateMode::Shadow {
                     neomind_core::decision::record_decision(
                         "memory_gate",
@@ -295,7 +316,7 @@ pub async fn evaluate_memory_extract_gate_with_runtime(
                         "memory_gate",
                         &resp.model,
                         "extract_durable",
-                        true,
+                        false,
                         latency_ms,
                         Some(p_worth),
                     );
@@ -532,5 +553,31 @@ mod tests {
                 ..
             } if model == "stage1_policy"
         ));
+    }
+
+    #[tokio::test]
+    async fn head_tail_clip_preserves_late_preference_and_high_worth_overrides_none_dilution() {
+        let long_user = format!("{}以后冷库告警发飞书", "日志内容".repeat(260));
+        let req = build_memory_gate_request(&long_user, "好的", 5000);
+        let clipped = req.state["user_message"].as_str().unwrap();
+        assert!(clipped.contains("\n...\n"));
+        assert!(clipped.ends_with("以后冷库告警发飞书"));
+
+        let rt = Arc::new(MockMemoryRt {
+            p_worth: 0.78,
+            category: "none",
+            delay_ms: 0,
+        });
+        let out = evaluate_memory_extract_gate_with_runtime(
+            "以后冷库告警发飞书，二号库阈值 -12°C",
+            "已记录。",
+            Some(rt),
+            &MemoryGateConfig::default(),
+        )
+        .await;
+        assert!(
+            matches!(out, MemoryGateOutcome::ProceedLlm { .. }),
+            "high p_worth=0.78 must NOT be vetoed by softmax dilution into 'none': {out:?}"
+        );
     }
 }

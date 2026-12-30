@@ -2768,7 +2768,9 @@ async fn rknn3_react_followup_is_strictly_append_only_while_standard_llamacpp_ke
         assert_eq!(t2[5]["content"], "总结一下");
     }
 
-    // 2. Non-RK GGUF keeps [Turn Context] and Original user request even if name mentions rk1828.
+    // 2. Non-RK GGUF keeps [Turn Context] on Round 1 even if name mentions rk1828,
+    // and keeps Round 2 strictly append-only (pinning Round-1 [Turn Context] before User
+    // and omitting the synthetic "Original user request" tail so SWA KV cache stays hot).
     {
         let (iface, requests) = make_iface("qwen3-rk1828-gguf", false).await;
 
@@ -2803,11 +2805,31 @@ async fn rknn3_react_followup_is_strictly_append_only_while_standard_llamacpp_ke
                 .as_str()
                 .is_some_and(|s| s.contains("[Turn Context]"))
         );
+        assert_eq!(
+            r2.len(),
+            5,
+            "standard llamacpp native-tool followup stays append-only [Sys, TurnCtx, U1, A1, T1]"
+        );
+        for idx in 0..r1.len() {
+            assert_eq!(
+                r2[idx]["role"], r1[idx]["role"],
+                "standard llamacpp Round 2 role mismatch at index {idx}"
+            );
+            assert_eq!(
+                r2[idx]["content"], r1[idx]["content"],
+                "standard llamacpp Round 2 content mismatch at index {idx}"
+            );
+            assert_eq!(
+                r2[idx]["tool_calls"], r1[idx]["tool_calls"],
+                "standard llamacpp Round 2 tool_calls mismatch at index {idx}"
+            );
+        }
         assert!(
-            r2.last().unwrap()["content"]
+            r2[4]["content"]
                 .as_str()
-                .is_some_and(|s| s.contains("Original user request")),
-            "standard llamacpp keeps Original user request followup"
+                .is_some_and(|s| s.contains("[Tool: cli returned]")),
+            "standard llamacpp Round 2 must end directly on the tool result: {:?}",
+            r2[4]
         );
     }
 }
@@ -3083,4 +3105,299 @@ async fn rknn3_pinned_skill_and_tool_skill_load_keep_strict_prefix_across_rounds
         }
         assert_eq!(turn2[7]["content"], "总结要点");
     }
+}
+
+#[tokio::test]
+async fn llamacpp_local_native_tools_strict_append_only_pins_turn_context_across_rounds() {
+    struct LocalLlamaCapture {
+        inner: MockLlmRuntime,
+        requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for LocalLlamaCapture {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new("llamacpp")
+        }
+        fn model_name(&self) -> &str {
+            "sparkx2.6-1.7b"
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            let mut caps = self.inner.capabilities();
+            caps.max_context = Some(65536);
+            caps.function_calling = true;
+            caps.thinking_display = true;
+            caps
+        }
+        fn max_context_length(&self) -> usize {
+            65536
+        }
+        async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
+            self.inner.generate(input).await
+        }
+        async fn generate_stream(
+            &self,
+            input: LlmInput,
+        ) -> std::result::Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>
+        {
+            self.requests.lock().unwrap().push(serde_json::json!({
+                "messages": input.messages,
+            }));
+            self.inner.generate_stream(input).await
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
+    iface
+        .set_llm(Arc::new(LocalLlamaCapture {
+            inner: MockLlmRuntime::new(vec![
+                MockResponse::text("r1"),
+                MockResponse::text("r2"),
+                MockResponse::text("r3_nudge"),
+                MockResponse::text("r4_tool2"),
+                MockResponse::text("turn2"),
+                MockResponse::text("turn2_r2"),
+            ]),
+            requests: requests.clone(),
+        }))
+        .await;
+    iface.set_tool_definitions(vec![tool("shell")]).await;
+    // Seed Round-1 TaskState so `[Turn Context]` is present on Round 1.
+    iface
+        .set_task_state_prompt(Some(
+            "## Active Task State\n- Goal: create device".to_string(),
+        ))
+        .await;
+
+    let u1_text = "创建测试设备并运行脚本";
+    let u1 = neomind_core::Message::user(u1_text);
+    let a1 = crate::agent::types::AgentMessage::assistant_with_tools(
+        "",
+        vec![crate::agent::types::ToolCall {
+            id: "call_1".to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({"command": "neomind device list"}),
+            result: Some(serde_json::json!({"devices": []})),
+            round: Some(1),
+        }],
+    )
+    .to_core();
+    let t1 = crate::agent::types::AgentMessage::tool_result("shell", "{\"devices\":[]}").to_core();
+
+    // Round 1: captures `[System, TurnContext_R1, User_R1]`
+    drain(iface.chat_stream_with_history(u1_text, &[]).await.unwrap()).await;
+
+    // Mutate TaskState mid-turn — Round 2 MUST still replay frozen TurnContext_R1
+    // before User_R1 and drop the synthetic `Round 2 of processing` tail.
+    iface
+        .set_task_state_prompt(Some(
+            "## Active Task State\n- Goal: create device\n- Done: device list".to_string(),
+        ))
+        .await;
+    drain(
+        iface
+            .chat_stream_tool_followup(
+                u1_text,
+                "Round 2 of processing.",
+                &[u1.clone(), a1.clone(), t1.clone()],
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // Round 3 (nudge, allow_append_only=false): keeps TurnContext_R1 pinned
+    // before User_R1 and appends ONLY the nudge at the tail.
+    drain(
+        iface
+            .chat_stream_tool_followup_with_choice_and_mode(
+                u1_text,
+                "Please execute the remaining step now.",
+                &[u1.clone(), a1.clone(), t1.clone()],
+                None,
+                None,
+                false,
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // Round 4 (2nd tool round): strict append-only extension of Round 2
+    // `[System, TurnContext_R1, User_R1, Asst_1, Tool_1+anchor, Asst_2, Tool_2+anchor]`.
+    let a2_tool = crate::agent::types::AgentMessage::assistant_with_tools(
+        "",
+        vec![crate::agent::types::ToolCall {
+            id: "call_2".to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({"command": "neomind device create --name test"}),
+            result: Some(serde_json::json!({"device_id": "d1"})),
+            round: Some(2),
+        }],
+    )
+    .to_core();
+    let t2_tool =
+        crate::agent::types::AgentMessage::tool_result("shell", "{\"device_id\":\"d1\"}").to_core();
+    drain(
+        iface
+            .chat_stream_tool_followup(
+                u1_text,
+                "Round 3 of processing.",
+                &[
+                    u1.clone(),
+                    a1.clone(),
+                    t1.clone(),
+                    a2_tool.clone(),
+                    t2_tool.clone(),
+                ],
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // Next user turn (English): clears pinned TurnContext_R1 so Turn 2 sees updated TaskState
+    // and English tool follow-up gets an English goal+language anchor.
+    let a2 = crate::agent::types::AgentMessage::assistant("已完成").to_core();
+    let u2_text = "Check the created device status now";
+    let u2 = neomind_core::Message::user(u2_text);
+    drain(
+        iface
+            .chat_stream_with_history(u2_text, &[u1.clone(), a1.clone(), t1.clone(), a2.clone()])
+            .await
+            .unwrap(),
+    )
+    .await;
+    drain(
+        iface
+            .chat_stream_tool_followup(
+                u2_text,
+                "Round 2 of processing.",
+                &[u1, a1, t1, a2, u2, a2_tool, t2_tool],
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 6);
+    let r1 = captured[0]["messages"].as_array().unwrap();
+    let r2 = captured[1]["messages"].as_array().unwrap();
+    let r3 = captured[2]["messages"].as_array().unwrap();
+    let r4 = captured[3]["messages"].as_array().unwrap();
+    let t2 = captured[4]["messages"].as_array().unwrap();
+    let t2_r2 = captured[5]["messages"].as_array().unwrap();
+
+    // Round 1: [System, TurnContext_R1, User_R1]
+    assert_eq!(r1.len(), 3);
+    assert!(
+        r1[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("[Turn Context]")
+    );
+    assert_eq!(r1[2]["content"], u1_text);
+
+    // Round 2: strict append-only extension [System, TurnContext_R1, User_R1, Asst_1, Tool_1+anchor]
+    assert_eq!(
+        r2.len(),
+        5,
+        "Round 2 must omit ephemeral user followup: {r2:?}"
+    );
+    for idx in 0..r1.len() {
+        assert_eq!(
+            r2[idx]["role"], r1[idx]["role"],
+            "role mismatch at index {idx} between Round 1 and Round 2"
+        );
+        assert_eq!(
+            r2[idx]["content"], r1[idx]["content"],
+            "content mismatch at index {idx} between Round 1 and Round 2"
+        );
+        assert_eq!(
+            r2[idx]["tool_calls"], r1[idx]["tool_calls"],
+            "tool_calls mismatch at index {idx} between Round 1 and Round 2"
+        );
+    }
+    let r2_tool_content = r2[4]["content"].as_str().unwrap();
+    assert!(
+        r2_tool_content.contains("[Tool: shell returned]")
+            && r2_tool_content
+                .contains("[User request (reply in Chinese): 创建测试设备并运行脚本]"),
+        "Round 2 must end on tool result with immutable ZH goal anchor: {r2_tool_content:?}"
+    );
+
+    // Round 3 (nudge): strict append-only extension of Round 2 + trailing nudge
+    assert_eq!(r3.len(), 6);
+    for idx in 0..r2.len() {
+        assert_eq!(
+            r3[idx]["role"], r2[idx]["role"],
+            "role mismatch at index {idx} between Round 2 and nudge Round 3"
+        );
+        assert_eq!(
+            r3[idx]["content"], r2[idx]["content"],
+            "content mismatch at index {idx} between Round 2 and nudge Round 3"
+        );
+        assert_eq!(
+            r3[idx]["tool_calls"], r2[idx]["tool_calls"],
+            "tool_calls mismatch at index {idx} between Round 2 and nudge Round 3"
+        );
+    }
+    assert!(
+        r3[5]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Please execute the remaining step now.")
+    );
+
+    // Round 4 (2nd tool round): prefix 0..5 MUST remain 100% identical to Round 2 (KV-safe!)
+    // and new Tool_2 carries the same immutable ZH goal anchor.
+    assert_eq!(r4.len(), 7);
+    for idx in 0..r2.len() {
+        assert_eq!(
+            r4[idx]["role"], r2[idx]["role"],
+            "role mismatch at index {idx} between Round 2 and Round 4"
+        );
+        assert_eq!(
+            r4[idx]["content"], r2[idx]["content"],
+            "content mismatch at index {idx} between Round 2 and Round 4"
+        );
+        assert_eq!(
+            r4[idx]["tool_calls"], r2[idx]["tool_calls"],
+            "tool_calls mismatch at index {idx} between Round 2 and Round 4"
+        );
+    }
+    assert!(
+        r4[6]["content"]
+            .as_str()
+            .unwrap()
+            .contains("[User request (reply in Chinese): 创建测试设备并运行脚本]")
+    );
+
+    // Turn 2 picks up the updated TaskState (cleared pinned_turn_context),
+    // and its tool follow-up gets an English goal anchor without mutating Turn 1's anchor.
+    let t2_ctx = t2
+        .iter()
+        .find(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("[Turn Context]"))
+        })
+        .expect("Turn 2 must include updated [Turn Context]");
+    assert!(
+        t2_ctx["content"]
+            .as_str()
+            .unwrap()
+            .contains("Done: device list")
+    );
+    assert!(
+        t2_r2.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("[User request (reply in English): Check the created device status now]")
+    );
 }

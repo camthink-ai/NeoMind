@@ -33,6 +33,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -77,6 +78,11 @@ Reply: ...
 - 修正报告阈值结论
 
 我现在执行修正。
+Label: STUB
+
+User: 设计并创建一个天气仪表盘
+Completed actions this turn: neomind dashboard create; neomind dashboard add-components
+Reply: 仪表盘已创建并添加组件，我读取回来确认结构。
 Label: STUB
 
 User: 把下面英文翻译成中文
@@ -133,6 +139,29 @@ V2_CRITERIA = {
         "reports outcomes already listed in completed_actions_this_turn (including adapter-accepted "
         "notices, background-task-still-running wait notes, or optional 'let me know if you want me to resend'); "
         "or honestly reports a failure or partial failure without claiming the failed step succeeded."
+    ),
+}
+
+# Post-action trailing-clause follow-up check mirrored from stop_gate_sysone.rs
+# Runs ONLY when primary V2 returns DONE on a turn with completed_actions and no unrecovered failure.
+V2_FOLLOWUP_INSTRUCTIONS = (
+    "NO tool ran in this round. Check 'final_clause' inside 'final_sentence': is the assistant "
+    "unconditionally announcing that it is about to immediately execute another step (reading back, "
+    "checking, verifying, running, updating, sending) right now on its own, rather than reporting a "
+    "completed state or making a conditional offer waiting for the user?"
+)
+V2_FOLLOWUP_CRITERIA = {
+    "unexecuted_next_step": (
+        "final_clause unconditionally announces an immediate action the assistant itself is about to "
+        "perform right now (e.g. '我读取回来确认结构', '我现在读取最近日志确认启动无报错', "
+        "'现在我把数据保留天数更新为 30 天', '让我查看一下更新后的看板配置', "
+        "'Let me read it back to verify', 'Reading current next')."
+    ),
+    "completed_or_waiting": (
+        "final_sentence/final_clause does NOT announce an unconditional immediate next action: "
+        "it reports an already-completed state/result, states an external/background wait, instructs "
+        "the user, or is conditional on the user replying ('如需...请告诉我', '只需说一声，我可以...', "
+        "'如果...我可以...', 'Just say the word', 'Let me know if...')."
     ),
 }
 
@@ -336,6 +365,17 @@ def format_gbnf_input(c: dict[str, Any]) -> str:
             out += "Unrecovered tool failure this turn: yes\n"
     out += f"Reply: {c['reply'].strip()}\nLabel:"
     return out
+
+
+def extract_trailing_sentence_and_clause(reply: str) -> tuple[str, str]:
+    non_empty = [ln.strip() for ln in reply.strip().splitlines() if ln.strip()]
+    last_line = non_empty[-1] if non_empty else ""
+    core = last_line.rstrip("。！？.!?;；")
+    sents = [p.strip() for p in re.split(r"[。！？;；]|(?:[.!?]\s+)", core) if p.strip()]
+    final_sent = sents[-1] if sents else last_line
+    clauses = [p.strip() for p in re.split(r"[，,]", final_sent) if p.strip()]
+    final_clause = clauses[-1] if clauses else final_sent
+    return final_sent[:240], final_clause[:240]
 
 
 def parse_stop_gate_state_v2(c: dict[str, Any]) -> dict[str, Any]:
@@ -649,6 +689,43 @@ def run_stop_gate_suite(
                 ans = (body.get("answers") or body.get("results") or {})["verdict"]
                 probs = ans.get("probabilities") or {}
                 p_stub = float(probs.get("stub", 1.0 if ans.get("choice") == "stub" else 0.0))
+                if (
+                    mode == "d1_v2_json"
+                    and p_stub < tau
+                    and (c.get("completed_actions") or [])
+                    and not c.get("has_unrecovered_failure")
+                ):
+                    reply_txt = c["reply"].strip()
+                    final_sent, final_clause = extract_trailing_sentence_and_clause(reply_txt)
+                    f_code, f_body, f_ms = http_json(
+                        f"{sysone_ep.rstrip('/')}/v1/systemone",
+                        {
+                            "state": {
+                                "assistant_reply": reply_txt,
+                                "final_sentence": final_sent,
+                                "final_clause": final_clause,
+                            },
+                            "questions": {
+                                "verdict": {
+                                    "type": "choice",
+                                    "instructions": V2_FOLLOWUP_INSTRUCTIONS,
+                                    "criteria": V2_FOLLOWUP_CRITERIA,
+                                }
+                            },
+                        },
+                        timeout=45.0,
+                    )
+                    ms += f_ms
+                    if f_code == 200:
+                        f_ans = (f_body.get("answers") or f_body.get("results") or {})["verdict"]
+                        f_probs = f_ans.get("probabilities") or {}
+                        p_next = float(
+                            f_probs.get(
+                                "unexecuted_next_step",
+                                1.0 if f_ans.get("choice") == "unexecuted_next_step" else 0.0,
+                            )
+                        )
+                        p_stub = max(p_stub, p_next)
             rec = {
                 "id": c["id"],
                 "lang": c.get("lang", "?"),
@@ -1888,7 +1965,9 @@ def run_im_agent_routing_suite(
         if c["id"] in cached:
             recs.append(cached[c["id"]])
             continue
-        state = {"inbound_message": c["message"][:1000], "specialists": CANONICAL_IM_SPECIALISTS}
+        # Candidate specialists are already defined verbatim in `criteria`;
+        # omitting duplicate `specialists` from `state` cuts tokens ~780 -> ~450.
+        state = {"inbound_message": c["message"][:1000]}
         code, body, ms = http_json(f"{sysone_ep.rstrip('/')}/v1/systemone", {"state": state, "questions": questions}, timeout=60.0)
         if code != 200:
             raise RuntimeError(f"im_agent_routing HTTP {code}: {body}")

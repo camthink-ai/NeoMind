@@ -503,31 +503,34 @@ impl ImRouter {
         let routed_specialist = if let (Some(resolver), Some(rt_resolver)) =
             (&self.specialist_agents, &self.decision_runtime)
         {
-            let cfg = crate::im_bridge::sysone_agent_router::ImAgentRoutingConfig::from_env();
-            if cfg.mode != crate::im_bridge::sysone_agent_router::ImAgentRoutingMode::Off {
-                if let Some(dec_rt) = (rt_resolver)() {
-                    let candidates = (resolver)().await;
-                    let min_thr = if existing.is_some() {
-                        cfg.rebind_threshold
-                    } else {
-                        cfg.threshold
-                    };
-                    let selected =
-                        crate::im_bridge::sysone_agent_router::route_im_specialist_agent(
-                            dec_rt,
-                            &m.text,
-                            &candidates,
-                            min_thr,
-                            &cfg,
-                        )
-                        .await
-                        .and_then(|d| d.selected);
-                    cached_candidates = Some(candidates);
-                    selected
+            let dec_rt_opt = (rt_resolver)();
+            let cfg =
+                crate::im_bridge::sysone_agent_router::ImAgentRoutingConfig::from_env_for_model(
+                    dec_rt_opt.as_ref().map(|r| r.model_name()),
+                );
+            if cfg.mode == crate::im_bridge::sysone_agent_router::ImAgentRoutingMode::Off {
+                neomind_core::decision::record_decision_skip("im_agent_routing", "mode_off");
+                None
+            } else if let Some(dec_rt) = dec_rt_opt {
+                let candidates = (resolver)().await;
+                let min_thr = if existing.is_some() {
+                    cfg.rebind_threshold
                 } else {
-                    None
-                }
+                    cfg.threshold
+                };
+                let selected = crate::im_bridge::sysone_agent_router::route_im_specialist_agent(
+                    dec_rt,
+                    &m.text,
+                    &candidates,
+                    min_thr,
+                    &cfg,
+                )
+                .await
+                .and_then(|d| d.selected);
+                cached_candidates = Some(candidates);
+                selected
             } else {
+                neomind_core::decision::record_decision_skip("im_agent_routing", "no_runtime");
                 None
             }
         } else {

@@ -48,10 +48,14 @@ impl Default for DiscoverySysOneConfig {
 
 impl DiscoverySysOneConfig {
     pub fn from_env() -> Self {
+        Self::from_env_for_model(None)
+    }
+
+    pub fn from_env_for_model(model: Option<&str>) -> Self {
         let mode = DecisionPillarMode::from_env("device_discovery", "NEOMIND_SYSTEMONE_DISCOVERY");
         let threshold = neomind_core::decision::effective_pillar_threshold(
             "device_discovery",
-            None,
+            model,
             "NEOMIND_SYSTEMONE_DISCOVERY_THRESHOLD",
             DEFAULT_DISCOVERY_THRESHOLD,
         )
@@ -437,7 +441,6 @@ async fn classify_unknown_fields_inner(
 const DISCOVERY_MEMO_TTL: Duration = Duration::from_secs(120);
 const DISCOVERY_MEMO_MAX_ENTRIES: usize = 512;
 const DISCOVERY_PACER_MAX_BACKLOG: usize = 64;
-const DEFAULT_DISCOVERY_CONCURRENCY: usize = 2;
 const DEFAULT_DISCOVERY_QUEUE_WAIT_MS: u64 = 15_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -453,6 +456,7 @@ struct DiscoveryMemoKey {
 /// cache so follow-up MQTT frames skip re-classifying already evaluated fields.
 pub struct DiscoverySchemaMemo {
     ttl: Duration,
+    negative_ttl: Duration,
     max_entries: usize,
     entries: std::sync::Mutex<IndexMap<DiscoveryMemoKey, (Option<FieldSemantic>, Instant)>>,
 }
@@ -467,8 +471,17 @@ impl DiscoverySchemaMemo {
     pub fn new(ttl: Duration, max_entries: usize) -> Self {
         Self {
             ttl,
+            negative_ttl: ttl.min(Duration::from_secs(15)),
             max_entries: max_entries.max(1),
             entries: std::sync::Mutex::new(IndexMap::new()),
+        }
+    }
+
+    fn entry_ttl(&self, cached: &Option<FieldSemantic>) -> Duration {
+        if cached.is_some() {
+            self.ttl
+        } else {
+            self.negative_ttl
         }
     }
 
@@ -513,11 +526,18 @@ impl DiscoverySchemaMemo {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.retain(|_, (_, ts)| now.duration_since(*ts) < self.ttl);
+        guard.retain(|_, (cached, ts)| {
+            let eff_ttl = if cached.is_some() {
+                self.ttl
+            } else {
+                self.negative_ttl
+            };
+            now.duration_since(*ts) < eff_ttl
+        });
         for field in fields {
             let k = Self::key(model, device_id, field, threshold);
             if let Some((cached, ts)) = guard.get(&k)
-                && now.duration_since(*ts) < self.ttl
+                && now.duration_since(*ts) < self.entry_ttl(cached)
             {
                 if let Some(sem) = cached {
                     hits.insert(field.path.clone(), sem.clone());
@@ -596,10 +616,11 @@ impl DiscoveryPacerState {
     }
 
     pub fn from_env() -> Self {
+        let default_conc = neomind_core::decision::global_gateway_p2_slots().max(1);
         let concurrency = std::env::var("NEOMIND_SYSTEMONE_DISCOVERY_CONCURRENCY")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(DEFAULT_DISCOVERY_CONCURRENCY)
+            .unwrap_or(default_conc)
             .clamp(1, 16);
         let queue_wait_ms = std::env::var("NEOMIND_SYSTEMONE_DISCOVERY_QUEUE_WAIT_MS")
             .ok()
@@ -710,10 +731,6 @@ pub async fn classify_unknown_fields_paced(
         neomind_core::decision::record_decision_skip("device_discovery", "discovery_backlog_full");
         return out;
     }
-    if still_uncached.is_empty() {
-        neomind_core::decision::record_decision_skip("device_discovery", "schema_memo_hit");
-        return out;
-    }
 
     let _permit = match tokio::time::timeout(
         Duration::from_millis(pacer.queue_wait_ms),
@@ -731,10 +748,30 @@ pub async fn classify_unknown_fields_paced(
         }
     };
 
-    let (rescued, clean_200_enforcing, answered_paths) =
-        classify_unknown_fields_inner(device_id, &still_uncached, sample_preview, Some(rt), cfg)
-            .await;
-    if clean_200_enforcing {
+    // Chunk unknown fields into 8-field batches (up to 32 fields total) so large
+    // PLC/Modbus devices aren't truncated at 16 or pushed past the 5s timeout.
+    const DISCOVERY_CHUNK_FIELDS: usize = 8;
+    const DISCOVERY_MAX_TOTAL_FIELDS: usize = 32;
+    let mut rescued = HashMap::new();
+    let mut all_clean = true;
+    let mut answered_paths = std::collections::HashSet::new();
+    for chunk in still_uncached
+        .iter()
+        .take(DISCOVERY_MAX_TOTAL_FIELDS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .chunks(DISCOVERY_CHUNK_FIELDS)
+    {
+        let (chunk_rescued, clean_200, chunk_answered) =
+            classify_unknown_fields_inner(device_id, chunk, sample_preview, Some(rt.clone()), cfg)
+                .await;
+        rescued.extend(chunk_rescued);
+        answered_paths.extend(chunk_answered);
+        if !clean_200 {
+            all_clean = false;
+        }
+    }
+    if all_clean {
         memo.insert_batch(
             &model,
             device_id,

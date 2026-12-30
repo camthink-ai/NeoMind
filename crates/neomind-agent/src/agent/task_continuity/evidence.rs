@@ -30,9 +30,8 @@ fn is_recovered_by_later_success(op: &OperationRecord, later_ops: &[OperationRec
         if later.origin_turn_id != op.origin_turn_id || later.status != OperationStatus::Succeeded {
             return false;
         }
-        let is_file_recovery = is_file_mutation_tool(&op.tool_name)
-            && (later.tool_name == op.tool_name
-                || (op.tool_name == "file_edit" && later.tool_name == "file_write"));
+        let is_file_recovery =
+            is_file_mutation_tool(&op.tool_name) && is_file_mutation_tool(&later.tool_name);
         if is_file_recovery {
             if !file_targets_compatible(op.target.as_deref(), later.target.as_deref()) {
                 return false;

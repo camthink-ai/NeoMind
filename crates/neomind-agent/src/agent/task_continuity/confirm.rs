@@ -13,6 +13,7 @@ pub struct PendingBulkDelete {
     pub domain: String,
     pub targets: Vec<String>,
     pub turn: u64,
+    pub subset_narrowed: bool,
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -680,6 +681,7 @@ impl TaskState {
             domain,
             targets,
             turn,
+            subset_narrowed: false,
         };
         self.pending_bulk_delete = Some(pending.clone());
         pending
@@ -807,7 +809,7 @@ impl TaskState {
         self.user_authorized_new_op = None;
     }
 
-    pub(super) fn now_ms() -> u64 {
+    pub(crate) fn now_ms() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -870,6 +872,7 @@ impl TaskState {
             // Refresh validity on reuse so repeat gate hits don't leave a
             // near-expiry chip that the UI cannot extend.
             existing.valid_until_ms = now.saturating_add(UNKNOWN_RERUN_CONFIRM_VALIDITY_MS);
+            existing.issued_turn = self.turn_count;
             let refreshed = existing.clone();
             self.confirm_lifecycle_notices
                 .push(ConfirmLifecycleNotice::Requested(refreshed.clone()));
@@ -882,6 +885,7 @@ impl TaskState {
             tool_name: tool_name.to_string(),
             target,
             valid_until_ms: now.saturating_add(UNKNOWN_RERUN_CONFIRM_VALIDITY_MS),
+            issued_turn: self.turn_count,
         };
         self.pending_confirm_requests.push(req.clone());
         self.confirm_lifecycle_notices

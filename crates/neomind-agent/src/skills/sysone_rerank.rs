@@ -59,10 +59,14 @@ impl Default for SkillRerankConfig {
 
 impl SkillRerankConfig {
     pub fn from_env() -> Self {
+        Self::from_env_for_model(None)
+    }
+
+    pub fn from_env_for_model(model: Option<&str>) -> Self {
         let mode = DecisionPillarMode::from_env("skill_routing", "NEOMIND_SYSTEMONE_SKILL_RERANK");
         let threshold = neomind_core::decision::effective_pillar_threshold(
             "skill_routing",
-            None,
+            model,
             "NEOMIND_SYSTEMONE_SKILL_THRESHOLD",
             DEFAULT_SKILL_RERANK_THRESHOLD,
         )
@@ -358,11 +362,19 @@ pub fn extract_reranked_skills(
         if !probabilities.is_empty() {
             // Multi-way Choice(multiple=true) emits sub-probability mass summing <= 1.0,
             // so judge skill plausibility relative to `p_none` (Bayes factor) rather
-            // than an absolute 0.50 cutoff.
-            if max_skill_p < 0.10
-                || (has_none_prob && p_none >= 0.50 && p_none >= max_skill_p)
-                || (has_none_prob && p_none > max_skill_p * 1.15 && max_skill_p < threshold)
-            {
+            // than an absolute 0.50 cutoff. When Stage-1 already matched lexical keywords,
+            // protect multi-skill queries from softmax splitting by requiring stronger
+            // `p_none` dominance before clearing valid Stage-1 hits.
+            let has_stage1_hits = candidates.iter().any(|c| c.stage1_score > 0.0);
+            let top_skills_sum: f32 = skill_probs.iter().take(3).map(|(_, p)| *p).sum();
+            let reject_none = if has_stage1_hits {
+                max_skill_p < 0.10 || (has_none_prob && p_none >= 0.65 && p_none >= top_skills_sum)
+            } else {
+                max_skill_p < 0.10
+                    || (has_none_prob && p_none >= 0.50 && p_none >= max_skill_p)
+                    || (has_none_prob && p_none > max_skill_p * 1.15 && max_skill_p < threshold)
+            };
+            if reject_none {
                 return Ok(Vec::new());
             }
 
@@ -976,5 +988,33 @@ mod tests {
         let cand = SkillCandidate::from_skill(&skill, 0.0);
         assert!(cand.description.starts_with("创建与运维定时巡检智能体"));
         assert_eq!(cand.description.chars().count(), 105);
+    }
+
+    #[test]
+    fn stage1_lexical_hits_survive_multi_skill_softmax_split() {
+        let cands = vec![
+            SkillCandidate {
+                id: "rule-management".into(),
+                name: "Rule Management".into(),
+                description: "Create rules".into(),
+                stage1_score: 2.5,
+            },
+            SkillCandidate {
+                id: "device-management".into(),
+                name: "Device Management".into(),
+                description: "Manage devices".into(),
+                stage1_score: 2.0,
+            },
+        ];
+        let resp = make_choice_resp(&[
+            ("rule-management", 0.28),
+            ("device-management", 0.25),
+            ("none", 0.35),
+        ]);
+        let kept = extract_reranked_skills(&resp, &cands, true, 0.50).unwrap();
+        assert!(
+            !kept.is_empty(),
+            "Stage-1 lexical hits must not be wiped by mild softmax split (p_none=0.35)"
+        );
     }
 }

@@ -86,13 +86,17 @@ impl TaskState {
     /// Prompt block for the production assemble path (operations / done / next).
     /// Returns `None` when there is nothing useful to inject.
     pub fn to_prompt_section(&self) -> Option<String> {
-        if matches!(self.status, TaskStatus::Idle | TaskStatus::Cancelled) {
+        if matches!(self.status, TaskStatus::Cancelled) {
+            return None;
+        }
+        if matches!(self.status, TaskStatus::Idle) && self.pending_llm_directives.is_empty() {
             return None;
         }
         if self.confirmed_steps.is_empty()
             && self.next_action.is_none()
             && self.write_ledger.is_empty()
             && self.operations.is_empty()
+            && self.pending_llm_directives.is_empty()
             && !matches!(self.status, TaskStatus::Halted { .. })
         {
             return None;
@@ -174,6 +178,12 @@ impl TaskState {
                 short_op_id(&grant.prior_operation_id),
                 grant.confirming_turn
             ));
+        }
+        if !self.pending_llm_directives.is_empty() {
+            out.push_str("- Semantic confirmation guidance (this turn):\n");
+            for dir in &self.pending_llm_directives {
+                out.push_str(&format!("  - {dir}\n"));
+            }
         }
         Some(out)
     }

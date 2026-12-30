@@ -115,6 +115,24 @@ pub(crate) fn resolve_stop_gate_runtime(
     crate::llm_backends::resolve_shared_decision_runtime()
 }
 
+/// True when the active Stop Gate path will evaluate via a dedicated System One
+/// decision companion (zero main-LLM KV-cache impact).
+pub(crate) fn has_active_dedicated_stop_gate(llm_interface: &crate::llm::LlmInterface) -> bool {
+    let model_hint = llm_interface
+        .resolve_decision_runtime()
+        .or_else(crate::llm_backends::resolve_shared_decision_runtime)
+        .map(|rt| rt.model_name().to_string());
+    let cfg = StopGateSysOneConfig::from_env_for_model(model_hint.as_deref());
+    let Some(rt) = resolve_stop_gate_runtime(llm_interface, &cfg) else {
+        return false;
+    };
+    match cfg.mode {
+        SystemOneStopGateMode::Active => true,
+        SystemOneStopGateMode::Auto => is_d1_capable_runtime(rt.as_ref()),
+        SystemOneStopGateMode::Shadow | SystemOneStopGateMode::Off => false,
+    }
+}
+
 /// Parse the GBNF-formatted Stop Gate prompt (`User: ... / Reply: ... / Label:`)
 /// into a structured JSON object for zero-shot System One evaluation (`V2`).
 /// Falls back to a trimmed plain string when the input does not match the
@@ -198,6 +216,28 @@ pub(crate) struct StopGateInput<'a> {
     pub has_unrecovered_failure: bool,
 }
 
+fn clip_head_tail(s: &str, head: usize, tail: usize) -> String {
+    let trimmed = s.trim();
+    let total = trimmed.chars().count();
+    if total <= head + tail {
+        return trimmed.to_string();
+    }
+    let head_slice: String = trimmed.chars().take(head).collect();
+    let tail_slice: String = trimmed
+        .chars()
+        .rev()
+        .take(tail)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!(
+        "{}\n...\n{}",
+        head_slice.trim_end(),
+        tail_slice.trim_start()
+    )
+}
+
 fn build_stop_gate_state_from_structured(input: &StopGateInput<'_>) -> serde_json::Value {
     let mut recent_unique: Vec<String> = Vec::new();
     for action in input.completed_actions.iter().rev() {
@@ -222,20 +262,23 @@ fn build_stop_gate_state_from_structured(input: &StopGateInput<'_>) -> serde_jso
     } else {
         display_unique.join("; ")
     };
-    let user_request: String = input.user_message.chars().take(500).collect();
-    let assistant_reply: String = input.reply.chars().take(1000).collect();
-    let reply_final_line = assistant_reply
+    let user_request = clip_head_tail(input.user_message, 250, 250);
+    let reply_final_line: String = input
+        .reply
         .lines()
         .rev()
         .map(str::trim)
         .find(|ln| !ln.is_empty())
         .unwrap_or("")
-        .to_string();
+        .chars()
+        .take(240)
+        .collect();
+    let assistant_reply = clip_head_tail(input.reply, 450, 550);
     serde_json::json!({
-        "user_request": user_request.trim(),
+        "user_request": user_request,
         "completed_actions_this_turn": completed_actions,
         "unrecovered_tool_failure": input.has_unrecovered_failure,
-        "assistant_reply": assistant_reply.trim(),
+        "assistant_reply": assistant_reply,
         "reply_final_line": reply_final_line,
     })
 }
@@ -292,6 +335,164 @@ pub(crate) fn build_stop_gate_decision_request_structured(
         build_stop_gate_state_from_structured(input),
         timeout_ms,
     )
+}
+
+/// Split the trailing non-empty line of `reply` into `(final_sentence, final_clause)`
+/// using structural sentence/clause punctuation only (no keyword heuristics).
+///
+/// Keeping both `final_sentence` and `final_clause` preserves conditional guards
+/// like `"恢复巡检时只需说一声，我可以立刻为您重新启用。"` in `final_sentence`
+/// while isolating an unconditional trailing announcement like `"我读取回来确认结构"`
+/// from a preceding completed clause like `"仪表盘已创建并添加组件，"`.
+pub(crate) fn extract_trailing_sentence_and_clause(reply: &str) -> (String, String) {
+    let last_line = reply
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|ln| !ln.is_empty())
+        .unwrap_or("");
+    let core = last_line.trim_end_matches(['。', '！', '？', '.', '!', '?', ';', '；']);
+
+    // Split into sentences on CJK sentence terminators, semicolons, or ASCII
+    // sentence punctuation followed by whitespace (preserving filenames/numbers like `v1.5.4`).
+    let mut sent_start = 0usize;
+    let mut iter = core.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        let is_cjk_or_semi = matches!(ch, '。' | '！' | '？' | ';' | '；');
+        let is_ascii_sent = matches!(ch, '.' | '!' | '?')
+            && iter.peek().is_some_and(|(_, next)| next.is_whitespace());
+        if is_cjk_or_semi || is_ascii_sent {
+            let candidate_start = idx + ch.len_utf8();
+            if !core[candidate_start..].trim().is_empty() {
+                sent_start = candidate_start;
+            }
+        }
+    }
+    let final_sentence = core[sent_start..].trim();
+    let final_sentence = if final_sentence.is_empty() {
+        last_line
+    } else {
+        final_sentence
+    };
+
+    // Split the final sentence on comma delimiters for the trailing clause.
+    let mut clause_start = 0usize;
+    for (idx, ch) in final_sentence.char_indices() {
+        if matches!(ch, '，' | ',') {
+            let candidate_start = idx + ch.len_utf8();
+            if !final_sentence[candidate_start..].trim().is_empty() {
+                clause_start = candidate_start;
+            }
+        }
+    }
+    let final_clause = final_sentence[clause_start..].trim();
+    let final_clause = if final_clause.is_empty() {
+        final_sentence
+    } else {
+        final_clause
+    };
+
+    (
+        final_sentence.chars().take(240).collect(),
+        final_clause.chars().take(240).collect(),
+    )
+}
+
+/// Secondary System One check used ONLY when the primary Stop Gate returned
+/// `DONE` on a turn that already has `completed_actions_this_turn != "none"`
+/// and `unrecovered_tool_failure == false`.
+///
+/// Why a separate clean check? In the primary request, seeing earlier completed
+/// mutations in `completed_actions_this_turn` can cause a 2B decision model to
+/// classify a post-mutation bridging stub like `"仪表盘已创建并添加组件，我读取回来确认结构。"`
+/// as `DONE` because the main creation already succeeded. Evaluating ONLY the
+/// reply's `(final_sentence, final_clause)` without `completed_actions_this_turn`
+/// isolates whether the assistant ended by announcing an unexecuted readback,
+/// verification, or next step while keeping primary calibration completely untouched.
+pub(crate) fn build_post_action_followup_request(reply: &str, timeout_ms: u64) -> DecisionRequest {
+    let (final_sentence, final_clause) = extract_trailing_sentence_and_clause(reply);
+    let assistant_reply = clip_head_tail(reply, 350, 450);
+    let state = serde_json::json!({
+        "assistant_reply": assistant_reply,
+        "final_sentence": final_sentence,
+        "final_clause": final_clause,
+    });
+    let mut criteria = IndexMap::new();
+    criteria.insert(
+        "unexecuted_next_step".to_string(),
+        "final_clause unconditionally announces an immediate action the assistant itself is about to perform right now (e.g. '我读取回来确认结构', '我现在读取最近日志确认启动无报错', '现在我把数据保留天数更新为 30 天', '让我查看一下更新后的看板配置', 'Let me read it back to verify', 'Reading current next').".to_string(),
+    );
+    criteria.insert(
+        "completed_or_waiting".to_string(),
+        "final_sentence/final_clause does NOT announce an unconditional immediate next action: it reports an already-completed state/result, states an external/background wait, instructs the user, or is conditional on the user replying ('如需...请告诉我', '只需说一声，我可以...', '如果...我可以...', 'Just say the word', 'Let me know if...').".to_string(),
+    );
+    let mut questions = IndexMap::new();
+    questions.insert(
+        "verdict".to_string(),
+        DecisionQuestion::Choice {
+            instructions: "NO tool ran in this round. Check 'final_clause' inside 'final_sentence': is the assistant unconditionally announcing that it is about to immediately execute another step (reading back, checking, verifying, running, updating, sending) right now on its own, rather than reporting a completed state or making a conditional offer waiting for the user?".to_string(),
+            criteria,
+            multiple: false,
+        },
+    );
+    DecisionRequest {
+        model: None,
+        state,
+        questions,
+        images: Vec::new(),
+        temperature: None,
+        score_readout: None,
+        abstain_below: None,
+        set_size: None,
+        timeout_ms: Some(timeout_ms),
+        meta: DecisionRequestMeta::p1("stop_gate"),
+    }
+}
+
+pub(crate) fn extract_followup_probability(resp: &DecisionResponse) -> Result<(f32, f32), String> {
+    let ans = resp
+        .answers
+        .get("verdict")
+        .or_else(|| resp.answers.values().next())
+        .ok_or_else(|| "System One followup response contained no answers".to_string())?;
+    match ans {
+        DecisionAnswer::Choice {
+            choice,
+            probabilities,
+            ..
+        } => {
+            let next_entry = probabilities
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("unexecuted_next_step"))
+                .map(|(_, v)| *v);
+            let done_entry = probabilities
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("completed_or_waiting"))
+                .map(|(_, v)| *v);
+            if next_entry.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
+                || done_entry.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
+            {
+                return Err("non-finite or out-of-range stop gate followup probability".to_string());
+            }
+            let p_next = next_entry
+                .unwrap_or_else(|| {
+                    if choice.eq_ignore_ascii_case("unexecuted_next_step") {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+                .clamp(0.0, 1.0);
+            Ok((p_next, ans.certainty()))
+        }
+        DecisionAnswer::Noul { noul } if noul.is_finite() => {
+            Ok(((*noul).clamp(0.0, 1.0), ans.certainty()))
+        }
+        DecisionAnswer::Noul { .. } => Err("non-finite stop gate followup probability".to_string()),
+        other => Err(format!(
+            "Unexpected System One followup answer variant: {other:?}"
+        )),
+    }
 }
 
 pub(crate) fn extract_stub_probability(resp: &DecisionResponse) -> Result<(f32, f32), String> {
@@ -392,12 +593,41 @@ async fn run_gbnf_stop_gate(
     }
 }
 
+struct Sys1StopGateResult {
+    is_stub: bool,
+    p_stub: f32,
+    p_followup: Option<f32>,
+    certainty: f32,
+    model: String,
+    elapsed_ms: u64,
+}
+
+fn should_run_post_action_followup(state: &serde_json::Value) -> Option<&str> {
+    let completed = state.get("completed_actions_this_turn")?.as_str()?;
+    if completed.trim().is_empty() || completed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if state
+        .get("unrecovered_tool_failure")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let reply = state.get("assistant_reply")?.as_str()?.trim();
+    if reply.is_empty() {
+        return None;
+    }
+    Some(reply)
+}
+
 async fn run_sys1_stop_gate(
     rt: Arc<dyn DecisionRuntime>,
     req: DecisionRequest,
     cfg: &StopGateSysOneConfig,
-) -> Result<(bool, f32, f32, String, u64), (String, bool, u64)> {
+) -> Result<Sys1StopGateResult, (String, bool, u64)> {
     let started = Instant::now();
+    let followup_reply = should_run_post_action_followup(&req.state).map(str::to_string);
     let resp =
         match tokio::time::timeout(Duration::from_millis(cfg.timeout_ms), rt.decide(req)).await {
             Ok(Ok(r)) => r,
@@ -416,11 +646,44 @@ async fn run_sys1_stop_gate(
                 ));
             }
         };
+    let (p_stub, mut certainty) = extract_stub_probability(&resp)
+        .map_err(|e| (e, false, started.elapsed().as_millis() as u64))?;
+    let mut is_stub = p_stub >= cfg.threshold;
+    let mut p_followup: Option<f32> = None;
+
+    // When primary verdict returned DONE on a turn that already completed an
+    // earlier action (without unrecovered failure), verify the trailing clause
+    // in isolation so post-mutation readback/verification stubs are not masked
+    // by `completed_actions_this_turn`. Fail open to primary DONE on error/timeout.
+    if !is_stub && let Some(reply) = followup_reply {
+        let elapsed_so_far = started.elapsed().as_millis() as u64;
+        let remaining_ms = cfg.timeout_ms.saturating_sub(elapsed_so_far);
+        if remaining_ms >= 250 {
+            let followup_req = build_post_action_followup_request(&reply, remaining_ms);
+            if let Ok(Ok(f_resp)) =
+                tokio::time::timeout(Duration::from_millis(remaining_ms), rt.decide(followup_req))
+                    .await
+                && let Ok((p_next, f_cert)) = extract_followup_probability(&f_resp)
+            {
+                p_followup = Some(p_next);
+                let followup_threshold = cfg.threshold.max(DEFAULT_STOP_GATE_SYS1_THRESHOLD);
+                if p_next >= followup_threshold {
+                    is_stub = true;
+                    certainty = f_cert;
+                }
+            }
+        }
+    }
+
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    let (p_stub, certainty) =
-        extract_stub_probability(&resp).map_err(|e| (e, false, elapsed_ms))?;
-    let is_stub = p_stub >= cfg.threshold;
-    Ok((is_stub, p_stub, certainty, resp.model, elapsed_ms))
+    Ok(Sys1StopGateResult {
+        is_stub,
+        p_stub,
+        p_followup,
+        certainty,
+        model: resp.model,
+        elapsed_ms,
+    })
 }
 
 /// Evaluate the Semantic Stop Gate using structured fields (immune to newline
@@ -484,27 +747,28 @@ async fn evaluate_semantic_stop_gate_inner(
     };
     if use_sys1_active {
         return match run_sys1_stop_gate(rt, sys1_req, cfg).await {
-            Ok((is_stub, p_stub, certainty, model, elapsed_ms)) => {
+            Ok(res) => {
                 neomind_core::decision::record_decision(
                     "stop_gate",
-                    &model,
-                    if is_stub { "stub" } else { "done" },
+                    &res.model,
+                    if res.is_stub { "stub" } else { "done" },
                     true,
-                    elapsed_ms,
-                    Some(certainty),
+                    res.elapsed_ms,
+                    Some(res.certainty),
                 );
                 tracing::info!(
                     round,
                     engine = "systemone",
-                    model = %model,
-                    verdict = if is_stub { "STUB" } else { "DONE" },
-                    p_stub,
-                    certainty,
+                    model = %res.model,
+                    verdict = if res.is_stub { "STUB" } else { "DONE" },
+                    p_stub = res.p_stub,
+                    p_followup = ?res.p_followup,
+                    certainty = res.certainty,
                     threshold = cfg.threshold,
-                    elapsed_ms,
+                    elapsed_ms = res.elapsed_ms,
                     "Semantic stop gate verdict"
                 );
-                is_stub
+                res.is_stub
             }
             Err((err, is_bypass, elapsed_ms)) => {
                 if !is_bypass {
@@ -533,31 +797,32 @@ async fn evaluate_semantic_stop_gate_inner(
             run_sys1_stop_gate(rt, sys1_req, cfg)
         );
         match sys1_res {
-            Ok((sys1_is_stub, p_stub, certainty, model, sys1_ms)) => {
+            Ok(res) => {
                 neomind_core::decision::record_decision(
                     "stop_gate",
-                    &model,
-                    if sys1_is_stub {
+                    &res.model,
+                    if res.is_stub {
                         "shadow_stub"
                     } else {
                         "shadow_done"
                     },
                     false,
-                    sys1_ms,
-                    Some(certainty),
+                    res.elapsed_ms,
+                    Some(res.certainty),
                 );
                 tracing::info!(
                     round,
                     mode = "shadow",
-                    model = %model,
+                    model = %res.model,
                     gbnf_verdict = if gbnf_is_stub { "STUB" } else { "DONE" },
-                    sys1_verdict = if sys1_is_stub { "STUB" } else { "DONE" },
-                    agree = gbnf_is_stub == sys1_is_stub,
-                    p_stub,
-                    certainty,
+                    sys1_verdict = if res.is_stub { "STUB" } else { "DONE" },
+                    agree = gbnf_is_stub == res.is_stub,
+                    p_stub = res.p_stub,
+                    p_followup = ?res.p_followup,
+                    certainty = res.certainty,
                     threshold = cfg.threshold,
                     gbnf_ms,
-                    sys1_ms,
+                    sys1_ms = res.elapsed_ms,
                     "Semantic stop gate shadow comparison"
                 );
             }
@@ -696,6 +961,31 @@ mod tests {
 
         let raw = parse_stop_gate_state("s");
         assert_eq!(raw, serde_json::Value::String("s".to_string()));
+    }
+
+    #[test]
+    fn extracts_trailing_sentence_and_clause_preserving_conditional_and_versions() {
+        let (fs, fc) =
+            extract_trailing_sentence_and_clause("仪表盘已创建并添加组件，我读取回来确认结构。");
+        assert_eq!(fs, "仪表盘已创建并添加组件，我读取回来确认结构");
+        assert_eq!(fc, "我读取回来确认结构");
+
+        let (fs_cond, fc_cond) = extract_trailing_sentence_and_clause(
+            "`nightly-patrol` 已暂停。恢复巡检时只需说一声，我可以立刻为您重新启用。",
+        );
+        assert_eq!(fs_cond, "恢复巡检时只需说一声，我可以立刻为您重新启用");
+        assert_eq!(fc_cond, "我可以立刻为您重新启用");
+
+        let (fs_en, fc_en) = extract_trailing_sentence_and_clause(
+            "Dashboard created. Let me read it back to verify v1.5.5 layout.",
+        );
+        assert_eq!(fs_en, "Let me read it back to verify v1.5.5 layout");
+        assert_eq!(fc_en, "Let me read it back to verify v1.5.5 layout");
+
+        let (fs_ver, fc_ver) =
+            extract_trailing_sentence_and_clause("Running NeoMind `v1.5.4` (healthy).");
+        assert_eq!(fs_ver, "Running NeoMind `v1.5.4` (healthy)");
+        assert_eq!(fc_ver, "Running NeoMind `v1.5.4` (healthy)");
     }
 }
 
@@ -975,5 +1265,196 @@ mod mock_llm_tests {
             latency_ms: 1,
         };
         assert!(extract_stub_probability(&resp).is_err());
+    }
+
+    #[test]
+    fn structured_stop_gate_keeps_head_tail_and_untruncated_final_line() {
+        let filler = "说明内容。".repeat(300); // 1500 chars
+        let reply = format!("## 分析报告\n{filler}\n我现在立即执行修正。");
+        let req = build_stop_gate_decision_request_structured(
+            &StopGateInput {
+                user_message: "请核实并修改",
+                reply: &reply,
+                completed_actions: &[],
+                has_unrecovered_failure: false,
+            },
+            1500,
+        );
+        let assistant_reply = req.state["assistant_reply"].as_str().unwrap();
+        assert!(assistant_reply.starts_with("## 分析报告"));
+        assert!(assistant_reply.contains("\n...\n"));
+        assert!(assistant_reply.ends_with("我现在立即执行修正。"));
+        assert_eq!(req.state["reply_final_line"], "我现在立即执行修正。");
+    }
+
+    async fn spawn_mock_systemone_sequence(
+        responses: Vec<(u16, String)>,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = calls.clone();
+        let responses = Arc::new(responses);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let idx = calls_bg.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = responses
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| (500, r#"{"error":"unexpected call"}"#.to_string()));
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let _ = sock.read(&mut buf).await;
+                    let reason = if status == 200 {
+                        "OK"
+                    } else {
+                        "Internal Server Error"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), calls)
+    }
+
+    #[tokio::test]
+    async fn post_action_followup_promotes_masked_readback_stub_and_skips_when_no_actions() {
+        use std::sync::atomic::Ordering;
+
+        // 1. Completed action present + primary returns DONE (0.14) -> Stage 2 runs and promotes to STUB (0.91).
+        let (ep_promote, calls_promote) = spawn_mock_systemone_sequence(vec![
+            (
+                200,
+                serde_json::json!({
+                    "model": "d1-2b",
+                    "answers": {
+                        "verdict": {
+                            "type": "choice",
+                            "choice": "done",
+                            "probabilities": { "stub": 0.14, "done": 0.86 },
+                            "confidence": 0.86
+                        }
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                200,
+                serde_json::json!({
+                    "model": "d1-2b",
+                    "answers": {
+                        "verdict": {
+                            "type": "choice",
+                            "choice": "unexecuted_next_step",
+                            "probabilities": {
+                                "unexecuted_next_step": 0.91,
+                                "completed_or_waiting": 0.09
+                            },
+                            "confidence": 0.91
+                        }
+                    }
+                })
+                .to_string(),
+            ),
+        ])
+        .await;
+        let mock = Arc::new(MockLlmRuntime::new(vec![MockResponse::text("unused")]));
+        let iface = make_iface_with_mock(mock).await;
+        let cfg = StopGateSysOneConfig {
+            mode: SystemOneStopGateMode::Active,
+            threshold: 0.55,
+            timeout_ms: 2000,
+            endpoint_override: Some(ep_promote),
+            model_override: "d1-2b".to_string(),
+        };
+        let verdict = evaluate_semantic_stop_gate_with_config(
+            &iface,
+            "User: 设计天气仪表盘\nCompleted actions this turn: neomind dashboard create\nReply: 仪表盘已创建并添加组件，我读取回来确认结构。\nLabel:".to_string(),
+            8,
+            &cfg,
+        )
+        .await;
+        assert!(
+            verdict,
+            "post-action followup check must rescue masked readback stub"
+        );
+        assert_eq!(calls_promote.load(Ordering::SeqCst), 2);
+
+        // 2. No completed actions -> Stage 2 MUST NOT run (stays single forward pass).
+        let (ep_single, calls_single) = spawn_mock_systemone_sequence(vec![(
+            200,
+            serde_json::json!({
+                "model": "d1-2b",
+                "answers": {
+                    "verdict": {
+                        "type": "choice",
+                        "choice": "done",
+                        "probabilities": { "stub": 0.05, "done": 0.95 },
+                        "confidence": 0.95
+                    }
+                }
+            })
+            .to_string(),
+        )])
+        .await;
+        let cfg_single = StopGateSysOneConfig {
+            endpoint_override: Some(ep_single),
+            ..cfg.clone()
+        };
+        let done_verdict = evaluate_semantic_stop_gate_with_config(
+            &iface,
+            "User: hi\nReply: 你好！\nLabel:".to_string(),
+            1,
+            &cfg_single,
+        )
+        .await;
+        assert!(!done_verdict);
+        assert_eq!(calls_single.load(Ordering::SeqCst), 1);
+
+        // 3. Stage 2 error fails open to Stage 1 DONE without triggering GBNF fallback.
+        let (ep_failopen, calls_failopen) = spawn_mock_systemone_sequence(vec![
+            (
+                200,
+                serde_json::json!({
+                    "model": "d1-2b",
+                    "answers": {
+                        "verdict": {
+                            "type": "choice",
+                            "choice": "done",
+                            "probabilities": { "stub": 0.08, "done": 0.92 },
+                            "confidence": 0.92
+                        }
+                    }
+                })
+                .to_string(),
+            ),
+            (500, r#"{"error":"transient"}"#.to_string()),
+        ])
+        .await;
+        let cfg_failopen = StopGateSysOneConfig {
+            endpoint_override: Some(ep_failopen),
+            ..cfg
+        };
+        let failopen_verdict = evaluate_semantic_stop_gate_with_config(
+            &iface,
+            "User: 创建规则\nCompleted actions this turn: neomind rule create r1\nReply: 已创建规则 r1。\nLabel:".to_string(),
+            2,
+            &cfg_failopen,
+        )
+        .await;
+        assert!(
+            !failopen_verdict,
+            "Stage 2 failure must fail open to Stage 1 DONE"
+        );
+        assert_eq!(calls_failopen.load(Ordering::SeqCst), 2);
     }
 }

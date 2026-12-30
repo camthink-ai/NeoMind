@@ -740,6 +740,11 @@ pub struct LlmInterface {
     /// within the same turn emit an identical `## Current time` tail and keep
     /// llama.cpp KV-prefix cache hot.
     turn_timestamp: Arc<RwLock<Option<chrono::DateTime<chrono::Utc>>>>,
+    /// `[Turn Context]` captured on Round 1 of a turn so subsequent ReAct rounds
+    /// on `llama.cpp` native-tool backends replay the exact same `[Turn Context]`
+    /// before Round 1's user message (strict append-only KV prefix, avoiding
+    /// SWA cache rollbacks on models like `sparkx2.6` with `sliding_window=512`).
+    pinned_turn_context: Arc<RwLock<Option<Option<String>>>>,
 }
 
 fn format_non_builtin_skills_catalog(
@@ -946,6 +951,7 @@ impl LlmInterface {
             pinned_skills: Arc::new(RwLock::new(Vec::new())),
             task_state_prompt: Arc::new(RwLock::new(None)),
             turn_timestamp: Arc::new(RwLock::new(None)),
+            pinned_turn_context: Arc::new(RwLock::new(None)),
             capability_index: Arc::new(RwLock::new(None)),
         }
     }
@@ -1005,6 +1011,7 @@ impl LlmInterface {
             pinned_skills: Arc::new(RwLock::new(Vec::new())),
             task_state_prompt: Arc::new(RwLock::new(None)),
             turn_timestamp: Arc::new(RwLock::new(None)),
+            pinned_turn_context: Arc::new(RwLock::new(None)),
             capability_index: Arc::new(RwLock::new(None)),
         }
     }
@@ -1137,6 +1144,102 @@ impl LlmInterface {
         runtime.backend_id().as_str() == "llamacpp"
             && runtime.capabilities().function_calling
             && runtime.is_rknn3()
+    }
+
+    /// Whether the active runtime supports strict append-only native tool
+    /// follow-up rounds (`[System, ...history]` ending directly on `role: "tool"`
+    /// with Round 1's `[Turn Context]` pinned before `User_R1`).
+    ///
+    /// Covers both RKNN3 and local `llama-server` native-tool runtimes (avoiding
+    /// large ephemeral tail churn that forces SWA models like `sparkx2.6` to
+    /// rewind thousands of cached KV tokens on every ReAct round).
+    pub(crate) async fn uses_append_only_tool_followup(&self) -> bool {
+        let Ok(runtime) = self.get_runtime().await else {
+            return false;
+        };
+        runtime.backend_id().as_str() == "llamacpp" && runtime.capabilities().function_calling
+    }
+
+    /// For local (non-RKNN3) `llama.cpp` native-tool runtimes that omit the
+    /// ephemeral `"Original user request"` tail to keep SWA KV-cache hot, attach
+    /// a compact immutable goal+language anchor onto the final tool result of
+    /// each contiguous tool-result batch.
+    ///
+    /// Each anchor depends solely on the preceding user turn in `msgs` and the
+    /// batch boundary, so earlier rounds' anchors stay byte-identical on all
+    /// subsequent rounds (100% KV-prefix reuse) while keeping the user's request
+    /// and language inside a 512-token sliding attention window.
+    fn annotate_append_only_tool_groups_with_goal_anchor(msgs: &mut [Message]) {
+        fn is_tool_result(m: &Message) -> bool {
+            m.role == neomind_core::MessageRole::Tool || m.native_tool_role_name.is_some()
+        }
+
+        let len = msgs.len();
+        let mut current_user_goal: Option<String> = None;
+
+        for idx in 1..len {
+            let is_tool = is_tool_result(&msgs[idx]);
+            if !is_tool {
+                if msgs[idx].role == neomind_core::MessageRole::User {
+                    let text = msgs[idx].content.as_text();
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with("[Turn Context]") {
+                        current_user_goal = Some(trimmed.to_string());
+                    }
+                }
+                continue;
+            }
+
+            let is_last_in_batch = idx + 1 == len || !is_tool_result(&msgs[idx + 1]);
+            if !is_last_in_batch {
+                continue;
+            }
+            let Some(ref raw_goal) = current_user_goal else {
+                continue;
+            };
+            let collapsed: String = raw_goal.split_whitespace().collect::<Vec<_>>().join(" ");
+            if collapsed.is_empty() {
+                continue;
+            }
+            let clipped = if collapsed.chars().count() > 140 {
+                let head: String = collapsed.chars().take(140).collect();
+                format!("{head}…")
+            } else {
+                collapsed.clone()
+            };
+            let lang_hint = if crate::agent::text_prefers_chinese(&collapsed) {
+                "reply in Chinese"
+            } else if collapsed.chars().any(|c| c.is_ascii_alphabetic()) {
+                "reply in English"
+            } else {
+                "match user language"
+            };
+            let anchor = format!("\n\n[User request ({lang_hint}): {clipped}]");
+
+            match &mut msgs[idx].content {
+                neomind_core::message::Content::Text(text) => {
+                    if !text.ends_with(&anchor) {
+                        text.push_str(&anchor);
+                    }
+                }
+                neomind_core::message::Content::Parts(parts) => {
+                    let already = parts.last().is_some_and(|p| match p {
+                        neomind_core::message::ContentPart::Text { text } => {
+                            text.ends_with(&anchor)
+                        }
+                        _ => false,
+                    });
+                    if !already {
+                        parts.push(neomind_core::message::ContentPart::Text { text: anchor });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Clear any `[Turn Context]` snapshot pinned from a previous user turn.
+    pub async fn clear_pinned_turn_context(&self) {
+        *self.pinned_turn_context.write().await = None;
     }
 
     /// Remember the raw (uncalibrated) prompt estimate for the next measured
@@ -3619,6 +3722,7 @@ impl LlmInterface {
         user_message: impl Into<String>,
         history: &[Message],
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.clear_pinned_turn_context().await;
         self.pin_turn_timestamp().await;
         self.chat_stream_internal(user_message, Some(history), true, None, None)
             .await
@@ -3635,6 +3739,7 @@ impl LlmInterface {
         history: &[Message],
         thinking_override: Option<bool>,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.clear_pinned_turn_context().await;
         self.pin_turn_timestamp().await;
         self.chat_stream_internal(user_message, Some(history), true, thinking_override, None)
             .await
@@ -3817,6 +3922,7 @@ impl LlmInterface {
         user_message: Message, // Can contain text + images via Content::Parts
         history: &[Message],
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.clear_pinned_turn_context().await;
         self.pin_turn_timestamp().await;
         self.chat_stream_internal_message(user_message, Some(history), true, false, false, None)
             .await
@@ -3874,6 +3980,9 @@ impl LlmInterface {
                 None,
             )
         };
+        if (include_tools || keep_full_prompt) && !(has_user_images && tools_disabled) {
+            *self.pinned_turn_context.write().await = Some(turn_context.clone());
+        }
 
         // Build input outside the lock
         let model_guard = model_arc.read().await;
@@ -4422,7 +4531,9 @@ impl LlmInterface {
         };
 
         // Build system prompt (static prefix) and per-turn dynamic context
-        let (system_prompt, turn_context) = if include_tools || keep_full_prompt {
+        let append_only_llamacpp = self.uses_append_only_tool_followup().await;
+        let is_rknn3_append_only = self.is_rknn3_append_only().await;
+        let (system_prompt, mut turn_context) = if include_tools || keep_full_prompt {
             if use_compact_prompt {
                 // Compact prompt for small context models (< 4096)
                 let compact = Self::with_history_summary(
@@ -4450,6 +4561,17 @@ impl LlmInterface {
             );
             (simple, exclude_skill_turn_context())
         };
+        if task_message.is_none() && (include_tools || keep_full_prompt) && !exclude_skill {
+            *self.pinned_turn_context.write().await = Some(turn_context.clone());
+        } else if task_message.is_some()
+            && (include_tools || keep_full_prompt)
+            && !use_compact_prompt
+            && !exclude_skill
+            && append_only_llamacpp
+            && let Some(pinned) = self.pinned_turn_context.read().await.clone()
+        {
+            turn_context = pinned;
+        }
 
         // Build input outside the lock
         let model_guard = model_arc.read().await;
@@ -4539,14 +4661,14 @@ impl LlmInterface {
             Message::user(&user_message),
         ];
 
-        // On RKNN3 append-only runtimes, standard post-tool follow-up rounds send
-        // `[System, ...history]` ending directly on `role: "tool"` instead of an
-        // ephemeral synthetic `Original user request` / `Tool-round context` user
-        // turn that would be dropped on the next round and break KV tail reuse.
+        // On llama.cpp native-tool runtimes (both RKNN3 and local llama-server),
+        // standard post-tool follow-up rounds send `[System, ...history]` ending
+        // directly on `role: "tool"` instead of an ephemeral synthetic user turn
+        // that gets dropped next round and forces SWA KV-cache rollbacks.
         let omit_synthetic_followup = append_only_tool_followup
             && tool_choice.is_none()
             && !exclude_skill
-            && self.is_rknn3_append_only().await
+            && append_only_llamacpp
             && history.is_some_and(|h| {
                 h.iter()
                     .rev()
@@ -4617,22 +4739,36 @@ impl LlmInterface {
                 });
             msgs.extend(selected.messages);
 
-            if drop_trailing_user {
-                if let Some(ctx_msg) = turn_context_msg
-                    && let Some(req_text) = task_message
-                    && let Some(u1_idx) = msgs[1..].iter().rposition(|m| {
-                        m.role == neomind_core::MessageRole::User
-                            && m.native_tool_role_name.is_none()
-                            && m.content.as_text() == req_text
-                    })
-                {
-                    msgs.insert(1 + u1_idx, ctx_msg);
+            let pin_turn_ctx_before_user = drop_trailing_user
+                || (append_only_llamacpp
+                    && !exclude_skill
+                    && task_message.is_some()
+                    && (include_tools || keep_full_prompt));
+            if pin_turn_ctx_before_user {
+                if let Some(ctx_msg) = turn_context_msg {
+                    if let Some(req_text) = task_message
+                        && let Some(u1_idx) = msgs[1..].iter().rposition(|m| {
+                            m.role == neomind_core::MessageRole::User
+                                && m.native_tool_role_name.is_none()
+                                && m.content.as_text() == req_text
+                        })
+                    {
+                        msgs.insert(1 + u1_idx, ctx_msg);
+                    } else if !drop_trailing_user {
+                        msgs.push(ctx_msg);
+                    }
+                }
+                if !drop_trailing_user {
+                    msgs.push(user_msg);
                 }
             } else {
                 if let Some(ctx_msg) = turn_context_msg {
                     msgs.push(ctx_msg);
                 }
                 msgs.push(user_msg);
+            }
+            if append_only_llamacpp && !is_rknn3_append_only {
+                Self::annotate_append_only_tool_groups_with_goal_anchor(&mut msgs);
             }
             msgs
         } else {

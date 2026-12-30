@@ -1560,9 +1560,7 @@ fn parse_output_schema_arg(schema_json: &str) -> Result<(Vec<serde_json::Value>,
                                     None
                                 }
                             })
-                            .or_else(|| {
-                                Some((f.get("min")?.as_i64()?, f.get("max")?.as_i64()?))
-                            });
+                            .or_else(|| Some((f.get("min")?.as_i64()?, f.get("max")?.as_i64()?)));
                         let Some((lo, hi)) = bounds else {
                             anyhow::bail!(
                                 "--output-schema field '{name}' with type='bounded_int' requires integer bounds in `values: [min, max]` (or `range` / `min`+`max`)"
@@ -2988,12 +2986,14 @@ mod tests {
             json!({"type":"bounded_int","values":[0,10]})
         );
 
-        let err_score = parse_output_schema_arg(r#"[{"name":"risk","type":"score","values":["only_one"]}]"#)
-            .expect_err("score with <2 levels must error");
+        let err_score =
+            parse_output_schema_arg(r#"[{"name":"risk","type":"score","values":["only_one"]}]"#)
+                .expect_err("score with <2 levels must error");
         assert!(err_score.to_string().contains("at least 2"), "{err_score}");
 
-        let err_bounds = parse_output_schema_arg(r#"[{"name":"workers","type":"bounded_int","values":[10,5]}]"#)
-            .expect_err("bounded_int with min >= max must error");
+        let err_bounds =
+            parse_output_schema_arg(r#"[{"name":"workers","type":"bounded_int","values":[10,5]}]"#)
+                .expect_err("bounded_int with min >= max must error");
         assert!(err_bounds.to_string().contains("min < max"), "{err_bounds}");
     }
 

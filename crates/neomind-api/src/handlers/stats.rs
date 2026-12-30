@@ -351,7 +351,8 @@ async fn build_systemone_stats_payload(state: &ServerState) -> serde_json::Value
     let gw_stats = neomind_core::decision::global_gateway_stats(model_hint.as_deref());
     let digest_pending_count = state.core.message_manager.pending_digest_count().await;
 
-    let alert_cfg = neomind_rules::sysone_triage::AlertTriageConfig::from_env();
+    let alert_cfg =
+        neomind_rules::sysone_triage::AlertTriageConfig::from_env_for_model(model_hint.as_deref());
     let patrol_cfg = neomind_ai_agent::runner::patrol_gate::PatrolGateConfig::from_env_for_model(
         model_hint.as_deref(),
     );
@@ -359,19 +360,33 @@ async fn build_systemone_stats_payload(state: &ServerState) -> serde_json::Value
         neomind_agent::agent::streaming::injection_guard_sysone::InjectionGuardConfig::from_env_for_model(
             model_hint.as_deref(),
         );
-    let skill_cfg = neomind_agent::skills::sysone_rerank::SkillRerankConfig::from_env();
+    let skill_cfg = neomind_agent::skills::sysone_rerank::SkillRerankConfig::from_env_for_model(
+        model_hint.as_deref(),
+    );
     let stop_gate_cfg =
         neomind_agent::agent::streaming::stop_gate_sysone::StopGateSysOneConfig::from_env_for_model(
             model_hint.as_deref(),
         );
     let discovery_cfg =
-        crate::automation::discovery::sysone_semantic::DiscoverySysOneConfig::from_env();
-    let memory_cfg = neomind_agent::memory::extract_gate_sysone::MemoryGateConfig::from_env();
+        crate::automation::discovery::sysone_semantic::DiscoverySysOneConfig::from_env_for_model(
+            model_hint.as_deref(),
+        );
+    let memory_cfg =
+        neomind_agent::memory::extract_gate_sysone::MemoryGateConfig::from_env_for_model(
+            model_hint.as_deref(),
+        );
     let confirm_cfg =
-        neomind_agent::agent::task_continuity::confirm_sysone::ConfirmIntentConfig::from_env();
+        neomind_agent::agent::task_continuity::confirm_sysone::ConfirmIntentConfig::from_env_for_model(
+            model_hint.as_deref(),
+        );
     let im_routing_cfg =
-        neomind_messages::im_bridge::sysone_agent_router::ImAgentRoutingConfig::from_env();
-    let im_outreach_cfg = neomind_messages::im_outreach_sysone::ImOutreachConfig::from_env();
+        neomind_messages::im_bridge::sysone_agent_router::ImAgentRoutingConfig::from_env_for_model(
+            model_hint.as_deref(),
+        );
+    let im_outreach_cfg =
+        neomind_messages::im_outreach_sysone::ImOutreachConfig::from_env_for_model(
+            model_hint.as_deref(),
+        );
     let vision_fastpath_cfg = neomind_agent::toolkit::VisionFastpathConfig::from_env();
 
     let pillars_config = json!({

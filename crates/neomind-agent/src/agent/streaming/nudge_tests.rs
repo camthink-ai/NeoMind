@@ -2567,3 +2567,641 @@ async fn identical_file_write_does_not_mark_successful_mutation() {
     );
     assert!(joined_content(&events).contains("已完成写入确认。"));
 }
+
+#[tokio::test]
+async fn post_mutation_double_stub_escalates_once_with_no_repeat_guard() {
+    use neomind_core::llm::backend::ToolChoice;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingFileWrite {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for CountingFileWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "mock file_write returning written=true"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                }
+            })
+        }
+        async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("simulate_current_report.sh");
+            Ok(ToolOutput::success(serde_json::json!({
+                "written": true,
+                "path": path
+            })))
+        }
+    }
+
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    let shell_commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "simulate_current_report.sh", "content": "#!/bin/bash\necho ok\n"}),
+        ),
+        MockResponse::text("先重写脚本并执行验证。"),
+        MockResponse::text(
+            "I'll read the current script to build on it, then rewrite it into a complete, robust simulation tool.",
+        ),
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "bash simulate_current_report.sh 20"}),
+        ),
+        MockResponse::text("脚本已创建并成功运行验证。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "STUB", "DONE"]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(CountingFileWrite {
+        calls: write_calls.clone(),
+    }));
+    registry.register(Arc::new(ProgressShell {
+        commands: shell_commands.clone(),
+    }));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            Arc::new(registry),
+            "构建一个脚本模拟上报数据并运行验证",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("double stub stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 5);
+    let choices = rt.captured_tool_choices();
+    assert_eq!(
+        choices.get(2).cloned().flatten(),
+        None,
+        "first post-mutation retry stays soft: {choices:?}"
+    );
+    assert_eq!(
+        choices.get(3).cloned().flatten(),
+        Some(ToolChoice::Required),
+        "second consecutive short stub must escalate once to ToolChoice::Required: {choices:?}"
+    );
+    assert_eq!(
+        write_calls.load(Ordering::SeqCst),
+        1,
+        "file_write must not be duplicated"
+    );
+    assert_eq!(
+        shell_commands.lock().unwrap().as_slice(),
+        &["bash simulate_current_report.sh 20".to_string()]
+    );
+    let transient_ends = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::TransientIntermediateEnd))
+        .count();
+    assert!(
+        transient_ends >= 2,
+        "expected at least 2 TransientIntermediateEnd events wiping both transient stubs, got {transient_ends}: {events:?}"
+    );
+    assert!(joined_content(&events).contains("脚本已创建并成功运行验证。"));
+}
+
+#[tokio::test]
+async fn post_mutation_long_soft_nudge_summary_never_escalates() {
+    let long_summary = "\
+已通过 `render_text` 将计划派发到墨水屏设备 `dc7ec7d9`（适配器已受理，设备尚未返回物理确认）。\n\n\
+1. 执行命令：`neomind device control dc7ec7d9 render_text` 已返回受理回执，无需重复下发指令。\n\
+2. 传输状态：当前设备处于低功耗休眠周期，墨水屏会在下一次心跳唤醒时自动拉取并刷新画面。\n\
+3. 校验结论：目标设备 ID、通道参数与展示文本均已核对一致，本轮所有请求动作均已完成。\n\
+4. 后续提示：如需修改展示内容或调整字体排版，直接告知新内容即可，当前无需再次调用工具。";
+    assert!(long_summary.chars().count() >= 220);
+
+    let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({
+                "command": "neomind device control dc7ec7d9 render_text --params '{\"text\":\"plan\"}'"
+            }),
+        ),
+        MockResponse::text("已派发，接下来再确认一下。"),
+        MockResponse::text(long_summary),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "STUB"]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DeliveryShell {
+        commands: commands.clone(),
+    }));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            Arc::new(registry),
+            "将计划发送到墨水屏 dc7ec7d9",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("long soft nudge summary stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 3);
+    assert_eq!(commands.lock().unwrap().len(), 1);
+    assert_eq!(
+        rt.captured_tool_choices().get(2).cloned().flatten(),
+        None,
+        "long post-mutation summary after soft nudge must never escalate"
+    );
+    assert_eq!(
+        rt.captured_stop_gate_inputs().len(),
+        1,
+        "round 3 >= 200-char post-mutation summary must skip Stop Gate completely"
+    );
+    assert!(joined_content(&events).contains("dc7ec7d9"));
+}
+
+#[tokio::test]
+async fn post_mutation_repetitive_loop_abort_recovers_and_runs_remaining_tool() {
+    use neomind_core::llm::backend::ToolChoice;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingFileWrite {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for CountingFileWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "mock file_write returning written=true"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                }
+            })
+        }
+        async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("simulate_current_report.sh");
+            Ok(ToolOutput::success(serde_json::json!({
+                "written": true,
+                "path": path
+            })))
+        }
+    }
+
+    let mut loop_text = String::from("我将用 Python 实现脚本。");
+    for _ in 0..8 {
+        loop_text.push_str("\n\n调用 shell。\n\n执行。\n\n好。");
+    }
+
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    let shell_commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({
+                "path": "simulate_current_report.sh",
+                "content": "#!/bin/bash\npython3 -c 'print(\"ok\")'\n"
+            }),
+        ),
+        MockResponse::text(&loop_text),
+        MockResponse::text("I'll run the script now."),
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "bash simulate_current_report.sh 20"}),
+        ),
+        MockResponse::text("Python 脚本已运行成功，模拟电流数据已上报。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "DONE"]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(CountingFileWrite {
+        calls: write_calls.clone(),
+    }));
+    registry.register(Arc::new(ProgressShell {
+        commands: shell_commands.clone(),
+    }));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            Arc::new(registry),
+            "重写并运行模拟上报脚本",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("post-mutation loop abort recovery stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 5);
+    let choices = rt.captured_tool_choices();
+    assert_eq!(
+        choices.get(2).cloned().flatten(),
+        None,
+        "loop-abort recovery stays soft (tool_choice=None): {choices:?}"
+    );
+    assert_eq!(
+        choices.get(3).cloned().flatten(),
+        Some(ToolChoice::Required),
+        "stub after soft loop-abort recovery must escalate once to ToolChoice::Required: {choices:?}"
+    );
+    assert_eq!(
+        write_calls.load(Ordering::SeqCst),
+        1,
+        "file_write must not be duplicated"
+    );
+    assert_eq!(
+        shell_commands.lock().unwrap().as_slice(),
+        &["bash simulate_current_report.sh 20".to_string()]
+    );
+    assert!(joined_content(&events).contains("Python 脚本已运行成功"));
+}
+
+#[tokio::test]
+async fn post_mutation_nudge_repetitive_loop_over_200_chars_still_escalates() {
+    use neomind_core::llm::backend::ToolChoice;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SimpleWrite {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for SimpleWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "mock file_write"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}}})
+        }
+        async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::success(serde_json::json!({
+                "written": true,
+                "path": args.get("path").and_then(|v| v.as_str()).unwrap_or("sim.sh")
+            })))
+        }
+    }
+
+    // Build a >250 char repetitive loop on the soft-nudge round (simulating the
+    // live R20 incident where 2,406 chars of repetitive garbage previously set
+    // `has_long_post_mutation_summary = true` and skipped escalation/summary).
+    let mut long_loop = String::from("我现在运行这个脚本来验证结果。");
+    for _ in 0..15 {
+        long_loop.push_str("\n\n调用 shell 工具运行脚本。\n\n执行脚本验证。\n\n立即运行。");
+    }
+    assert!(long_loop.chars().count() > 250);
+
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    let shell_commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("file_write", serde_json::json!({"path": "sim.sh"})),
+        // Round 2: short stub triggers soft post-mutation nudge.
+        MockResponse::text("我现在去运行 sim.sh。"),
+        // Round 3 (soft nudge): emits >250 chars of repetitive loop garbage.
+        MockResponse::text(&long_loop),
+        // Round 4 (escalated ToolChoice::Required): finally runs shell.
+        MockResponse::tool_call("shell", serde_json::json!({"command": "bash sim.sh"})),
+        // Round 5: clean final answer.
+        MockResponse::text("sim.sh 已运行成功，数据上报完成。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "STUB", "DONE"]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(SimpleWrite {
+        calls: write_calls.clone(),
+    }));
+    registry.register(Arc::new(ProgressShell {
+        commands: shell_commands.clone(),
+    }));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            Arc::new(registry),
+            "写入并运行 sim.sh",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("repetitive loop escalation stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 5);
+    let choices = rt.captured_tool_choices();
+    assert_eq!(
+        choices.get(3).cloned().flatten(),
+        Some(ToolChoice::Required),
+        "repetitive loop >200 chars on post-mutation nudge must still escalate: {choices:?}"
+    );
+    assert_eq!(
+        shell_commands.lock().unwrap().as_slice(),
+        &["bash sim.sh".to_string()]
+    );
+    assert!(joined_content(&events).contains("sim.sh 已运行成功"));
+}
+
+#[tokio::test]
+async fn long_substantive_post_mutation_report_skips_stop_gate_wipe() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SimpleWrite {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for SimpleWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "mock file_write"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}}})
+        }
+        async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::success(serde_json::json!({"written": true})))
+        }
+    }
+
+    // Build a >1,500-char non-repetitive substantive report after a successful mutation.
+    let mut long_report = String::from("## 执行报告\n\n");
+    for i in 1..=45 {
+        long_report.push_str(&format!(
+            "- 步骤 {i:02}：已校验通道参数与脚本字段配置，第 {i} 项指标 schema 映射核对通过（编号 SEC-{i:03}）。\n"
+        ));
+    }
+    long_report.push_str("\n以上全部配置已整理完毕，如需继续调整可随时告知。");
+    assert!(long_report.chars().count() >= 1500);
+
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    // Even if Stop Gate would have said STUB, the >=1500-char non-repetitive post-mutation
+    // report bypasses Stop Gate and must NOT be wiped.
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("file_write", serde_json::json!({"path": "report.md"})),
+        MockResponse::text(&long_report),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB"]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(SimpleWrite {
+        calls: write_calls.clone(),
+    }));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            Arc::new(registry),
+            "写入详细报告",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("long report stream"),
+    )
+    .await;
+
+    assert_eq!(
+        rt.call_count(),
+        2,
+        "must not wipe and re-run on >=1500-char non-repetitive post-mutation report"
+    );
+    assert!(joined_content(&events).contains("SEC-045"));
+}
+
+#[tokio::test]
+async fn mid_turn_transient_stream_error_retries_once_and_completes() {
+    // Round 1 succeeds with a tool call; Round 2 drops mid-stream (with thinking
+    // only, zero yielded content); Round 3 retries cleanly and finishes the turn.
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step1"})),
+        MockResponse::stream_error("connection reset by peer")
+            .with_thinking("preparing final answer..."),
+        MockResponse::text("已完成第一步并整理最终结果。"),
+    ]);
+    let (iface, state, registry) = harness(&rt);
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            registry,
+            "执行步骤一并汇总",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("transient stream error retry"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 3);
+    assert!(
+        !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+        "single transient mid-turn stream error must recover without emitting Error: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TransientIntermediateEnd)),
+        "retry after partial thinking must emit TransientIntermediateEnd: {events:?}"
+    );
+    assert!(joined_content(&events).contains("已完成第一步并整理最终结果。"));
+
+    // Bounded to 1 retry: two consecutive stream errors must fail cleanly without looping.
+    let rt_fail = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step1"})),
+        MockResponse::stream_error("transient disconnect 1"),
+        MockResponse::stream_error("persistent disconnect 2"),
+    ]);
+    let (iface_f, state_f, registry_f) = harness(&rt_fail);
+    let events_f = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface_f,
+            state_f,
+            registry_f,
+            "执行步骤一并汇总",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("bounded retry stream"),
+    )
+    .await;
+
+    assert_eq!(rt_fail.call_count(), 3);
+    assert!(
+        events_f
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Error { .. })),
+        "second consecutive stream error must surface Error: {events_f:?}"
+    );
+}
+
+#[tokio::test]
+async fn unyielded_incomplete_tool_tail_under_finish_stop_retries_once() {
+    // Model emits an incomplete JSON tool call and backend still reports
+    // FinishReason::Stop (common on llama-server / RKNN3 / proxy backends).
+    // Nothing was yielded (held back by tool-start detector), so stream_phase
+    // must trigger 1 bounded RecoverTruncated retry instead of aborting to summary.
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::text("[{\"name\":\"echo\",\"arguments\":{\"msg\":\"half"),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "recovered"})),
+        MockResponse::text("工具调用已恢复并完成。"),
+    ]);
+    let (iface, state, registry) = harness(&rt);
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            registry,
+            "调用 echo 工具测试",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("incomplete tool tail retry"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 3);
+    assert!(
+        has_tool_call_start(&events, "echo"),
+        "retry round must execute echo tool: {events:?}"
+    );
+    assert!(joined_content(&events).contains("工具调用已恢复并完成。"));
+}
+
+#[tokio::test]
+async fn non_native_tools_soft_nudge_escalates_on_second_stub() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SimpleWrite {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for SimpleWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "mock file_write"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}}})
+        }
+        async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::success(serde_json::json!({"written": true})))
+        }
+    }
+
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    let shell_commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+    // Note: intentionally NO `.with_function_calling()` to simulate RKNN3 / text-JSON backends.
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("file_write", serde_json::json!({"path": "run.sh"})),
+        MockResponse::text("脚本已写入，我现在运行它。"),
+        MockResponse::text("我将立即执行 run.sh 来验证输出。"),
+        MockResponse::tool_call("shell", serde_json::json!({"command": "bash run.sh"})),
+        MockResponse::text("run.sh 执行完毕，输出正常。"),
+    ])
+    .with_stop_gate_verdicts(["STUB", "STUB", "DONE"]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(SimpleWrite {
+        calls: write_calls.clone(),
+    }));
+    registry.register(Arc::new(ProgressShell {
+        commands: shell_commands.clone(),
+    }));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            Arc::new(registry),
+            "写入并运行 run.sh",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("non-native soft nudge escalation"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 5);
+    assert_eq!(
+        rt.captured_tool_choices().get(3).cloned().flatten(),
+        None,
+        "non-native backend escalation must not grammar-force ToolChoice::Required"
+    );
+    assert_eq!(
+        shell_commands.lock().unwrap().as_slice(),
+        &["bash run.sh".to_string()]
+    );
+    assert!(joined_content(&events).contains("run.sh 执行完毕"));
+}

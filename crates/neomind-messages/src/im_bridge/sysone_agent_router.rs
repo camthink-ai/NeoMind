@@ -46,10 +46,14 @@ impl Default for ImAgentRoutingConfig {
 
 impl ImAgentRoutingConfig {
     pub fn from_env() -> Self {
+        Self::from_env_for_model(None)
+    }
+
+    pub fn from_env_for_model(model: Option<&str>) -> Self {
         let mode = DecisionPillarMode::from_env("im_agent_routing", "NEOMIND_SYSTEMONE_IM_ROUTING");
         let threshold = neomind_core::decision::effective_pillar_threshold(
             "im_agent_routing",
-            None,
+            model,
             "NEOMIND_SYSTEMONE_IM_ROUTING_THRESHOLD",
             DEFAULT_IM_ROUTING_THRESHOLD,
         )
@@ -103,8 +107,10 @@ pub fn build_im_routing_request(
     model: &str,
     timeout_ms: u64,
 ) -> DecisionRequest {
+    let mut sorted: Vec<&SpecialistAgentCandidate> = candidates.iter().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
     let mut criteria = IndexMap::new();
-    for c in candidates.iter().take(MAX_SPECIALIST_AGENTS) {
+    for c in sorted.into_iter().take(MAX_SPECIALIST_AGENTS) {
         let summary = truncate_chars(&c.description, 140);
         criteria.insert(c.id.clone(), format!("{}: {}", c.name, summary));
     }
@@ -123,13 +129,11 @@ pub fn build_im_routing_request(
         },
     );
 
+    // Candidate specialist names and scopes are already provided verbatim in
+    // `questions["target_agent"].criteria`; repeating them inside `state`
+    // nearly doubles input tokens (~780 -> ~450 tok) with no added signal.
     let state = serde_json::json!({
         "inbound_message": truncate_chars(message, 1000),
-        "specialists": candidates.iter().take(MAX_SPECIALIST_AGENTS).map(|c| serde_json::json!({
-            "id": c.id,
-            "name": c.name,
-            "scope": truncate_chars(&c.description, 140),
-        })).collect::<Vec<_>>(),
     });
 
     DecisionRequest {
@@ -208,6 +212,12 @@ pub async fn route_im_specialist_agent(
         neomind_core::decision::record_decision_skip("im_agent_routing", "command_or_empty");
         return None;
     }
+    if cfg.mode == ImAgentRoutingMode::Auto
+        && !neomind_core::decision::is_d1_capable_runtime(runtime.as_ref())
+    {
+        neomind_core::decision::record_decision_skip("im_agent_routing", "unsupported_model");
+        return None;
+    }
 
     let model = runtime.model_name().to_string();
     let req = build_im_routing_request(trimmed, candidates, &model, cfg.timeout_ms);
@@ -220,6 +230,17 @@ pub async fn route_im_specialist_agent(
     {
         Ok(Ok(resp)) => {
             let latency_ms = started.elapsed().as_millis() as u64;
+            if !matches!(
+                resp.answers.get("target_agent"),
+                Some(DecisionAnswer::Choice { .. })
+            ) {
+                neomind_core::decision::record_decision_error(
+                    "im_agent_routing",
+                    "parse_error",
+                    latency_ms,
+                );
+                return None;
+            }
             let (selected, confidence, p_general) =
                 decode_im_routing_response(&resp.answers, candidates, min_threshold);
             let applied = cfg.mode.is_enforcing() && selected.is_some();
@@ -373,5 +394,24 @@ mod tests {
         .await
         .unwrap();
         assert!(dec_gen.selected.is_none());
+    }
+
+    #[test]
+    fn build_request_omits_duplicate_specialists_in_state() {
+        let req = build_im_routing_request("二号冷库温度异常", &specialists(), "d1-2b", 3000);
+        assert!(req.state.get("specialists").is_none());
+        assert_eq!(
+            req.state.get("inbound_message").and_then(|v| v.as_str()),
+            Some("二号冷库温度异常")
+        );
+        let Some(DecisionQuestion::Choice { criteria, .. }) = req.questions.get("target_agent")
+        else {
+            panic!("expected Choice question");
+        };
+        let keys: Vec<&str> = criteria.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec!["coldchain-guard", "energy-analyst", "general_default"]
+        );
     }
 }

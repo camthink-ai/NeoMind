@@ -85,7 +85,7 @@ impl Default for GatewayConfig {
             total_slots: 2,
             reserved_high_prio_slots: 1,
             p2_queue_limit: 16,
-            p2_queue_timeout_ms: 350,
+            p2_queue_timeout_ms: 1_500,
             cb_failure_threshold: 4,
             cb_cooldown_ms: 15_000,
             cache_ttl_ms: 20_000,
@@ -1733,7 +1733,10 @@ mod tests {
 
         #[async_trait]
         impl DecisionRuntime for TextOnlyMock {
-            async fn decide(&self, _req: DecisionRequest) -> Result<DecisionResponse, DecisionError> {
+            async fn decide(
+                &self,
+                _req: DecisionRequest,
+            ) -> Result<DecisionResponse, DecisionError> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 Ok(DecisionResponse {
                     id: Some("r-text".into()),

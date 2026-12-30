@@ -102,6 +102,8 @@ pub fn extract_operation_target(arguments: &serde_json::Value) -> Option<String>
         "device_id",
         "deviceId",
         "target",
+        "path",
+        "file_path",
         "name",
         "channel",
         "agent",

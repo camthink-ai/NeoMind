@@ -51,10 +51,14 @@ impl Default for AlertTriageConfig {
 
 impl AlertTriageConfig {
     pub fn from_env() -> Self {
+        Self::from_env_for_model(None)
+    }
+
+    pub fn from_env_for_model(model: Option<&str>) -> Self {
         let mode = DecisionPillarMode::from_env("alert_triage", "NEOMIND_SYSTEMONE_ALERT_TRIAGE");
         let false_alarm_threshold = neomind_core::decision::effective_pillar_threshold(
             "alert_triage",
-            None,
+            model,
             "NEOMIND_SYSTEMONE_ALERT_FALSE_ALARM_THRESHOLD",
             DEFAULT_ALERT_FALSE_ALARM_THRESHOLD,
         )
@@ -438,6 +442,8 @@ pub async fn triage_rule_notification_message(
     });
     let fuse_outreach = outreach_cfg.mode
         != neomind_messages::im_outreach_sysone::ImOutreachMode::Off
+        && (outreach_cfg.mode != neomind_messages::im_outreach_sysone::ImOutreachMode::Auto
+            || is_d1_capable_runtime(rt.as_ref()))
         && !has_outreach_bypass;
     let is_quiet_hours = msg
         .metadata
@@ -481,26 +487,19 @@ pub async fn triage_rule_notification_message(
                         0,
                         &outreach_cfg,
                     );
-                    neomind_core::decision::record_decision(
-                        "im_outreach_gate",
-                        &verdict.model,
-                        out_v.action.as_str(),
-                        outreach_cfg.mode.is_enforcing()
-                            && out_v.action
-                                != neomind_messages::im_outreach_sysone::OutreachAction::PushNow,
-                        0,
-                        Some(out_v.confidence),
-                    );
-                    // Always write FusedOutreachMetadata (including Shadow mode) so
-                    // MessageManager reuses this verdict instead of double-calling / double-counting.
+                    // Defer `im_outreach_gate` telemetry recording to `MessageManager`
+                    // when an IM channel actually consumes this fused verdict (avoids
+                    // inflating stats on in-app-only alerts and double-counting repeats).
                     neomind_messages::im_outreach_sysone::FusedOutreachMetadata::from_verdict(
                         &out_v,
                     )
                     .write_to_metadata(&mut msg.metadata);
                 }
-                let applied = !matches!(
+                let applied = matches!(
                     action,
-                    AlertTriageAction::Skipped | AlertTriageAction::ShadowRecorded
+                    AlertTriageAction::FalseAlarmSuppressed
+                        | AlertTriageAction::Escalated
+                        | AlertTriageAction::Downgraded
                 );
                 neomind_core::decision::record_decision(
                     "alert_triage",

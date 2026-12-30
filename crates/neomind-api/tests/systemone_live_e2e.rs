@@ -824,7 +824,9 @@ async fn live_intent_pillars_confirm_and_im_router_e2e() {
     assert!(ts.semantic_bulk_confirm_turn.is_none());
 
     let ok_msg = "行，把那两条测试规则清掉吧，正式的一楼总表规则留着别动。";
-    let ok_pending = detect_pending_confirm_for_sysone(&ts, ok_msg, 2, false)
+    // After Turn 2 deferred (bumping `pending_bulk_delete.turn` to 2), the follow-up
+    // approval arrives on Turn 3 (`call_site_turn = 3`).
+    let ok_pending = detect_pending_confirm_for_sysone(&ts, ok_msg, 3, false)
         .expect("scope-preserving confirm should trigger stage-2 confirm");
     let mut ok_v = evaluate_confirm_intent_with_runtime(
         rt.clone(),
@@ -834,7 +836,7 @@ async fn live_intent_pillars_confirm_and_im_router_e2e() {
     )
     .await
     .expect("live confirm_intent approve");
-    apply_semantic_confirm_verdict(&mut ts, &mut ok_v, 2);
+    apply_semantic_confirm_verdict(&mut ts, &mut ok_v, 3);
     println!(
         "[Flow J approve] action={:?} choice={} p_choice={:.3} p_noul={:.3} cleared_events={:?}",
         ok_v.action,
@@ -845,7 +847,7 @@ async fn live_intent_pillars_confirm_and_im_router_e2e() {
     );
     assert_eq!(ok_v.action, SemanticConfirmAction::ConfirmAll);
     assert!(ts.pending_bulk_delete.is_none());
-    assert_eq!(ts.semantic_bulk_confirm_turn, Some((2, "rule".to_string())));
+    assert_eq!(ts.semantic_bulk_confirm_turn, Some((3, "rule".to_string())));
     assert_eq!(ts.pending_cleared_bulk_events.len(), 1);
     assert_eq!(ts.pending_cleared_bulk_events[0].1, "confirmed");
 

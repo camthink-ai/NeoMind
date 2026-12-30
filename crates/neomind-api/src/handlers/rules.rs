@@ -2309,9 +2309,7 @@ async fn build_validation_context(state: &ServerState) -> neomind_rules::Validat
                     Some(neomind_ai_agent::model::OutputFieldType::Number)
                     | Some(neomind_ai_agent::model::OutputFieldType::Score(_))
                     | Some(neomind_ai_agent::model::OutputFieldType::BoundedInt(_))
-                    | None => {
-                        MetricDataType::Number
-                    }
+                    | None => MetricDataType::Number,
                     Some(neomind_ai_agent::model::OutputFieldType::Enum(_))
                     | Some(neomind_ai_agent::model::OutputFieldType::Text) => {
                         MetricDataType::String

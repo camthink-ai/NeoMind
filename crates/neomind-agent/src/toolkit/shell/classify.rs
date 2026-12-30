@@ -105,6 +105,9 @@ fn classify_shell_capability_with_args_inner(
         if !has_structured_params && is_proven_readonly_host_shell(base_trim) {
             return ToolCapability::read_query();
         }
+        if !has_structured_params && is_local_script_invocation_command(base_trim) {
+            return ToolCapability::mutating_write();
+        }
         return ToolCapability::mutating_unknown_sensitive();
     }
 
@@ -616,6 +619,40 @@ fn is_readonly_host_words(words: &[String]) -> bool {
         | "host" | "lscpu" | "lsblk" | "lsusb" | "lspci" | "vmstat" | "iostat" | "mpstat"
         | "echo" | "printf" | "true" | "false" | "test" | "[" | "jq" | "bc" | "rev" | "seq"
         | "vm_stat" | "sw_vers" | "system_profiler" | "lsof" | "getent" => true,
+        "journalctl" => !args.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "--rotate"
+                    | "--flush"
+                    | "--relinquish-var"
+                    | "--sync"
+                    | "--setup-keys"
+                    | "--update-catalog"
+            ) || w.starts_with("--vacuum")
+        }),
+        "git" => match args.first().map(String::as_str) {
+            Some("status" | "log" | "diff" | "show" | "rev-parse") => !args[1..].iter().any(|w| {
+                matches!(w.as_str(), "--output" | "--ext-diff") || w.starts_with("--output=")
+            }),
+            Some("branch") => args[1..].iter().all(|w| {
+                matches!(
+                    w.as_str(),
+                    "-a" | "--all"
+                        | "-r"
+                        | "--remotes"
+                        | "-v"
+                        | "-vv"
+                        | "--list"
+                        | "--show-current"
+                        | "--no-color"
+                )
+            }),
+            _ => false,
+        },
+        "systemctl" => args
+            .first()
+            .is_some_and(|sub| matches!(sub.as_str(), "status" | "is-active" | "list-units")),
+        "python" | "python3" => args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V"),
         "hostname" => args.iter().all(|w| {
             matches!(
                 w.as_str(),
@@ -782,14 +819,17 @@ pub(crate) fn is_local_script_invocation_args(args: &Value) -> bool {
     {
         return false;
     }
-    let Some(cmd) = args
-        .get("command")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(cmd) = args.get("command").and_then(|v| v.as_str()) else {
         return false;
     };
+    is_local_script_invocation_command(cmd)
+}
+
+pub(crate) fn is_local_script_invocation_command(cmd: &str) -> bool {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        return false;
+    }
 
     let has_forbidden_word = cmd
         .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`'))

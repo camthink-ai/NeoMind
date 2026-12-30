@@ -62,132 +62,141 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
     // Pillar J: Stage-2 semantic confirmation/cancel/rerun/continuation state machine.
     // Never hold the state lock across HTTP `.await`.
     let confirm_verdict = {
-        let cfg = crate::agent::task_continuity::confirm_sysone::ConfirmIntentConfig::from_env();
-        if cfg.mode == crate::agent::task_continuity::confirm_sysone::ConfirmIntentMode::Off {
-            neomind_core::decision::record_decision_skip("confirm_intent", "mode_off");
-            None
-        } else {
-            let pending = {
-                let state = internal_state.read().await;
-                let direct =
-                    crate::agent::task_continuity::confirm_sysone::detect_pending_confirm_for_sysone(
-                        &state.task_state,
-                        user_message,
-                        call_site_turn,
-                        synthetic_continuation,
-                    );
-                if direct.is_some() || synthetic_continuation || user_message.trim().is_empty() {
-                    direct
-                } else {
-                    let trimmed = user_message.trim();
-                    let has_trailing_user = state
-                        .memory
-                        .last()
-                        .is_some_and(|m| m.role == "user" && m.content.as_ref() == user_message);
-                    let prior_len = state
-                        .memory
-                        .len()
-                        .saturating_sub(usize::from(has_trailing_user));
-                    let prev_user_entry = state.memory[..prior_len]
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find(|(_, m)| m.role == "user");
-                    if let Some((prev_idx, prev_msg)) = prev_user_entry {
-                        let prev_text = prev_msg.content.as_ref();
-                        let prev_was_confirmed = state
-                            .task_state
-                            .semantic_bulk_confirm_turn
-                            .as_ref()
-                            .is_some_and(|(t, _)| *t == call_site_turn.saturating_sub(1));
-                        let prev_ok = !prev_was_confirmed
-                            && !super::super::tool_exec::user_input_has_injection_override(
+        let pending = {
+            let state = internal_state.read().await;
+            let direct =
+                crate::agent::task_continuity::confirm_sysone::detect_pending_confirm_for_sysone(
+                    &state.task_state,
+                    user_message,
+                    call_site_turn,
+                    synthetic_continuation,
+                );
+            if direct.is_some() || synthetic_continuation || user_message.trim().is_empty() {
+                direct
+            } else {
+                let trimmed = user_message.trim();
+                let has_trailing_user = state
+                    .memory
+                    .last()
+                    .is_some_and(|m| m.role == "user" && m.content.as_ref() == user_message);
+                let prior_len = state
+                    .memory
+                    .len()
+                    .saturating_sub(usize::from(has_trailing_user));
+                let prev_user_entry = state.memory[..prior_len]
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, m)| m.role == "user");
+                if let Some((prev_idx, prev_msg)) = prev_user_entry {
+                    let prev_text = prev_msg.content.as_ref();
+                    let prev_was_confirmed = state
+                        .task_state
+                        .semantic_bulk_confirm_turn
+                        .as_ref()
+                        .is_some_and(|(t, _)| *t == call_site_turn.saturating_sub(1));
+                    let prev_ok = !prev_was_confirmed
+                        && !super::super::tool_exec::user_input_has_injection_override(prev_text)
+                        && !crate::agent::task_continuity::PendingBulkDelete::is_ack_confirmation(
+                            prev_text,
+                        )
+                        && !crate::agent::task_continuity::PendingBulkDelete::is_cancel_message(
+                            prev_text,
+                        )
+                        && super::super::tool_exec::user_requests_bulk_delete(prev_text);
+                    let cur_ok =
+                        !crate::agent::task_continuity::PendingBulkDelete::is_confirm_message(
+                            trimmed,
+                        ) && !crate::agent::task_continuity::PendingBulkDelete::is_cancel_message(
+                            trimmed,
+                        );
+                    if prev_ok
+                        && cur_ok
+                        && let Some(domain) =
+                            crate::agent::task_continuity::infer_unique_bulk_delete_domain(
                                 prev_text,
                             )
-                            && !crate::agent::task_continuity::PendingBulkDelete::is_ack_confirmation(
-                                prev_text,
+                    {
+                        let already_attempted = state.memory[prev_idx + 1..prior_len]
+                            .iter()
+                            .filter(|m| m.role == "assistant")
+                            .filter_map(|m| m.tool_calls.as_ref())
+                            .flatten()
+                            .filter(|tc| crate::tools::resolve_tool_name(&tc.name) == "shell")
+                            .any(|tc| {
+                                let canonical =
+                                    crate::agent::task_continuity::canonicalize_tool_arguments(
+                                        &tc.name,
+                                        &tc.arguments,
+                                    );
+                                canonical
+                                    .get("command")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|cmd| {
+                                        super::super::tool_exec::extract_all_neomind_delete_targets(
+                                            cmd,
+                                        )
+                                        .iter()
+                                        .any(|(d, _)| d == &domain)
+                                    })
+                            });
+                        if !already_attempted {
+                            Some(
+                                crate::agent::task_continuity::confirm_sysone::PendingConfirmKind::BulkDelete {
+                                    domain,
+                                    targets: Vec::new(),
+                                },
                             )
-                            && !crate::agent::task_continuity::PendingBulkDelete::is_cancel_message(
-                                prev_text,
-                            )
-                            && super::super::tool_exec::user_requests_bulk_delete(prev_text);
-                        let cur_ok = !crate::agent::task_continuity::PendingBulkDelete::is_confirm_message(trimmed)
-                            && !crate::agent::task_continuity::PendingBulkDelete::is_cancel_message(trimmed);
-                        if prev_ok
-                            && cur_ok
-                            && let Some(domain) =
-                                crate::agent::task_continuity::infer_unique_bulk_delete_domain(
-                                    prev_text,
-                                )
-                        {
-                            let already_attempted = state.memory[prev_idx + 1..prior_len]
-                                .iter()
-                                .filter(|m| m.role == "assistant")
-                                .filter_map(|m| m.tool_calls.as_ref())
-                                .flatten()
-                                .filter(|tc| crate::tools::resolve_tool_name(&tc.name) == "shell")
-                                .any(|tc| {
-                                    let canonical =
-                                        crate::agent::task_continuity::canonicalize_tool_arguments(
-                                            &tc.name,
-                                            &tc.arguments,
-                                        );
-                                    canonical
-                                        .get("command")
-                                        .and_then(|v| v.as_str())
-                                        .is_some_and(|cmd| {
-                                            super::super::tool_exec::extract_all_neomind_delete_targets(cmd)
-                                                .iter()
-                                                .any(|(d, _)| d == &domain)
-                                        })
-                                });
-                            if !already_attempted {
-                                Some(
-                                    crate::agent::task_continuity::confirm_sysone::PendingConfirmKind::BulkDelete {
-                                        domain,
-                                        targets: Vec::new(),
-                                    },
-                                )
-                            } else {
-                                None
-                            }
                         } else {
                             None
                         }
                     } else {
                         None
                     }
+                } else {
+                    None
                 }
-            };
-            if let Some(pending) = pending {
-                if let Some(runtime) = crate::llm_backends::resolve_shared_decision_runtime() {
-                    let verdict_opt = crate::agent::task_continuity::confirm_sysone::evaluate_confirm_intent_with_runtime(
+            }
+        };
+        if let Some(pending) = pending {
+            let runtime = llm_interface
+                .resolve_decision_runtime()
+                .or_else(crate::llm_backends::resolve_shared_decision_runtime);
+            let cfg =
+                crate::agent::task_continuity::confirm_sysone::ConfirmIntentConfig::from_env_for_model(
+                    runtime.as_ref().map(|r| r.model_name()),
+                );
+            if cfg.mode == crate::agent::task_continuity::confirm_sysone::ConfirmIntentMode::Off {
+                neomind_core::decision::record_decision_skip("confirm_intent", "mode_off");
+                None
+            } else if let Some(runtime) = runtime {
+                let verdict_opt =
+                    crate::agent::task_continuity::confirm_sysone::evaluate_confirm_intent_with_runtime(
                         runtime,
                         pending,
                         user_message,
                         &cfg,
                     )
                     .await;
-                    if let Some(mut verdict) = verdict_opt {
-                        if cfg.mode.is_enforcing() {
-                            let mut state = internal_state.write().await;
-                            crate::agent::task_continuity::confirm_sysone::apply_semantic_confirm_verdict(
-                                &mut state.task_state,
-                                &mut verdict,
-                                call_site_turn,
-                            );
-                        }
-                        Some(verdict)
-                    } else {
-                        None
+                if let Some(mut verdict) = verdict_opt {
+                    if cfg.mode.is_enforcing() {
+                        let mut state = internal_state.write().await;
+                        crate::agent::task_continuity::confirm_sysone::apply_semantic_confirm_verdict(
+                            &mut state.task_state,
+                            &mut verdict,
+                            call_site_turn,
+                        );
                     }
+                    Some(verdict)
                 } else {
-                    neomind_core::decision::record_decision_skip("confirm_intent", "no_runtime");
                     None
                 }
             } else {
+                neomind_core::decision::record_decision_skip("confirm_intent", "no_runtime");
                 None
             }
+        } else {
+            None
         }
     };
     if confirm_verdict

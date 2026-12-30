@@ -144,6 +144,33 @@ impl MessageManager {
             }
         }
 
+        // Rebuild pending Pillar M digest queue from persisted messages tagged
+        // `sysone:batch_digest` without `sysone:digest_flushed` (within 24h) so
+        // overnight quiet-hours deferrals survive restarts.
+        let cutoff = chrono::Utc::now() - chrono::Duration::hours(24);
+        let mut rebuilt: Vec<crate::im_outreach_sysone::DigestEntry> = messages
+            .values()
+            .filter(|m| {
+                m.timestamp >= cutoff
+                    && m.tags.iter().any(|t| t == "sysone:batch_digest")
+                    && !m.tags.iter().any(|t| t == "sysone:digest_flushed")
+            })
+            .map(|m| crate::im_outreach_sysone::DigestEntry {
+                timestamp: m.timestamp,
+                severity: m.severity.as_str().to_string(),
+                source: m.source.clone(),
+                title: m.title.clone(),
+                summary: m.message.chars().take(160).collect(),
+                target_channels: m.target_channels.clone().unwrap_or_default(),
+                message_id: Some(m.id.to_string()),
+            })
+            .collect();
+        rebuilt.sort_by_key(|e| e.timestamp);
+        if rebuilt.len() > MAX_DIGEST_QUEUE {
+            let excess = rebuilt.len() - MAX_DIGEST_QUEUE;
+            rebuilt.drain(0..excess);
+        }
+
         // Create persistent channel registry
         let channels = ChannelRegistry::with_storage(data_dir)
             .map_err(|e| Error::Storage(format!("Failed to create channel registry: {}", e)))?;
@@ -158,7 +185,7 @@ impl MessageManager {
             recent_pushed: Arc::new(RwLock::new(
                 crate::im_outreach_sysone::RecentPushedRing::default(),
             )),
-            digest_queue: Arc::new(RwLock::new(VecDeque::new())),
+            digest_queue: Arc::new(RwLock::new(rebuilt.into())),
         })
     }
 
@@ -287,6 +314,33 @@ impl MessageManager {
                     combined_report.failures.extend(report.failures);
                     if report.attempted && !report.delivered_any {
                         failed_entries.extend(group_entries);
+                    } else {
+                        for entry in &group_entries {
+                            if let Some(ref mid_str) = entry.message_id
+                                && let Ok(mid) = MessageId::from_string(mid_str)
+                            {
+                                let flushed_msg = {
+                                    let mut msgs = self.messages.write().await;
+                                    if let Some(existing) = msgs.get_mut(&mid) {
+                                        if !existing
+                                            .tags
+                                            .iter()
+                                            .any(|t| t == "sysone:digest_flushed")
+                                        {
+                                            existing.tags.push("sysone:digest_flushed".to_string());
+                                        }
+                                        Some(existing.clone())
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(m) = flushed_msg
+                                    && let Some(store) = self.storage.read().await.clone()
+                                {
+                                    let _ = store.insert(&Self::message_to_stored(&m));
+                                }
+                            }
+                        }
                     }
                     last_msg = Some(msg);
                 }
@@ -729,12 +783,11 @@ impl MessageManager {
             let im_target_names: Vec<String> = im_channels.iter().map(|(n, _)| n.clone()).collect();
             let resolver = self.decision_resolver.read().await.clone();
             let runtime = resolver.and_then(|f| f());
-            let has_fused_meta = crate::im_outreach_sysone::FusedOutreachMetadata::present_in(
-                message.metadata.as_ref(),
-            );
             let mut allow_im_push = true;
-            if runtime.is_some() || has_fused_meta {
-                let outreach_cfg = crate::im_outreach_sysone::ImOutreachConfig::from_env();
+            {
+                let outreach_cfg = crate::im_outreach_sysone::ImOutreachConfig::from_env_for_model(
+                    runtime.as_ref().map(|r| r.model_name()),
+                );
                 let recent_similar = self
                     .recent_pushed
                     .read()
@@ -762,7 +815,15 @@ impl MessageManager {
                     if verdict.action == crate::im_outreach_sysone::OutreachAction::BatchDigest {
                         let mut q = self.digest_queue.write().await;
                         if q.len() >= MAX_DIGEST_QUEUE {
-                            q.pop_front();
+                            // Evict the oldest lowest-severity entry so Info chatter
+                            // never drops a queued Critical alert.
+                            if let Some((evict_idx, _)) = q
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, e)| Self::parse_severity_label(&e.severity))
+                            {
+                                q.remove(evict_idx);
+                            }
                         }
                         q.push_back(crate::im_outreach_sysone::DigestEntry {
                             timestamp: message.timestamp,
@@ -771,6 +832,7 @@ impl MessageManager {
                             title: message.title.clone(),
                             summary: message.message.chars().take(160).collect(),
                             target_channels: im_target_names.clone(),
+                            message_id: Some(id.to_string()),
                         });
                     }
                     // Update tags in place so concurrent acknowledge/resolve/delete transitions
@@ -3536,6 +3598,7 @@ mod retry_and_dedup_regression_tests {
                 title: "SecretA".into(),
                 summary: "team A only".into(),
                 target_channels: vec!["team_a".into()],
+                message_id: None,
             });
             q.push_back(crate::im_outreach_sysone::DigestEntry {
                 timestamp: chrono::Utc::now(),
@@ -3544,6 +3607,7 @@ mod retry_and_dedup_regression_tests {
                 title: "SecretB".into(),
                 summary: "team B only".into(),
                 target_channels: vec!["team_b".into()],
+                message_id: None,
             });
         }
 

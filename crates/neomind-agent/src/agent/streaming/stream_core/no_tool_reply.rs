@@ -40,12 +40,11 @@ async fn build_interrupt_end_event(
 
 pub(super) fn should_treat_bg_tasks_as_active_for_no_tool_turn(
     has_running_bg: bool,
-    tool_iteration_count: usize,
+    _tool_iteration_count: usize,
     all_round_tool_results_empty: bool,
     synthetic_continuation: bool,
 ) -> bool {
-    has_running_bg
-        && (tool_iteration_count > 0 || !all_round_tool_results_empty || synthetic_continuation)
+    has_running_bg && (!all_round_tool_results_empty || synthetic_continuation)
 }
 
 pub(crate) fn should_suppress_stub_gate_for_pending_confirm(
@@ -150,10 +149,20 @@ pub(super) fn run_no_tool_reply<'a>(
                     ) || crate::agent::task_continuity::has_continuation_lead_in(
                         &rt.user_message,
                     )) && has_prior_tool_activity;
+                    let now_ms = crate::agent::task_continuity::TaskState::now_ms();
+                    let has_current_turn_confirm = st
+                        .task_state
+                        .pending_confirm_requests
+                        .iter()
+                        .any(|c| c.issued_turn == rt.call_site_turn && c.valid_until_ms > now_ms);
                     let pending_confirm = should_suppress_stub_gate_for_pending_confirm(
-                        st.task_state.pending_bulk_delete.as_ref().map(|p| p.turn),
+                        st.task_state
+                            .pending_bulk_delete
+                            .as_ref()
+                            .filter(|p| !p.subset_narrowed)
+                            .map(|p| p.turn),
                         rt.call_site_turn,
-                        !st.task_state.pending_confirm_requests.is_empty(),
+                        has_current_turn_confirm,
                     );
                     (active, stale, is_cont, pending_confirm)
                 };
@@ -169,7 +178,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     }
                 }
                 let is_clarifying_q = trimmed_reply.ends_with('?') || trimmed_reply.ends_with('？');
-                let running_bg = rt
+                let raw_running_bg = rt
                     .tools
                     .get("shell")
                     .and_then(|t| {
@@ -178,6 +187,7 @@ pub(super) fn run_no_tool_reply<'a>(
                             .map(|s| s.list_running_background_tasks())
                     })
                     .unwrap_or_default();
+                let running_bg = rt.filter_turn_relevant_running_bg(&raw_running_bg);
                 let has_running_bg_tasks = should_treat_bg_tasks_as_active_for_no_tool_turn(
                     !running_bg.is_empty(),
                     rt.tool_iteration_count,
@@ -214,7 +224,6 @@ pub(super) fn run_no_tool_reply<'a>(
                     Vec::new()
                 };
                 let unexecuted_cli_command = if rt.tool_iteration_count > 0
-                    && rt.successful_mutations.is_empty()
                     && !rt.has_unrecovered_tool_failure
                     && !is_clarifying_q
                     && !super::super::turn_policy::user_requests_plan_only_or_no_exec(
@@ -236,17 +245,34 @@ pub(super) fn run_no_tool_reply<'a>(
                 let is_degenerate = is_degenerate_final_output(&raw_response);
                 let is_repetitive = rt.stream_loop_aborted
                     || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
-                let search_breaker_tripped = rt.web_search_tracker.lock().unwrap().tripped
-                    || rt
-                        .web_fetch_tracker
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tripped;
+                let will_loop_abort_recover =
+                    should_trigger_loop_abort_recovery(is_repetitive, &raw_response);
+                let search_breaker_tripped = rt.last_round_hit_search_breaker;
 
+                let stop_gate_reply_trimmed = if is_repetitive && !will_loop_abort_recover {
+                    let cleaned_raw = remove_tool_calls_from_response(&raw_response);
+                    if rt.stream_loop_aborted {
+                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
+                            &cleaned_raw,
+                        )
+                    } else {
+                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_raw)
+                    }
+                } else {
+                    raw_response.clone()
+                };
+                let trimmed_summary_chars = stop_gate_reply_trimmed.trim().chars().count();
+                let has_long_post_mutation_summary = task_view.has_successful_mutations
+                    && !rt.stream_loop_aborted
+                    && trimmed_summary_chars >= 200;
+                let skip_gate_for_long_post_mutation_report = task_view.has_successful_mutations
+                    && !rt.has_unrecovered_tool_failure
+                    && !rt.stream_loop_aborted
+                    && !is_repetitive
+                    && trimmed_summary_chars >= 1500;
                 let soft_nudge_escalatable = rt.round_is_nudge
                     && rt.last_nudge_was_soft_stub
-                    && !task_view.has_successful_mutations
-                    && policy_cfg.native_tools
+                    && !has_long_post_mutation_summary
                     && turn_budget.shared_continue_budget_left()
                     && turn_budget.iteration_budget_left()
                     && !turn_budget.wall_clock_exhausted;
@@ -254,44 +280,60 @@ pub(super) fn run_no_tool_reply<'a>(
                     || !turn_budget.iteration_budget_left()
                     || !turn_budget.shared_continue_budget_left()
                     || turn_budget.foreshadow_continues >= turn_budget.max_foreshadow_continues;
-                let has_long_post_mutation_summary =
-                    task_view.has_successful_mutations && raw_response.trim().chars().count() >= 200;
                 let budget_exhausted_after_tools = rt.tool_iteration_count > 0
                     && !has_long_post_mutation_summary
                     && budget_slot_exhausted;
+                let non_escalatable_nudge_finalize =
+                    rt.round_is_nudge && rt.tool_iteration_count > 0 && !has_long_post_mutation_summary;
+                let deterministic_recovery_will_fire = !rt.round_is_nudge
+                    && !search_breaker_tripped
+                    && !budget_slot_exhausted
+                    && (will_loop_abort_recover
+                        || task_view.has_active_unfinished_op
+                        || !unread_requested_files.is_empty()
+                        || unexecuted_cli_command.is_some());
                 let can_trigger_stub_gate = !policy_cfg.guards_disabled
-                    && (!rt.round_is_nudge || soft_nudge_escalatable)
+                    && (!rt.round_is_nudge
+                        || soft_nudge_escalatable
+                        || non_escalatable_nudge_finalize)
                     && !rt.incomplete_tool_json
                     && !is_degenerate
-                    && !is_repetitive
+                    && !deterministic_recovery_will_fire
                     && !task_view.has_running_bg_tasks
-                    && !task_view.has_active_unfinished_op
                     && !has_same_turn_pending_confirm
-                    && unread_requested_files.is_empty()
-                    && unexecuted_cli_command.is_none()
                     && (((turn_budget.foreshadow_continues < turn_budget.max_foreshadow_continues
-                        || soft_nudge_escalatable)
+                        || soft_nudge_escalatable
+                        || non_escalatable_nudge_finalize)
                         && turn_budget.shared_continue_budget_left()
                         && turn_budget.iteration_budget_left()
                         && !turn_budget.wall_clock_exhausted)
                         || (rt.tool_iteration_count > 0 && search_breaker_tripped)
-                        || budget_exhausted_after_tools);
+                        || budget_exhausted_after_tools
+                        || non_escalatable_nudge_finalize);
 
                 let skip_gate_for_phatic = rt.tool_iteration_count == 0
                     && !task_view.is_continuation
                     && !rt.has_user_images
                     && super::super::turn_policy::is_pure_phatic_user_message(&rt.user_message)
                     && !rt.thinking_content.contains("<tool_call>")
-                    && !raw_response.contains("<tool_call>");
+                    && !rt.thinking_content.contains("<tool_calls>")
+                    && !raw_response.contains("<tool_call>")
+                    && !raw_response.contains("<tool_calls>");
+                let has_dedicated_stop_gate =
+                    super::super::stop_gate_sysone::has_active_dedicated_stop_gate(
+                        &rt.llm_interface,
+                    );
                 let is_unexecuted_action_stub = if can_trigger_stub_gate
                     && !skip_gate_for_phatic
+                    && !skip_gate_for_long_post_mutation_report
                     && !rt.safeguards.skip_semantic_stop_gate
                 {
-                    match super::super::turn_policy::precheck_semantic_stop_gate_with_context(
-                        &raw_response,
+                    match super::super::turn_policy::precheck_semantic_stop_gate_for_turn(
+                        &stop_gate_reply_trimmed,
                         &rt.thinking_content,
                         !registered_tools.is_empty(),
                         rt.tool_iteration_count > 0 || task_view.is_continuation,
+                        has_dedicated_stop_gate,
                     ) {
                         super::super::turn_policy::StopGatePrecheck::Skip => false,
                         super::super::turn_policy::StopGatePrecheck::ImmediateStub => true,
@@ -305,7 +347,7 @@ pub(super) fn run_no_tool_reply<'a>(
                                 &rt.llm_interface,
                                 super::super::stop_gate_sysone::StopGateInput {
                                     user_message: &rt.user_message,
-                                    reply: &raw_response,
+                                    reply: &stop_gate_reply_trimmed,
                                     completed_actions: &rt.successful_mutations,
                                     has_unrecovered_failure: rt.has_unrecovered_tool_failure,
                                 },
@@ -317,6 +359,59 @@ pub(super) fn run_no_tool_reply<'a>(
                 } else {
                     false
                 };
+
+                let attempted_tool_degenerate = is_degenerate
+                    && !rt.round_is_nudge
+                    && !registered_tools.is_empty()
+                    && (rt.thinking_content.contains("<tool_call>")
+                        || rt.thinking_content.contains("<tool_calls>")
+                        || serde_json::from_str::<serde_json::Value>(raw_response.trim())
+                            .ok()
+                            .and_then(|v| {
+                                v.as_object().map(|o| {
+                                    o.contains_key("command") || o.contains_key("_new_operation")
+                                })
+                            })
+                            .unwrap_or(false));
+                if attempted_tool_degenerate
+                    && !policy_cfg.guards_disabled
+                    && !has_same_turn_pending_confirm
+                    && !task_view.has_running_bg_tasks
+                    && turn_budget.foreshadow_continues < turn_budget.max_foreshadow_continues
+                    && turn_budget.shared_continue_budget_left()
+                    && turn_budget.iteration_budget_left()
+                    && !turn_budget.wall_clock_exhausted
+                {
+                    rt.foreshadow_continues += 1;
+                    rt.last_nudge_was_soft_stub = false;
+                    let tool_choice = if policy_cfg.native_tools && !task_view.has_successful_mutations {
+                        Some(neomind_core::llm::backend::ToolChoice::Required)
+                    } else {
+                        None
+                    };
+                    rt.narration_nudge_pending = Some(
+                        neomind_llm_loop::narration_guard::narration_required_tool_prompt_for_mode(
+                            policy_cfg.native_tools,
+                        )
+                        .to_string(),
+                    );
+                    rt.guard_ledger.record(
+                        super::super::guard::GuardKind::ForeshadowContinue,
+                        super::super::guard::GuardOutcome::Fired,
+                        rt.tool_iteration_count + 1,
+                        "attempted_tool_degenerate",
+                    );
+                    yield PhaseItem::Event(AgentEvent::progress(
+                        "Retrying — tool call format was incomplete...".to_string(),
+                        "executing",
+                        0,
+                    ));
+                    rt.tool_iteration_count += 1;
+                    rt.forced_tool_choice_pending = tool_choice;
+                    yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                    yield PhaseItem::Done(NoToolOutcome::ContinueLoop);
+                    return;
+                }
 
                 let unread_requested_files = if unread_requested_files.is_empty()
                     && rt.tool_iteration_count == 0
@@ -336,10 +431,7 @@ pub(super) fn run_no_tool_reply<'a>(
 
                 let no_tool_obs = super::super::turn_policy::NoToolObservation {
                     is_degenerate_output: is_degenerate,
-                    is_repetitive_loop: should_trigger_loop_abort_recovery(
-                        is_repetitive,
-                        &raw_response,
-                    ),
+                    is_repetitive_loop: will_loop_abort_recover,
                     is_unexecuted_action_stub,
                     round_is_nudge: rt.round_is_nudge,
                     soft_nudge_escalatable,
@@ -366,7 +458,8 @@ pub(super) fn run_no_tool_reply<'a>(
                 {
                     rt.foreshadow_continues += 1;
                     rt.last_nudge_was_soft_stub =
-                        reason == "unexecuted_action_stub" && tool_choice.is_none();
+                        matches!(reason, "unexecuted_action_stub" | "repetitive_loop_abort")
+                            && tool_choice.is_none();
                     rt.narration_nudge_pending = Some(directive);
                     tracing::info!(
                         round = rt.tool_iteration_count + 1,
@@ -479,11 +572,13 @@ pub(super) fn run_no_tool_reply<'a>(
                         summary_prompt.push_str(&bg_note);
                     }
 
+                    let force_disable_thinking = turn_budget.wall_clock_exhausted
+                        || rt.thinking_content.chars().count() >= 1500;
                     let summary_result = rt.llm_interface.chat_stream_summary_for_task(
                         rt.original_request_for_llm(),
                         &summary_prompt,
                         &summary_history,
-                        false,
+                        force_disable_thinking,
                     ).await;
 
                     match summary_result {
@@ -580,10 +675,23 @@ pub(super) fn run_no_tool_reply<'a>(
                                         rt.stream_loop_aborted = false;
                                     }
                                 }
+                            } else {
+                                if needs_transient_reset || emitted_transient_reset {
+                                    yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                                }
+                                rt.yielded_up_to = rt.buffer.len();
+                                raw_response.clear();
+                                recovered_foreshadow_via_summary = false;
                             }
                         }
                         Err(e) => {
                             tracing::error!("Incomplete JSON summary call failed: {}", e);
+                            if !raw_response.is_empty() || rt.yielded_up_to > 0 {
+                                yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                            }
+                            rt.yielded_up_to = rt.buffer.len();
+                            raw_response.clear();
+                            recovered_foreshadow_via_summary = false;
                         }
                     }
                 }
@@ -625,7 +733,7 @@ pub(super) fn run_no_tool_reply<'a>(
                 // Also covers degenerate output — fence-only (e.g. DeepSeek emitting
                 // just "```" as the final answer) and bare empty JSON containers
                 // (`[]`/`{}`) — treated as empty so the retry fires.
-                let (fresh_running_bg, has_unconsumed_bg) = rt
+                let (fresh_raw_running_bg, has_unconsumed_bg) = rt
                     .tools
                     .get("shell")
                     .and_then(|t| {
@@ -639,7 +747,11 @@ pub(super) fn run_no_tool_reply<'a>(
                             })
                     })
                     .unwrap_or_default();
-                if is_degenerate_final_output(&raw_response) && !fresh_running_bg.is_empty() {
+                let fresh_running_bg = rt.filter_turn_relevant_running_bg(&fresh_raw_running_bg);
+                if is_degenerate_final_output(&raw_response)
+                    && task_view.has_running_bg_tasks
+                    && !fresh_running_bg.is_empty()
+                {
                     let orig_len = raw_response.len();
                     let running_ids = fresh_running_bg
                         .iter()
@@ -927,9 +1039,55 @@ pub(super) fn run_no_tool_reply<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::state::filter_turn_relevant_bg_tasks;
     use super::{
         should_suppress_stub_gate_for_pending_confirm, should_trigger_loop_abort_recovery,
     };
+    use crate::toolkit::shell::tasks::BackgroundTaskSnapshot;
+    use std::collections::HashSet;
+
+    fn sample_bg_task(id: &str) -> BackgroundTaskSnapshot {
+        BackgroundTaskSnapshot {
+            id: id.to_string(),
+            session_id: "s1".to_string(),
+            command: "sleep 60".to_string(),
+            status: "running".to_string(),
+            started_at_ms: 0,
+            finished_at_ms: None,
+            elapsed_ms: 5_000,
+            exit_code: None,
+            output_tail: String::new(),
+            manually_stopped: false,
+            ttl_remaining_secs: Some(295),
+        }
+    }
+
+    #[test]
+    fn turn_relevant_running_bg_tasks_ignores_preexisting_tasks_on_new_turns() {
+        let old = sample_bg_task("bg_old");
+        let new = sample_bg_task("bg_new");
+        let initial: HashSet<String> = ["bg_old".to_string()].into_iter().collect();
+
+        // Pre-existing task alone on a normal unrelated turn must NOT suppress Stop Gate
+        // or inject background-wait stop hints into `round_prep`.
+        assert!(
+            filter_turn_relevant_bg_tasks(std::slice::from_ref(&old), &initial, false, false)
+                .is_empty()
+        );
+        // Synthetic auto-resume continuation or explicit `task` tool call keeps it active.
+        assert_eq!(
+            filter_turn_relevant_bg_tasks(std::slice::from_ref(&old), &initial, true, false).len(),
+            1
+        );
+        assert_eq!(
+            filter_turn_relevant_bg_tasks(std::slice::from_ref(&old), &initial, false, true).len(),
+            1
+        );
+        // A brand-new background task spawned during THIS turn is returned while filtering out stale ones.
+        let filtered = filter_turn_relevant_bg_tasks(&[old, new], &initial, false, false);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "bg_new");
+    }
 
     #[test]
     fn suppress_stub_gate_for_pending_confirm_cases() {

@@ -181,11 +181,15 @@ impl Default for ImOutreachConfig {
 
 impl ImOutreachConfig {
     pub fn from_env() -> Self {
+        Self::from_env_for_model(None)
+    }
+
+    pub fn from_env_for_model(model: Option<&str>) -> Self {
         let mode =
             DecisionPillarMode::from_env("im_outreach_gate", "NEOMIND_SYSTEMONE_IM_OUTREACH");
         let threshold = effective_pillar_threshold(
             "im_outreach_gate",
-            None,
+            model,
             "NEOMIND_SYSTEMONE_IM_OUTREACH_THRESHOLD",
             DEFAULT_IM_OUTREACH_THRESHOLD,
         )
@@ -277,6 +281,9 @@ pub struct DigestEntry {
     /// Specific IM channel names that deferred this message (prevents cross-channel leakage on flush).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_channels: Vec<String>,
+    /// Optional originating message ID so successful flushes mark `sysone:digest_flushed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 /// Bounded ring of recently delivered external messages.
@@ -631,6 +638,14 @@ pub async fn evaluate_im_outreach(
                 action = OutreachAction::BatchDigest;
                 reason = "fused:quiet_hours_deferred".to_string();
             }
+            record_decision(
+                "im_outreach_gate",
+                "fused:pillar_a",
+                action.as_str(),
+                cfg.mode.is_enforcing() && action != OutreachAction::PushNow,
+                0,
+                Some(p_break),
+            );
             if !cfg.mode.is_enforcing() {
                 return OutreachVerdict {
                     action: OutreachAction::PushNow,
@@ -663,6 +678,19 @@ pub async fn evaluate_im_outreach(
             fused_reused: false,
         };
     };
+    if cfg.mode == ImOutreachMode::Auto
+        && !neomind_core::decision::is_d1_capable_runtime(rt.as_ref())
+    {
+        record_decision_skip("im_outreach_gate", "unsupported_model");
+        return OutreachVerdict {
+            action: OutreachAction::PushNow,
+            break_quiet_hours_prob: 1.0,
+            requires_human_ack: false,
+            confidence: 0.0,
+            reason: "unsupported_model".to_string(),
+            fused_reused: false,
+        };
+    }
 
     let is_quiet_hours = msg
         .metadata
@@ -701,6 +729,20 @@ pub async fn evaluate_im_outreach(
     {
         Ok(Ok(resp)) => {
             let latency_ms = t0.elapsed().as_millis() as u64;
+            if !matches!(
+                resp.answers.get("outreach_action"),
+                Some(DecisionAnswer::Choice { .. })
+            ) {
+                record_decision_error("im_outreach_gate", "parse_error", latency_ms);
+                return OutreachVerdict {
+                    action: OutreachAction::PushNow,
+                    break_quiet_hours_prob: 1.0,
+                    requires_human_ack: false,
+                    confidence: 0.0,
+                    reason: "parse_error".to_string(),
+                    fused_reused: false,
+                };
+            }
             let verdict = decode_outreach_answers(
                 &resp.answers,
                 msg.severity,

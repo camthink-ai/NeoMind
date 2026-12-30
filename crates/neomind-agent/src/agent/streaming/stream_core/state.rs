@@ -14,7 +14,7 @@ pub(super) const MAX_TOOL_ITERATIONS: usize = 30;
 pub(super) const CHAT_IDENTICAL_ROUNDS_LIMIT: usize = 3;
 pub(super) const REUSABLE_TOOLS: &[&str] = &["image_edit", "vision"];
 pub(super) const FORESHADOW_CONTINUE_MAX: usize = 4;
-pub(super) const FORCED_CONTINUE_MAX: usize = 5;
+pub(super) const FORCED_CONTINUE_MAX: usize = 4;
 
 pub(super) struct ReactTurnState {
     pub(super) llm_interface: Arc<LlmInterface>,
@@ -59,7 +59,9 @@ pub(super) struct ReactTurnState {
     pub(super) turn_started_at: Instant,
     pub(super) all_round_tool_results: Vec<(String, String)>,
     pub(super) has_unrecovered_tool_failure: bool,
+    pub(super) unrecovered_failure_was_mutating: bool,
     pub(super) last_round_had_failed_tool_call: bool,
+    pub(super) last_round_hit_search_breaker: bool,
     pub(super) seen_tool_sigs: std::collections::HashSet<String>,
     pub(super) loop_guard: LoopGuard,
     pub(super) last_round_success_sigs: std::collections::HashSet<String>,
@@ -67,6 +69,8 @@ pub(super) struct ReactTurnState {
         std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     pub(super) failed_tool_signatures:
         std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u32, String)>>>,
+    pub(super) prefer_known_failure_repeats:
+        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
     pub(super) web_search_tracker:
         std::sync::Arc<std::sync::Mutex<super::super::dedup::WebSearchTurnTracker>>,
     pub(super) web_fetch_tracker:
@@ -78,6 +82,8 @@ pub(super) struct ReactTurnState {
     pub(super) incomplete_tool_json: bool,
     pub(super) truncation_retries: usize,
     pub(super) truncation_retry_pending: Option<String>,
+    pub(super) stream_error_retries: usize,
+    pub(super) initial_running_bg_task_ids: std::collections::HashSet<String>,
     pub(super) forced_tool_choice_pending: Option<neomind_core::llm::backend::ToolChoice>,
     pub(super) narration_nudge_pending: Option<String>,
     pub(super) foreshadow_continues: usize,
@@ -115,6 +121,45 @@ impl ReactTurnState {
             &self.user_message
         }
     }
+
+    /// Filter session-wide running background tasks down to tasks relevant to
+    /// THIS turn so a stale background script left running from an earlier turn
+    /// cannot suppress Stop Gate or instruct the LLM to stop early on an
+    /// unrelated new task.
+    pub(super) fn filter_turn_relevant_running_bg(
+        &self,
+        running_bg: &[crate::toolkit::shell::tasks::BackgroundTaskSnapshot],
+    ) -> Vec<crate::toolkit::shell::tasks::BackgroundTaskSnapshot> {
+        let called_task_tool = self
+            .recently_executed_tools
+            .iter()
+            .any(|name| crate::tools::resolve_tool_name(name) == "task");
+        filter_turn_relevant_bg_tasks(
+            running_bg,
+            &self.initial_running_bg_task_ids,
+            self.synthetic_continuation,
+            called_task_tool,
+        )
+    }
+}
+
+pub(super) fn filter_turn_relevant_bg_tasks(
+    running_bg: &[crate::toolkit::shell::tasks::BackgroundTaskSnapshot],
+    initial_running_bg_ids: &std::collections::HashSet<String>,
+    synthetic_continuation: bool,
+    called_task_tool_this_turn: bool,
+) -> Vec<crate::toolkit::shell::tasks::BackgroundTaskSnapshot> {
+    if running_bg.is_empty() {
+        return Vec::new();
+    }
+    if synthetic_continuation || called_task_tool_this_turn {
+        return running_bg.to_vec();
+    }
+    running_bg
+        .iter()
+        .filter(|task| !initial_running_bg_ids.contains(&task.id))
+        .cloned()
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -293,6 +338,19 @@ pub(super) async fn init_turn_state(
     let round_number_offset =
         usize::from(safeguards.synthetic_continuation && has_injected_bg_results);
     let last_round_had_failed_tool_call = false;
+    let initial_running_bg_task_ids: std::collections::HashSet<String> = tools
+        .get("shell")
+        .and_then(|t| {
+            t.try_as_any()
+                .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                .map(|s| {
+                    s.list_running_background_tasks()
+                        .into_iter()
+                        .map(|task| task.id)
+                        .collect()
+                })
+        })
+        .unwrap_or_default();
     let seen_tool_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let loop_guard = LoopGuard::default();
     let last_round_success_sigs: std::collections::HashSet<String> =
@@ -410,12 +468,17 @@ pub(super) async fn init_turn_state(
         turn_started_at,
         all_round_tool_results,
         has_unrecovered_tool_failure,
+        unrecovered_failure_was_mutating: false,
         last_round_had_failed_tool_call,
+        last_round_hit_search_breaker: false,
         seen_tool_sigs,
         loop_guard,
         last_round_success_sigs,
         executed_tool_signatures,
         failed_tool_signatures,
+        prefer_known_failure_repeats: std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )),
         web_search_tracker,
         web_fetch_tracker,
         session_prefers_chinese,
@@ -424,6 +487,8 @@ pub(super) async fn init_turn_state(
         all_rounds_thinking,
         incomplete_tool_json,
         truncation_retries,
+        stream_error_retries: 0,
+        initial_running_bg_task_ids,
         truncation_retry_pending,
         forced_tool_choice_pending,
         narration_nudge_pending,
