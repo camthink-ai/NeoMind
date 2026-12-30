@@ -18,6 +18,7 @@ pub(super) struct ToolBatchExecuted {
     pub(super) tool_calls_to_execute: Vec<ToolCall>,
     pub(super) tool_results_executed: Vec<(usize, String, ToolExecutionResult)>,
     pub(super) pre_invalidated_indices: std::collections::HashSet<usize>,
+    pub(super) pre_finalized_indices: std::collections::HashSet<usize>,
 }
 
 #[cfg(test)]
@@ -75,10 +76,14 @@ pub(super) fn is_turn2_bulk_delete_followup(
     pending_domain: Option<&str>,
     domain: &str,
 ) -> bool {
-    let conflict_pending = pending_domain.is_some_and(|p| p != domain);
+    // This prose-only Turn-2 shortcut exists solely when Turn 1 asked for
+    // confirmation in prose without arming `PendingBulkDelete`. Whenever a
+    // `PendingBulkDelete` latch is already armed (including `subset_narrowed`
+    // latches), `TaskState::is_bulk_delete_confirmed_for_targets` is the sole
+    // confirmation authority.
     let prev_msg = recent_user_messages.get(recent_user_messages.len().saturating_sub(2));
     !synthetic_continuation
-        && !conflict_pending
+        && pending_domain.is_none()
         && recent_user_messages.len() >= 2
         && super::super::tool_exec::user_confirms_follow_up(latest_user)
         && prev_msg.is_some_and(|prev| {
@@ -241,14 +246,24 @@ pub(super) fn run_tool_batch<'a>(
                     if !batch_by_domain.is_empty() && !prompt_has_injection {
                         let follow_up_ok = !rt.synthetic_continuation
                             && super::super::tool_exec::user_confirms_follow_up(latest_user);
-                        let (pending_domain, pending_turn2_domain) = {
+                        let (pending_domain, pending_turn2_match) = {
                             let st = rt.internal_state.read().await;
                             let pending = st.task_state.pending_bulk_delete.as_ref();
                             let p_dom = pending.map(|p| p.domain.clone());
                             let p_t2 = if follow_up_ok {
                                 pending
-                                    .filter(|p| p.turn.saturating_add(1) == rt.call_site_turn)
-                                    .map(|p| p.domain.clone())
+                                    .filter(|p| {
+                                        !p.subset_narrowed
+                                            && p.turn.saturating_add(1) == rt.call_site_turn
+                                    })
+                                    .map(|p| {
+                                        (
+                                            p.domain.clone(),
+                                            crate::agent::task_continuity::TaskState::bulk_confirm_target_whitelist(
+                                                &p.targets,
+                                            ),
+                                        )
+                                    })
                             } else {
                                 None
                             };
@@ -257,17 +272,27 @@ pub(super) fn run_tool_batch<'a>(
                         // Recognize Turn-2 confirmations both when Turn 1 hit the tool-batch
                         // pending_bulk_delete gate AND when Turn 1 politely listed targets
                         // and asked for confirmation without calling delete.
-                        let all_domains_turn2_confirmed = batch_by_domain.keys().all(|d| {
-                            rt.turn_confirmed_bulk_domains.contains(d)
-                                || pending_turn2_domain.as_deref() == Some(d.as_str())
-                                || is_turn2_bulk_delete_followup(
+                        let all_domains_turn2_confirmed =
+                            batch_by_domain.iter().all(|(d, targets)| {
+                                rt.turn_confirmed_bulk_domains.get(d).is_some_and(|allowed| {
+                                    crate::agent::task_continuity::TaskState::targets_within_bulk_confirm(
+                                        allowed.as_ref(),
+                                        targets,
+                                    )
+                                }) || pending_turn2_match.as_ref().is_some_and(|(pd, allowed)| {
+                                    pd == d
+                                        && crate::agent::task_continuity::TaskState::targets_within_bulk_confirm(
+                                            allowed.as_ref(),
+                                            targets,
+                                        )
+                                }) || is_turn2_bulk_delete_followup(
                                     rt.synthetic_continuation,
                                     &recent_user_messages,
                                     latest_user,
                                     pending_domain.as_deref(),
                                     d,
                                 )
-                        });
+                            });
                         // Only skip Stage-2 semantic injection guard for strictly verified
                         // UI confirmation card payloads; free-form Turn-2 text still runs it.
                         let skip_stage2_inj = all_domains_turn2_confirmed
@@ -385,37 +410,59 @@ pub(super) fn run_tool_batch<'a>(
                         }
                         // Also recognize explicit Turn-2 confirmation ONLY from the
                         // immediately preceding user turn (never jumping across an
-                        // intervening Cancel/unrelated turn).
-                        let (confirmed, pending_to_clear) =
-                            if rt.turn_confirmed_bulk_domains.contains(&domain) {
-                                (true, None)
-                            } else {
-                                let mut st = rt.internal_state.write().await;
-                                let pending_domain = st
+                        // intervening Cancel/unrelated turn) and enforce target whitelist.
+                        let (confirmed, confirmed_allowed, pending_to_clear) = if let Some(allowed) =
+                            rt.turn_confirmed_bulk_domains.get(&domain)
+                            && crate::agent::task_continuity::TaskState::targets_within_bulk_confirm(
+                                allowed.as_ref(),
+                                &all_targets,
+                            )
+                        {
+                            (true, allowed.clone(), None)
+                        } else {
+                            let mut st = rt.internal_state.write().await;
+                            let pending_domain = st
+                                .task_state
+                                .pending_bulk_delete
+                                .as_ref()
+                                .map(|p| p.domain.as_str());
+                            let turn2_same_domain = is_turn2_bulk_delete_followup(
+                                rt.synthetic_continuation,
+                                &recent_user_messages,
+                                latest_user,
+                                pending_domain,
+                                &domain,
+                            );
+                            if st.task_state.is_bulk_delete_confirmed_for_targets(
+                                &domain,
+                                rt.call_site_turn,
+                                latest_user,
+                                &all_targets,
+                            ) {
+                                let semantic_allowed = st
                                     .task_state
-                                    .pending_bulk_delete
+                                    .semantic_bulk_confirm_turn
                                     .as_ref()
-                                    .map(|p| p.domain.as_str());
-                                let turn2_same_domain = is_turn2_bulk_delete_followup(
-                                    rt.synthetic_continuation,
-                                    &recent_user_messages,
-                                    latest_user,
-                                    pending_domain,
-                                    &domain,
-                                );
-                                if st.task_state.is_bulk_delete_confirmed(
-                                    &domain,
-                                    rt.call_site_turn,
-                                    latest_user,
-                                ) || turn2_same_domain
-                                {
-                                    (true, st.task_state.clear_pending_bulk_delete())
-                                } else {
-                                    (false, None)
-                                }
-                            };
+                                    .filter(|(t, d, _)| *t == rt.call_site_turn && d == &domain)
+                                    .and_then(|(_, _, allowed)| allowed.clone());
+                                let cleared = st.task_state.clear_pending_bulk_delete();
+                                let allowed = semantic_allowed.or_else(|| {
+                                    cleared.as_ref().and_then(|p| {
+                                        crate::agent::task_continuity::TaskState::bulk_confirm_target_whitelist(
+                                            &p.targets,
+                                        )
+                                    })
+                                });
+                                (true, allowed, cleared)
+                            } else if turn2_same_domain {
+                                (true, None, st.task_state.clear_pending_bulk_delete())
+                            } else {
+                                (false, None, None)
+                            }
+                        };
                         if confirmed {
-                            rt.turn_confirmed_bulk_domains.insert(domain.clone());
+                            rt.turn_confirmed_bulk_domains
+                                .insert(domain.clone(), confirmed_allowed);
                             confirmed_bulk_domains.insert(domain.clone());
                             if let Some(cleared) = pending_to_clear {
                                 yield PhaseItem::Event(AgentEvent::BulkDeleteConfirmCleared {
@@ -424,7 +471,7 @@ pub(super) fn run_tool_batch<'a>(
                                 });
                             }
                         } else {
-                            let (pending, emit_confirm_request) = {
+                            let (pending, emit_confirm_request, cleared_stale_events) = {
                                 let mut st = rt.internal_state.write().await;
                                 let (prev_target_count, prev_subset_narrowed) = st
                                     .task_state
@@ -440,11 +487,20 @@ pub(super) fn run_tool_batch<'a>(
                                     all_targets.clone(),
                                     rt.call_site_turn,
                                 );
+                                let cleared_stale = std::mem::take(
+                                    &mut st.task_state.pending_cleared_bulk_events,
+                                );
                                 let emit = !same_turn_pending
                                     || prev_subset_narrowed
                                     || pending.targets.len() > prev_target_count;
-                                (pending, emit)
+                                (pending, emit, cleared_stale)
                             };
+                            for (action_id, reason) in cleared_stale_events {
+                                yield PhaseItem::Event(AgentEvent::BulkDeleteConfirmCleared {
+                                    action_id,
+                                    reason,
+                                });
+                            }
                             if emit_confirm_request {
                                 let ui_msg = if crate::agent::text_prefers_chinese(latest_user) {
                                     let zh_domain = match pending.domain.as_str() {
@@ -609,6 +665,8 @@ pub(super) fn run_tool_batch<'a>(
                 let total_waves = waves.len();
                 let mut tool_results_executed = Vec::new();
                 let mut pre_invalidated_indices: std::collections::HashSet<usize> =
+                    std::collections::HashSet::new();
+                let mut pre_finalized_indices: std::collections::HashSet<usize> =
                     std::collections::HashSet::new();
 
                 let tools_for_waves = rt.tools.clone();
@@ -1531,35 +1589,129 @@ pub(super) fn run_tool_batch<'a>(
                 while let Ok(live_ev) = live_rx.try_recv() {
                     yield PhaseItem::Event(live_ev);
                 }
-                if total_waves > 1 && wave_idx == 0 {
+                if wave_idx + 1 < total_waves {
                     wave_results.sort_by_key(|(i, _, _)| *i);
-                    let mut wave1_mutated_workspace = false;
-                    for (idx, name, execution) in &wave_results {
-                        let real_name = crate::tools::resolve_tool_name(name);
-                        if matches!(real_name.as_str(), "file_write" | "file_edit")
-                            && matches!(
+                    let mut wave_mutated_workspace = false;
+                    let mut wave_mutated_neomind = false;
+                    {
+                        let mut state = rt.internal_state.write().await;
+                        for (idx, name, execution) in &wave_results {
+                            let real_name = crate::tools::resolve_tool_name(name);
+                            let exec_arguments = execution.arguments.clone();
+                            let resumed = matches!(
                                 &execution.result,
-                                Ok(out)
-                                    if crate::toolkit::tool::effective_success(&real_name, out)
-                                        && out.data.get("identical").and_then(|v| v.as_bool()) != Some(true)
-                            )
-                        {
-                            pre_invalidated_indices.insert(*idx);
-                            wave1_mutated_workspace = true;
+                                Ok(out) if out.data.get("_operation_resume").and_then(|v| v.as_bool()) == Some(true)
+                                    || out.data.get("_not_reexecuted").and_then(|v| v.as_bool()) == Some(true)
+                            );
+                            let is_bg_task_action = super::loop_guards::is_background_task_action(
+                                &real_name,
+                                &exec_arguments,
+                            );
+                            let is_background_handoff = real_name == "shell"
+                                && !is_bg_task_action
+                                && matches!(
+                                    &execution.result,
+                                    Ok(out) if out.data.get("background").and_then(|v| v.as_bool()) == Some(true)
+                                );
+                            let in_progress = matches!(
+                                &execution.result,
+                                Ok(out) if out.data.get("_operation_in_progress").and_then(|v| v.as_bool()) == Some(true)
+                            );
+                            // Finalize completed operations immediately between waves so
+                            // subsequent waves in the same batch (e.g. `[pytest, file_edit, pytest]`
+                            // or `A -> B -> A` writes) do not self-block on stale `Running` leases.
+                            if let Some(op_id) = execution.operation_id.as_deref() {
+                                if !resumed && is_background_handoff {
+                                    if state.task_state.release_background_handoff_operation(op_id)
+                                    {
+                                        state.persist_op_ledger_terminal_best_effort();
+                                    }
+                                    pre_finalized_indices.insert(*idx);
+                                } else if !resumed && !in_progress {
+                                    let mut cache = std::mem::take(&mut state.large_data_cache);
+                                    crate::agent::task_continuity::finalize_operation_from_tool_result(
+                                        &mut state.task_state,
+                                        &mut cache,
+                                        op_id,
+                                        name,
+                                        &execution.result,
+                                    );
+                                    state.large_data_cache = cache;
+                                    state.persist_op_ledger_terminal_best_effort();
+                                    pre_finalized_indices.insert(*idx);
+                                }
+                            }
+                            if !resumed
+                                && !is_background_handoff
+                                && matches!(
+                                    &execution.result,
+                                    Ok(out) if crate::toolkit::tool::effective_success(&real_name, out)
+                                )
+                            {
+                                let is_identical_noop = real_name == "file_write"
+                                    && execution.result.as_ref().is_ok_and(|out| {
+                                        out.data.get("identical").and_then(|v| v.as_bool())
+                                            == Some(true)
+                                    });
+                                let is_file_mut =
+                                    matches!(real_name.as_str(), "file_write" | "file_edit")
+                                        && !is_identical_noop;
+                                let is_host_mut_shell = real_name == "shell"
+                                    && exec_arguments
+                                        .get("command")
+                                        .and_then(|v| v.as_str())
+                                        .is_some_and(|cmd| {
+                                            !cmd.trim().is_empty()
+                                                && !cmd.trim_start().starts_with("neomind ")
+                                                && !crate::toolkit::shell::classify_shell_capability(
+                                                    cmd,
+                                                )
+                                                .read_only
+                                        });
+                                let is_neomind_mut_shell = real_name == "shell"
+                                    && exec_arguments
+                                        .get("command")
+                                        .and_then(|v| v.as_str())
+                                        .is_some_and(|cmd| {
+                                            cmd.trim_start().starts_with("neomind ")
+                                                && !crate::toolkit::shell::classify_shell_capability_with_args(
+                                                    cmd,
+                                                    &exec_arguments,
+                                                )
+                                                .read_only
+                                        });
+                                if is_neomind_mut_shell {
+                                    wave_mutated_neomind = true;
+                                }
+                                if is_file_mut || is_host_mut_shell {
+                                    pre_invalidated_indices.insert(*idx);
+                                    wave_mutated_workspace = true;
+                                }
+                            }
                         }
-                    }
-                    if wave1_mutated_workspace {
-                        {
-                            let mut state = rt.internal_state.write().await;
+                        if wave_mutated_neomind {
+                            state.task_state.invalidate_failed_shell_operations();
+                        }
+                        if wave_mutated_workspace {
                             state.task_state.invalidate_failed_shell_operations();
                             state
                                 .task_state
                                 .invalidate_succeeded_workspace_shell_operations();
                         }
+                    }
+                    if wave_mutated_workspace {
                         rt.failed_tool_signatures
                             .lock()
                             .unwrap()
                             .retain(|k, _| !is_workspace_shell_failure_key(k));
+                        rt.prefer_known_failure_repeats
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .retain(|k, _| !is_workspace_shell_failure_key(k));
+                        rt.executed_tool_signatures
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear();
                         if let Some(shell) = rt.tools.get("shell").and_then(|t| {
                             t.try_as_any()
                                 .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
@@ -1604,6 +1756,7 @@ pub(super) fn run_tool_batch<'a>(
             tool_calls_to_execute,
             tool_results_executed,
             pre_invalidated_indices,
+            pre_finalized_indices,
         }));
     })
 }

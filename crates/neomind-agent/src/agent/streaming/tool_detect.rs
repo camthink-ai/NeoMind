@@ -15,6 +15,17 @@ pub(crate) fn detect_json_tool_calls(buffer: &str) -> Option<(usize, String, Str
     loop {
         // Find the next '[' that might start a JSON array
         let start = buffer[search_from..].find('[')? + search_from;
+        // Every JSON tool-call array begins with `[` + optional whitespace + `{`.
+        // Skip prose/math brackets like `[0, 50)` so an unclosed `[` earlier in
+        // the text cannot blind a valid `[{"name": ...}]` tool call after it.
+        let rest_trimmed = buffer[start + 1..].trim_start();
+        if rest_trimmed.is_empty() {
+            return None;
+        }
+        if !rest_trimmed.starts_with('{') {
+            search_from = start + 1;
+            continue;
+        }
 
         // Find the matching closing ']' while properly handling:
         // 1. String literals (skip brackets inside "...")
@@ -153,6 +164,16 @@ mod tests {
     fn still_none_on_no_tool_call() {
         assert!(detect_json_tool_calls("just text, no brackets").is_none());
         assert!(detect_json_tool_calls("[1, 2, 3] plain data only").is_none());
+    }
+
+    #[test]
+    fn advances_past_unclosed_half_open_math_interval() {
+        let buffer = "Valid temperature range is [0, 50) °C.\n[{\"name\": \"shell\", \"arguments\": {\"command\": \"neomind device list\"}}]";
+        let (start, json, remaining) =
+            detect_json_tool_calls(buffer).expect("unclosed [0, 50) must not blind tool call");
+        assert!(start > buffer.find("50)").unwrap());
+        assert!(json.contains("neomind device list"));
+        assert!(remaining.is_empty());
     }
 
     #[test]

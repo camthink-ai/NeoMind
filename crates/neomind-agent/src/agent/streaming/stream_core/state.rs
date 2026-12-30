@@ -28,7 +28,8 @@ pub(super) struct ReactTurnState {
     pub(super) call_site_turn: u64,
     pub(super) stream_owner: crate::agent::task_continuity::StreamOwnerId,
     pub(super) turn_delete_targets: std::collections::HashMap<String, Vec<String>>,
-    pub(super) turn_confirmed_bulk_domains: std::collections::HashSet<String>,
+    pub(super) turn_confirmed_bulk_domains:
+        std::collections::HashMap<String, Option<std::collections::HashSet<String>>>,
     pub(super) has_user_images: bool,
     pub(super) turn_loaded_skills: std::sync::Arc<crate::toolkit::skill_tool::TurnLoadedSkills>,
     pub(super) current_turn_id: u64,
@@ -180,8 +181,10 @@ pub(super) async fn init_turn_state(
     let mut initial_events: Vec<AgentEvent> = Vec::new();
     let turn_delete_targets: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    let mut turn_confirmed_bulk_domains: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    let mut turn_confirmed_bulk_domains: std::collections::HashMap<
+        String,
+        Option<std::collections::HashSet<String>>,
+    > = std::collections::HashMap::new();
     {
         let (expired, semantic_domain, cleared_events) = {
             let mut st = internal_state.write().await;
@@ -190,14 +193,14 @@ pub(super) async fn init_turn_state(
                 .task_state
                 .semantic_bulk_confirm_turn
                 .as_ref()
-                .filter(|(t, _)| *t == call_site_turn)
-                .map(|(_, d)| d.clone());
+                .filter(|(t, _, _)| *t == call_site_turn)
+                .map(|(_, d, allowed)| (d.clone(), allowed.clone()));
             // Expire older confirmation markers once past Turn N+1.
             if st
                 .task_state
                 .semantic_bulk_confirm_turn
                 .as_ref()
-                .is_some_and(|(t, _)| *t + 1 < call_site_turn)
+                .is_some_and(|(t, _, _)| *t + 1 < call_site_turn)
             {
                 st.task_state.semantic_bulk_confirm_turn = None;
             }
@@ -209,8 +212,8 @@ pub(super) async fn init_turn_state(
             };
             (exp, sem, cleared)
         };
-        if let Some(domain) = semantic_domain {
-            turn_confirmed_bulk_domains.insert(domain);
+        if let Some((domain, allowed)) = semantic_domain {
+            turn_confirmed_bulk_domains.insert(domain, allowed);
         }
         for (action_id, reason) in cleared_events {
             initial_events.push(AgentEvent::BulkDeleteConfirmCleared { action_id, reason });

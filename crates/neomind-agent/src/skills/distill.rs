@@ -73,6 +73,64 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
         return false;
     }
 
+    const CLAUSE_DELIMS: &[char] = &['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'];
+    const ZH_NEGATIONS: &[&str] = &[
+        "不要",
+        "不用",
+        "别",
+        "无需",
+        "不需要",
+        "不是",
+        "不必",
+        "切勿",
+    ];
+    const EN_NEGATIONS: &[&str] = &[
+        "don't ",
+        "dont ",
+        "do not ",
+        "never ",
+        "not ",
+        "without ",
+        "no need to ",
+        "stop ",
+    ];
+    const ZH_OTHER_RESOURCES: &[&str] = &[
+        "设备",
+        "规则",
+        "代理",
+        "智能体",
+        "扩展",
+        "插件",
+        "仪表盘",
+        "转换",
+        "消息",
+        "通道",
+        "连接器",
+        "推送",
+    ];
+    const EN_OTHER_RESOURCES: &[&str] = &[
+        "device",
+        "rule",
+        "agent",
+        "extension",
+        "plugin",
+        "dashboard",
+        "transform",
+        "message",
+        "channel",
+        "connector",
+        "push",
+    ];
+
+    let has_zh_negation_in_clause_prefix = |prefix: &str| -> bool {
+        let clause_before = prefix.rsplit(CLAUSE_DELIMS).next().unwrap_or(prefix);
+        ZH_NEGATIONS.iter().any(|neg| clause_before.contains(neg))
+    };
+    let has_en_negation_in_clause_prefix = |prefix: &str| -> bool {
+        let clause_before = prefix.rsplit(CLAUSE_DELIMS).next().unwrap_or(prefix);
+        EN_NEGATIONS.iter().any(|neg| clause_before.contains(neg))
+    };
+
     let has_transform_phrase = [
         "distill",
         "turn this into",
@@ -97,7 +155,17 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
         "整理成一个技能",
     ]
     .iter()
-    .any(|p| lower.contains(p) || trimmed.contains(p));
+    .any(|p| {
+        if p.is_ascii() {
+            lower
+                .match_indices(p)
+                .any(|(pos, _)| !has_en_negation_in_clause_prefix(&lower[..pos]))
+        } else {
+            trimmed
+                .match_indices(p)
+                .any(|(pos, _)| !has_zh_negation_in_clause_prefix(&trimmed[..pos]))
+        }
+    });
     if has_transform_phrase {
         return true;
     }
@@ -107,51 +175,37 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
             trimmed.match_indices(v).any(|(pos, _)| {
                 // Reject negated phrases like "不用创建技能，帮我创建规则".
                 let before = &trimmed[..pos];
-                let before_clause = before
-                    .rsplit(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
-                    .next()
-                    .unwrap_or(before)
-                    .trim_end();
-                if ["不要", "不用", "别", "无需", "不需要", "不是"]
-                    .iter()
-                    .any(|neg| before_clause.ends_with(neg))
-                {
+                let before_clause = before.rsplit(CLAUSE_DELIMS).next().unwrap_or(before);
+                if ZH_NEGATIONS.iter().any(|neg| before_clause.contains(neg)) {
                     return false;
                 }
                 let after = &trimmed[pos + v.len()..];
-                let clause = after
-                    .split(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
-                    .next()
-                    .unwrap_or(after);
-                let check_slice = if let Some(idx) = clause.find("技能") {
+                let clause = after.split(CLAUSE_DELIMS).next().unwrap_or(after);
+                if let Some(idx) = clause.find("技能") {
                     let between = &clause[..idx];
                     if require_skill_after && between.chars().count() > 24 {
                         return false;
                     }
-                    between
+                    // Allow topic modifiers directly naming a skill ("编写一个规则调试技能"),
+                    // while rejecting other-resource creation referencing a skill
+                    // ("创建一个设备并参考设备管理技能" / "新建定时代理按照巡检技能执行").
+                    let creates_other_with_skill_ref = [
+                        "参考", "按照", "根据", "依据", "使用", "调用", "复用", "并", "然后",
+                    ]
+                    .iter()
+                    .any(|r| between.contains(r) || clause.contains(r))
+                        && ZH_OTHER_RESOURCES.iter().any(|res| between.contains(res));
+                    !creates_other_with_skill_ref
                 } else if require_skill_after {
-                    return false;
+                    false
                 } else {
-                    clause
-                };
-                // Reject "创建一个设备并参考设备管理技能" / "新建定时代理按照巡检技能执行".
-                let creates_other_with_skill_ref =
-                    ["参考", "按照", "根据", "依据", "使用", "调用", "复用"]
-                        .iter()
-                        .any(|r| check_slice.contains(r) || clause.contains(r))
-                        && [
-                            "设备",
-                            "规则",
-                            "代理",
-                            "扩展",
-                            "仪表盘",
-                            "转换",
-                            "消息",
-                            "通道",
-                        ]
-                        .iter()
-                        .any(|res| check_slice.contains(res));
-                !creates_other_with_skill_ref
+                    // Without "技能" after the verb, require "技能" in the same clause
+                    // (e.g. "把这个技能更新一下") so prior clauses like
+                    // "先加载规则管理技能，然后创建一条高温告警规则" cannot bleed across,
+                    // and reject when the verb's object is another platform resource.
+                    before_clause.contains("技能")
+                        && !ZH_OTHER_RESOURCES.iter().any(|res| clause.contains(res))
+                }
             })
         })
     };
@@ -185,7 +239,11 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
         "save a skill",
     ]
     .iter()
-    .any(|p| lower.contains(p));
+    .any(|p| {
+        lower
+            .match_indices(p)
+            .any(|(pos, _)| !has_en_negation_in_clause_prefix(&lower[..pos]))
+    });
     let has_explicit_skill_object = has_en_create_skill_clause || has_zh_create_skill_clause;
 
     const SKILL_NON_CREATE_EXCLUDED: &[&str] = &[
@@ -265,12 +323,53 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
         return true;
     }
 
-    let en_verb = [
-        "create", "write", "author", "build", "make", "save", "update", "publish", "draft",
-        "record", "turn",
-    ]
-    .iter()
-    .any(|v| contains_ascii_word(&lower, v));
+    let en_verb = lower
+        .split(CLAUSE_DELIMS)
+        .flat_map(|c| c.split(" and "))
+        .flat_map(|c| c.split(" then "))
+        .any(|clause| {
+            if !clause.contains("skill") {
+                return false;
+            }
+            [
+                "create", "write", "author", "build", "make", "save", "update", "publish", "draft",
+                "record", "turn",
+            ]
+            .iter()
+            .any(|v| {
+                clause.match_indices(v).any(|(pos, _)| {
+                    let before_ok = pos == 0 || !clause.as_bytes()[pos - 1].is_ascii_alphanumeric();
+                    let end = pos + v.len();
+                    let after_ok =
+                        end == clause.len() || !clause.as_bytes()[end].is_ascii_alphanumeric();
+                    if !(before_ok && after_ok) {
+                        return false;
+                    }
+                    if has_en_negation_in_clause_prefix(&clause[..pos]) {
+                        return false;
+                    }
+                    let after_verb = &clause[end..];
+                    match after_verb.find("skill") {
+                        Some(idx) => {
+                            let between = &after_verb[..idx];
+                            // Allow "create a rule debugging skill", reject
+                            // "create a rule using the rule-management skill".
+                            let refs_skill =
+                                ["using ", "with ", "following ", "based on ", "per ", "via "]
+                                    .iter()
+                                    .any(|r| between.contains(r));
+                            !(refs_skill
+                                && EN_OTHER_RESOURCES
+                                    .iter()
+                                    .any(|res| contains_ascii_word(between, res)))
+                        }
+                        None => !EN_OTHER_RESOURCES
+                            .iter()
+                            .any(|res| contains_ascii_word(after_verb, res)),
+                    }
+                })
+            })
+        });
     let zh_verb = zh_verb_matches_skill_intent(
         &[
             "创建",
@@ -934,6 +1033,25 @@ mod tests {
         assert!(!is_skill_authoring_request("不用创建一个技能"));
         assert!(!is_skill_authoring_request("不要新建技能"));
         assert!(!is_skill_authoring_request("不用新建技能，帮我列出技能"));
+        assert!(!is_skill_authoring_request(
+            "先加载规则管理技能，然后创建一条高温告警规则"
+        ));
+        assert!(!is_skill_authoring_request(
+            "这个技能不好用，帮我创建一个新的温度告警规则"
+        ));
+        assert!(!is_skill_authoring_request("不要保存为技能，直接创建规则"));
+        assert!(!is_skill_authoring_request("无需沉淀成技能"));
+        assert!(!is_skill_authoring_request(
+            "Load the rule-management skill and create a high-temp alert rule"
+        ));
+        assert!(!is_skill_authoring_request(
+            "Don't create a skill, create a rule instead"
+        ));
+        assert!(!is_skill_authoring_request("Do not save as a skill"));
         assert!(is_skill_authoring_request("创建一个冷库告警排查技能"));
+        assert!(is_skill_authoring_request("把这个冷库排查技能更新一下"));
+        assert!(is_skill_authoring_request(
+            "Create a custom skill for alerts"
+        ));
     }
 }

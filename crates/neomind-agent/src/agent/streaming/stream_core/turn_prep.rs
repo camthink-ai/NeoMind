@@ -94,7 +94,7 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
                         .task_state
                         .semantic_bulk_confirm_turn
                         .as_ref()
-                        .is_some_and(|(t, _)| *t == call_site_turn.saturating_sub(1));
+                        .is_some_and(|(t, _, _)| *t == call_site_turn.saturating_sub(1));
                     let prev_ok = !prev_was_confirmed
                         && !super::super::tool_exec::user_input_has_injection_override(prev_text)
                         && !crate::agent::task_continuity::PendingBulkDelete::is_ack_confirmation(

@@ -30,6 +30,7 @@ pub(super) fn run_tool_commit<'a>(
             tool_calls_to_execute,
             tool_results_executed,
             pre_invalidated_indices,
+            pre_finalized_indices,
         } = batch;
                 let mut tool_calls_with_results: Vec<ToolCall> = Vec::new();
                 let mut tool_call_results: Vec<(String, String)> = Vec::new();
@@ -214,7 +215,9 @@ pub(super) fn run_tool_commit<'a>(
                     let mut workspace_modified = false;
                     {
                         let mut state = rt.internal_state.write().await;
-                        if let Some(op_id) = execution.operation_id.as_deref() {
+                        if !pre_finalized_indices.contains(&idx)
+                            && let Some(op_id) = execution.operation_id.as_deref()
+                        {
                             let in_progress = matches!(
                                 &execution.result,
                                 Ok(out) if out.data.get("_operation_in_progress").and_then(|v| v.as_bool()) == Some(true)

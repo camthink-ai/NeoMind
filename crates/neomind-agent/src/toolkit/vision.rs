@@ -550,6 +550,7 @@ impl VisionTool {
     ) -> Result<String> {
         self.analyze_images_with_rule(images, prompt, model, true)
             .await
+            .map(|(text, _)| text)
     }
 
     async fn analyze_images_with_rule(
@@ -558,7 +559,7 @@ impl VisionTool {
         prompt: &str,
         model: Option<&str>,
         include_concise_rule: bool,
-    ) -> Result<String> {
+    ) -> Result<(String, String)> {
         let indexed: Vec<(usize, String, String, Option<String>)> = images
             .iter()
             .enumerate()
@@ -570,13 +571,14 @@ impl VisionTool {
 
     /// Run VLM analysis on resolved images while preserving caller-supplied
     /// 1-based original image indices across partial batch failures.
+    /// Returns `(analysis_text, used_model_name)` from the candidate that succeeded.
     async fn analyze_images_with_indices(
         &self,
         images: &[(usize, String, String, Option<String>)],
         prompt: &str,
         model: Option<&str>,
         include_concise_rule: bool,
-    ) -> Result<String> {
+    ) -> Result<(String, String)> {
         let candidate_ids = self.resolve_vlm_candidate_ids(model).await?;
         let mut errors: Vec<String> = Vec::new();
         let is_single_plain = images.len() == 1
@@ -729,9 +731,15 @@ impl VisionTool {
                     ));
                 }
                 Ok(Ok(mut output)) => {
+                    let used_model = self
+                        .llm_manager
+                        .get_instance(id)
+                        .map(|inst| inst.model)
+                        .filter(|m| !m.trim().is_empty())
+                        .unwrap_or_else(|| runtime.model_name().to_string());
                     if is_usable_analysis(&output.text) {
                         self.health.write().await.clear(id);
-                        return Ok(output.text);
+                        return Ok((output.text, used_model));
                     }
 
                     // Empty output caused by thinking/length exhaustion gets one
@@ -779,7 +787,7 @@ impl VisionTool {
                                 Ok(Ok(retry_output)) => {
                                     if is_usable_analysis(&retry_output.text) {
                                         self.health.write().await.clear(id);
-                                        return Ok(retry_output.text);
+                                        return Ok((retry_output.text, used_model));
                                     }
                                     output = retry_output;
                                 }
@@ -1197,7 +1205,7 @@ impl VisionTool {
     ) -> Result<Value> {
         let vlm_prompt = build_vlm_structured_qa_prompt(prompt, questions);
         let single_input = [(data, mime.clone(), label)];
-        let analysis = self
+        let (analysis, _used_model) = self
             .analyze_images_with_rule(&single_input, &vlm_prompt, model, false)
             .await?;
         let parsed_answers = extract_vlm_structured_answers(&analysis);
@@ -1413,7 +1421,7 @@ impl Tool for VisionTool {
                 prompt.to_string()
             };
             let single_input = [(data, mime.clone(), label.clone())];
-            let analysis = self
+            let (analysis, used_model) = self
                 .analyze_images_with_rule(&single_input, &vlm_prompt, model, !localize)
                 .await?;
 
@@ -1433,15 +1441,13 @@ impl Tool for VisionTool {
                 if localize && boxes.is_empty() && !has_explicit_empty_boxes_json(&analysis) {
                     // `build_localization_prompt` asks for Y-first `[ymin, xmin, ymax, xmax]`,
                     // while Qwen VL models natively emit X-first `[xmin, ymin, xmax, ymax]`.
-                    let is_qwen_vlm = model
-                        .map(|m| m.to_ascii_lowercase().contains("qwen"))
-                        .unwrap_or_else(|| {
-                            self.llm_manager
-                                .get_active_instance()
-                                .filter(|i| i.capabilities.supports_multimodal)
-                                .map(|i| i.model.to_ascii_lowercase().contains("qwen"))
-                                .unwrap_or(false)
-                        });
+                    // Always inspect the ACTUAL VLM model that produced `analysis`, not the
+                    // chat primary (which may differ under companion delegation or failover).
+                    let is_qwen_vlm = if !used_model.trim().is_empty() {
+                        used_model.to_ascii_lowercase().contains("qwen")
+                    } else {
+                        model.is_some_and(|m| m.to_ascii_lowercase().contains("qwen"))
+                    };
                     boxes = extract_plain_bracket_boxes_with_axis(
                         &analysis,
                         locate.unwrap_or("target"),
@@ -1522,7 +1528,7 @@ impl Tool for VisionTool {
                 (*orig_idx, data.clone(), mime.clone(), label.clone())
             })
             .collect();
-        let analysis = self
+        let (analysis, _used_model) = self
             .analyze_images_with_indices(&analyze_inputs, prompt, model, true)
             .await?;
 
@@ -2919,6 +2925,9 @@ fn extract_detected_boxes_scaled_inner(
                     out.push(b);
                     continue;
                 }
+            }
+            if explicit_only {
+                continue;
             }
 
             if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
@@ -4883,7 +4892,7 @@ mod candidate_tests {
             .await
             .expect("vision(image, empty prompt, locate) must succeed");
         assert_eq!(out2.data["found_count"], 1);
-        assert!(captured.lock().await.len() >= 1);
+        assert!(!captured.lock().await.is_empty());
 
         // Omitting all of prompt / locate / questions still fails with InvalidArguments.
         let err = tool
@@ -5315,6 +5324,16 @@ mod candidate_tests {
         assert!(
             analysis.contains("width=1251") && analysis.contains("height=1589"),
             "analysis must report exact pixel coordinates: {analysis}"
+        );
+    }
+
+    #[test]
+    fn explicit_only_does_not_fall_through_when_bbox_2d_is_degenerate() {
+        let json = r#"[{"label":"panel","bbox_2d":[100,100,100,100],"x":10,"y":20,"width":300,"height":400}]"#;
+        let boxes = extract_explicit_vlm_boxes_scaled(json, 1000, 1000, 1000, 1000);
+        assert!(
+            boxes.is_empty(),
+            "explicit_only must never fall through to x/y/width/height when bbox_2d is degenerate: {boxes:?}"
         );
     }
 }

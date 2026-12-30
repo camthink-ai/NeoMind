@@ -486,8 +486,6 @@ pub fn apply_semantic_confirm_verdict(
                 // Defense-in-depth: never unlock a previously narrowed full-batch latch.
                 return;
             }
-            state.semantic_bulk_confirm_turn = Some((call_site_turn, domain.clone()));
-            verdict.applied = true;
             let resolved_targets = if let Some(cleared) = state.clear_pending_bulk_delete() {
                 state
                     .pending_cleared_bulk_events
@@ -497,6 +495,10 @@ pub fn apply_semantic_confirm_verdict(
             } else {
                 targets.clone()
             };
+            let allowed_targets = TaskState::bulk_confirm_target_whitelist(&resolved_targets);
+            state.semantic_bulk_confirm_turn =
+                Some((call_site_turn, domain.clone(), allowed_targets));
+            verdict.applied = true;
             let note = if resolved_targets.is_empty() {
                 format!(
                     "Bulk delete confirmed by user for domain '{domain}': confirmation gate is now UNLOCKED for this turn — list matching '{domain}' items with `neomind {domain} list` and execute `neomind {domain} delete <id>` via the `shell` tool now."
@@ -521,6 +523,12 @@ pub fn apply_semantic_confirm_verdict(
         (PendingConfirmKind::BulkDelete { .. }, SemanticConfirmAction::ConfirmSubsetModified) => {
             if let Some(p) = state.pending_bulk_delete.as_mut() {
                 p.turn = call_site_turn;
+                if !p.subset_narrowed {
+                    state
+                        .pending_cleared_bulk_events
+                        .push((p.action_id.clone(), "subset_narrowed".to_string()));
+                    verdict.cleared_bulk_action_id = Some(p.action_id.clone());
+                }
                 p.subset_narrowed = true;
             }
             state.pending_llm_directives.push(
@@ -663,7 +671,29 @@ mod tests {
         assert_eq!(high.action, SemanticConfirmAction::ConfirmAll);
         assert!(high.applied);
         assert!(ts.pending_bulk_delete.is_none());
-        assert_eq!(ts.semantic_bulk_confirm_turn, Some((2, "rule".to_string())));
+        assert_eq!(
+            ts.semantic_bulk_confirm_turn,
+            Some((
+                2,
+                "rule".to_string(),
+                Some(["r1".to_string(), "r2".to_string()].into_iter().collect())
+            ))
+        );
+        assert!(ts.is_bulk_delete_confirmed_for_targets(
+            "rule",
+            2,
+            "ok",
+            &["r1".to_string(), "r2".to_string()]
+        ));
+        assert!(
+            !ts.is_bulk_delete_confirmed_for_targets(
+                "rule",
+                2,
+                "ok",
+                &["r1".to_string(), "r2".to_string(), "r3".to_string()]
+            ),
+            "confirming [r1, r2] must never unlock an expanded batch including unconfirmed r3"
+        );
         assert!(
             ts.pending_llm_directives
                 .iter()
@@ -938,6 +968,12 @@ mod tests {
         );
         apply_semantic_confirm_verdict(&mut ts, &mut sub_v, 2);
         assert!(ts.pending_bulk_delete.as_ref().unwrap().subset_narrowed);
+        assert_eq!(
+            ts.pending_cleared_bulk_events.len(),
+            1,
+            "ConfirmSubsetModified must emit a clear event to dismiss the stale full-batch UI card"
+        );
+        assert_eq!(ts.pending_cleared_bulk_events[0].1, "subset_narrowed");
 
         // Case A: Turn 2 model clarifies without calling delete -> Turn 3 "确认" MUST NOT
         // unlock the original 5-item batch either deterministically or via Pillar J.
@@ -967,7 +1003,21 @@ mod tests {
             ts.record_pending_bulk_delete("rule".into(), vec!["r1".into(), "r2".into()], 2);
         assert_eq!(replaced.targets, vec!["r1".to_string(), "r2".to_string()]);
         assert!(!replaced.subset_narrowed);
-        // Now Turn 3 "确认" cleanly confirms ONLY the narrowed 2-item subset.
-        assert!(ts.is_bulk_delete_confirmed("rule", 3, "确认"));
+        // Now Turn 3 "确认" confirms ONLY the narrowed 2-item subset and blocks target expansion.
+        assert!(ts.is_bulk_delete_confirmed_for_targets(
+            "rule",
+            3,
+            "确认",
+            &["r1".to_string(), "r2".to_string()]
+        ));
+        assert!(
+            !ts.is_bulk_delete_confirmed_for_targets(
+                "rule",
+                3,
+                "确认",
+                &["r1".to_string(), "r2".to_string(), "r5".to_string()]
+            ),
+            "confirming narrowed [r1, r2] must block expanded batch including r5"
+        );
     }
 }

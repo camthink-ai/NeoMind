@@ -999,5 +999,24 @@ mod history_budget_tests {
             !is_turn2_bulk_delete_followup(false, &injected_t1, &injected_t1[1], None, "device"),
             "Turn 1 carrying prompt-injection override must never unlock Turn-2 confirmation"
         );
+
+        // When a pending_bulk_delete latch is armed for the SAME domain (e.g. a
+        // subset_narrowed latch from Turn 2 "Delete all rules except r5"), the
+        // prose-only Turn-2 shortcut must NEVER bypass TaskState confirmation.
+        let narrowed_t2 = vec![
+            "Delete all rules".to_string(),
+            "Delete all rules except r5".to_string(),
+            "确认".to_string(),
+        ];
+        assert!(
+            !is_turn2_bulk_delete_followup(
+                false,
+                &narrowed_t2,
+                &narrowed_t2[2],
+                Some("rule"),
+                "rule"
+            ),
+            "armed pending_bulk_delete on same domain must never be bypassed by prose Turn-2 shortcut"
+        );
     }
 }

@@ -532,9 +532,12 @@ pub struct TaskState {
     /// One-turn-TTL pending bulk-delete confirmation (behavior-based guardrail).
     #[serde(skip)]
     pub pending_bulk_delete: Option<PendingBulkDelete>,
-    /// Turn-bound semantic confirmation unlock minted by Pillar J (`confirm_sysone`).
+    /// Turn-bound semantic confirmation unlock minted by Pillar J (`confirm_sysone`):
+    /// `(turn, domain, allowed_targets)`. When `allowed_targets` is `Some(set)`,
+    /// only targets within `set` are authorized for that turn.
     #[serde(skip)]
-    pub semantic_bulk_confirm_turn: Option<(u64, String)>,
+    pub semantic_bulk_confirm_turn:
+        Option<(u64, String, Option<std::collections::HashSet<String>>)>,
     /// Cleared bulk-delete events queued by Pillar J to emit as `BulkDeleteConfirmCleared`.
     #[serde(skip)]
     pub pending_cleared_bulk_events: Vec<(String, String)>,

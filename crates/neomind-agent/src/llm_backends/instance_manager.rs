@@ -1566,12 +1566,17 @@ impl LlmBackendInstanceManager {
         let llamacpp_instances: Vec<LlmBackendInstance> = self
             .instances
             .iter()
-            .filter(|item| matches!(item.value().backend_type, LlmBackendType::LlamaCpp))
+            .filter(|item| {
+                let inst = item.value();
+                matches!(inst.backend_type, LlmBackendType::LlamaCpp)
+                    && inst.capabilities.decision.is_none()
+                    && !inst.id.starts_with("builtin-decision-")
+            })
             .map(|item| item.value().clone())
             .collect();
 
         for instance in llamacpp_instances {
-            let config = LlamaCppConfig::new(&instance.model)
+            let mut config = LlamaCppConfig::new(&instance.model)
                 .with_endpoint(
                     instance
                         .endpoint
@@ -1579,6 +1584,9 @@ impl LlmBackendInstanceManager {
                         .unwrap_or("http://127.0.0.1:8080"),
                 )
                 .with_timeout_secs(10);
+            if let Some(ref key) = instance.api_key {
+                config = config.with_api_key(key);
+            }
 
             let runtime = match LlamaCppRuntime::new(config) {
                 Ok(r) => r,
@@ -1586,21 +1594,15 @@ impl LlmBackendInstanceManager {
             };
 
             if let Some(caps) = runtime.detect_capabilities().await {
-                // /props n_ctx is the server's own per-request truth —
-                // report it VERBATIM for builtin and custom backends alike.
-                // The builtin spawn defaults to one slot, so this IS the
-                // window; when NEOMIND_BUILTIN_LLM_PARALLEL raises the slot
-                // count (or omits the flag for upstream's 4), concurrent
-                // requests share the unified pool and an over-commit
-                // degrades through the context-overflow retry ladder —
-                // platform turns are serialized anyway (one UI turn,
-                // extraction defers). A divide-by-slots budget here used to
-                // silently shrink the window 4× (the 8K-wedge class).
+                let user_override = instance.capabilities.multimodal_user_override;
+                let old_multimodal =
+                    user_override.unwrap_or(instance.capabilities.supports_multimodal);
                 let cap = std::env::var("NEOMIND_MAX_CONTEXT")
                     .ok()
                     .and_then(|v| v.parse::<usize>().ok())
                     .unwrap_or(usize::MAX);
-                let effective_ctx = resolve_probed_max_context(
+                let effective_ctx = resolve_llamacpp_probed_max_context(
+                    instance.is_builtin,
                     instance.capabilities.max_context,
                     caps.max_context,
                     cap,
@@ -1610,10 +1612,14 @@ impl LlmBackendInstanceManager {
                     caps.supports_thinking,
                     caps.has_concrete_model_name,
                 );
-                let changed = instance.capabilities.supports_multimodal != caps.supports_multimodal
+                let needs_runtime_source = user_override.is_none()
+                    && instance.capabilities.multimodal_source.as_deref() != Some("runtime_api");
+                let changed = old_multimodal != caps.supports_multimodal
+                    || needs_runtime_source
                     || instance.capabilities.max_context != effective_ctx
                     || instance.capabilities.supports_tools != caps.supports_tools
-                    || instance.capabilities.supports_thinking != resolved_thinking;
+                    || instance.capabilities.supports_thinking != resolved_thinking
+                    || instance.is_rknn3 != caps.is_rknn3;
                 if changed {
                     tracing::info!(
                         backend_id = %instance.id,
@@ -1622,13 +1628,19 @@ impl LlmBackendInstanceManager {
                         new_multimodal = caps.supports_multimodal,
                         old_ctx = instance.capabilities.max_context,
                         new_ctx = effective_ctx,
+                        is_rknn3 = caps.is_rknn3,
+                        user_override = ?user_override,
                         "Startup: updated llama.cpp capabilities from /props"
                     );
                     let mut updated = instance.clone();
-                    updated.capabilities.supports_multimodal = caps.supports_multimodal;
+                    if user_override.is_none() {
+                        updated.capabilities.supports_multimodal = caps.supports_multimodal;
+                        updated.capabilities.multimodal_source = Some("runtime_api".to_string());
+                    }
                     updated.capabilities.supports_thinking = resolved_thinking;
                     updated.capabilities.supports_tools = caps.supports_tools;
                     updated.capabilities.max_context = effective_ctx;
+                    updated.is_rknn3 = caps.is_rknn3;
                     if let Err(e) = self.storage.save_instance(&updated) {
                         tracing::warn!(
                             error = %e,
@@ -1637,6 +1649,7 @@ impl LlmBackendInstanceManager {
                         );
                     }
                     self.instances.insert(instance.id.clone(), updated);
+                    self.runtime_cache.remove(&instance.id);
                 }
             }
         }

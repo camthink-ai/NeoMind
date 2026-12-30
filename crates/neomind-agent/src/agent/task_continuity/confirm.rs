@@ -681,6 +681,13 @@ impl TaskState {
             }
             return existing.clone();
         }
+        if let Some(old) = self.pending_bulk_delete.take() {
+            // Dismiss any superseded card that wasn't already cleared on subset narrowing.
+            if !old.subset_narrowed {
+                self.pending_cleared_bulk_events
+                    .push((old.action_id, "superseded".to_string()));
+            }
+        }
         let action_id = format!("bulk-del-{}-{}", domain, Self::now_ms());
         let pending = PendingBulkDelete {
             action_id,
@@ -691,6 +698,43 @@ impl TaskState {
         };
         self.pending_bulk_delete = Some(pending.clone());
         pending
+    }
+
+    /// Convert a pending bulk-delete target list into an optional target whitelist.
+    ///
+    /// Returns `Some(set)` when explicit concrete targets were enumerated (and no
+    /// `*loop*` wildcard is present), or `None` when the confirmation covered an
+    /// unenumerated/wildcard domain-wide deletion.
+    pub fn bulk_confirm_target_whitelist(
+        targets: &[String],
+    ) -> Option<std::collections::HashSet<String>> {
+        let clean: std::collections::HashSet<String> = targets
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if clean.is_empty() || clean.iter().any(|t| t == "*loop*") {
+            None
+        } else {
+            Some(clean)
+        }
+    }
+
+    /// Check whether all `requested` targets stay within an optional confirmed
+    /// target whitelist (`None` means domain-wide/unenumerated confirmation).
+    pub fn targets_within_bulk_confirm(
+        allowed: Option<&std::collections::HashSet<String>>,
+        requested: &[String],
+    ) -> bool {
+        let Some(allowed_set) = allowed else {
+            return true;
+        };
+        !requested.is_empty()
+            && requested.iter().all(|t| {
+                let trimmed = t.trim();
+                !trimmed.is_empty() && allowed_set.contains(trimmed)
+            })
     }
 
     /// True when an unconfirmed bulk-delete gate has already fired for `domain`
@@ -713,11 +757,26 @@ impl TaskState {
         current_turn: u64,
         latest_user_msg: &str,
     ) -> bool {
-        if let Some((turn, ref confirmed_domain)) = self.semantic_bulk_confirm_turn
+        self.is_bulk_delete_confirmed_for_targets(domain, current_turn, latest_user_msg, &[])
+    }
+
+    /// Same as [`Self::is_bulk_delete_confirmed`], plus when `requested_targets`
+    /// is non-empty and the pending/semantic confirmation enumerated concrete
+    /// targets, verifies every requested target is within that confirmed set
+    /// (blocking target-set expansion after subset confirmation).
+    pub fn is_bulk_delete_confirmed_for_targets(
+        &self,
+        domain: &str,
+        current_turn: u64,
+        latest_user_msg: &str,
+        requested_targets: &[String],
+    ) -> bool {
+        if let Some((turn, ref confirmed_domain, ref allowed)) = self.semantic_bulk_confirm_turn
             && turn == current_turn
             && confirmed_domain == domain
         {
-            return true;
+            return requested_targets.is_empty()
+                || Self::targets_within_bulk_confirm(allowed.as_ref(), requested_targets);
         }
         let Some(p) = self.pending_bulk_delete.as_ref() else {
             return false;
@@ -726,8 +785,16 @@ impl TaskState {
         if p.subset_narrowed || p.domain != domain || current_turn != p.turn.saturating_add(1) {
             return false;
         }
-        PendingBulkDelete::is_confirm_message(latest_user_msg)
-            && bulk_delete_message_matches_domain(latest_user_msg, domain)
+        if !(PendingBulkDelete::is_confirm_message(latest_user_msg)
+            && bulk_delete_message_matches_domain(latest_user_msg, domain))
+        {
+            return false;
+        }
+        if requested_targets.is_empty() {
+            return true;
+        }
+        let allowed = Self::bulk_confirm_target_whitelist(&p.targets);
+        Self::targets_within_bulk_confirm(allowed.as_ref(), requested_targets)
     }
 
     /// Auto-expire stale or cancelled pending bulk-delete state so unrelated

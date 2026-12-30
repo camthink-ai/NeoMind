@@ -878,26 +878,63 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
     use neomind_core::llm::backend::{GenerationParams, LlmInput, ThinkingEffort};
     use neomind_core::message::{Content, ContentPart, Message, MessageRole};
 
+    const MAX_COMPANION_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+    const COMPANION_IMAGE_MAX_DIM: u32 = 1280;
+
     let images_dir = neomind_core::paths::images_dir();
+    let images_data_dir = neomind_core::paths::data_dir();
     let mut paths = Vec::with_capacity(images.len());
     let mut encoded_images: Vec<(String, String)> = Vec::with_capacity(images.len());
     for img in images {
-        // Prefer durable path early so the turn prompt and history share it.
-        let path = if img.starts_with("/api/images/") {
-            Some(img.trim().to_string())
-        } else if img.starts_with("data:image/") {
-            SessionManager::persist_image_to_file(img, &images_dir)
-        } else {
-            None
-        };
+        let raw_input = img.trim().to_string();
+        let persist_dir = images_dir.clone();
+        let data_dir = images_data_dir.clone();
+        let prepared =
+            tokio::task::spawn_blocking(move || -> Option<(String, String, Option<String>)> {
+                let (bytes, orig_mime, path) = if raw_input.starts_with("/api/images/") {
+                    let (bytes, mime) = neomind_devices::image_storage::read_internal_image_url(
+                        &raw_input, &data_dir,
+                    )
+                    .ok()?;
+                    (bytes, mime.to_string(), Some(raw_input))
+                } else {
+                    let parsed = if raw_input
+                        .get(..5)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+                    {
+                        crate::image_utils::parse_data_image_url(&raw_input)?
+                    } else {
+                        crate::image_utils::parse_image_data(&raw_input)?
+                    };
+                    let mime = parsed.mime_type.to_string();
+                    let bytes = base64::Engine::decode(
+                        &base64::engine::general_purpose::STANDARD,
+                        parsed.base64,
+                    )
+                    .ok()?;
+                    let persisted = SessionManager::persist_image_to_file(&raw_input, &persist_dir);
+                    (bytes, mime, persisted)
+                };
+                if bytes.is_empty() || bytes.len() > MAX_COMPANION_IMAGE_BYTES {
+                    return None;
+                }
+                let (final_bytes, model_mime) = crate::image_utils::resize_image_if_needed(
+                    bytes,
+                    &orig_mime,
+                    COMPANION_IMAGE_MAX_DIM,
+                );
+                let b64 = base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &final_bytes,
+                );
+                Some((b64, model_mime, path))
+            })
+            .await
+            .ok()
+            .flatten()?;
+        let (data, mime, path) = prepared;
         paths.push(path);
-
-        // Chat uploads arrive as data URLs — anything else takes the
-        // legacy error path rather than guessing the encoding.
-        let raw = img.trim().strip_prefix("data:")?;
-        let (mime, data) = raw.split_once(",")?;
-        let mime = mime.strip_suffix(";base64")?.to_string();
-        encoded_images.push((data.to_string(), mime));
+        encoded_images.push((data, mime));
     }
 
     let mut chosen: Option<(String, Vec<String>)> = None;

@@ -2487,24 +2487,31 @@ impl LlmInterface {
     }
 
     /// True when any configured backend can accept images (active multimodal
-    /// backend or a multimodal companion such as `builtin-vlm-*`).
+    /// backend, multimodal VLM companion such as `builtin-vlm-*`, or an active
+    /// non-detached vision-capable System One decision runtime).
     async fn any_vlm_available(&self) -> bool {
         if self.supports_multimodal().await {
             return true;
         }
+        let has_chat_vlm = |m: &crate::llm_backends::LlmBackendInstanceManager| {
+            m.list_instances().iter().any(|inst| {
+                inst.capabilities.supports_multimodal
+                    && !inst.capabilities.is_decision_only()
+                    && !inst.id.starts_with("builtin-decision-")
+            })
+        };
         if let Some(manager) = &self.instance_manager {
-            return manager
-                .list_instances()
-                .iter()
-                .any(|inst| inst.capabilities.supports_multimodal);
+            if has_chat_vlm(manager) {
+                return true;
+            }
+        } else if let Some(manager) = crate::llm_backends::try_get_instance_manager()
+            && has_chat_vlm(&manager)
+        {
+            return true;
         }
-        if let Some(manager) = crate::llm_backends::try_get_instance_manager() {
-            return manager
-                .list_instances()
-                .iter()
-                .any(|inst| inst.capabilities.supports_multimodal);
-        }
-        false
+        self.resolve_decision_runtime()
+            .or_else(crate::llm_backends::backends::systemone::resolve_shared_decision_runtime)
+            .is_some_and(|rt| rt.capabilities().supports_vision)
     }
 
     /// Resolve an active `/v1/systemone` decision runtime from the bound or
