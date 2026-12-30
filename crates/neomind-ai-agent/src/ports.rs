@@ -213,6 +213,22 @@ pub trait NotifyPort: Send + Sync {
     ) -> Result<()> {
         self.deliver(channel, subject, body, execution_id).await
     }
+
+    /// Deliver with explicit control over whether an in-app message row should
+    /// also be persisted (set `persist_in_app = false` for channels `1..N` in a
+    /// multi-channel fan-out so one execution creates at most one in-app message).
+    async fn deliver_with_persistence(
+        &self,
+        channel: &str,
+        subject: &str,
+        body: &str,
+        execution_id: &str,
+        bypass_outreach_gate: bool,
+        _persist_in_app: bool,
+    ) -> Result<()> {
+        self.deliver_with_options(channel, subject, body, execution_id, bypass_outreach_gate)
+            .await
+    }
 }
 
 /// What a successful controlled-action invoke actually proves.

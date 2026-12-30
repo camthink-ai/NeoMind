@@ -118,14 +118,24 @@ impl ExecutionCoordinator {
         };
 
         // Daily limit (auto triggers only) — business day in config TZ.
+        // Side-effect-free periodic Error recovery probes bypass the daily quota
+        // so an agent that hit max_runs_per_day before entering Error can still
+        // probe recovery cleanly instead of spinning every 60s.
         let mut runtime = self.store.get_runtime(agent_id)?;
         let spec = self.store.get_spec(agent_id)?;
         let tz = quota::quota_timezone(&spec.pacing, &spec.trigger);
         let now = self.clock.now_ms();
         quota::roll_quota_day(&mut runtime.stats, now, &tz);
+        let is_periodic_recovery_probe = matches!(source, SubmitSource::Schedule)
+            && matches!(
+                spec.trigger,
+                crate::model::TriggerSpec::Interval { .. } | crate::model::TriggerSpec::Cron { .. }
+            )
+            && runtime.status == AgentStatus::Error;
         if let Some(max) = spec.pacing.max_runs_per_day
             && runtime.stats.runs_today >= max as u64
             && !matches!(source, SubmitSource::Manual)
+            && !is_periodic_recovery_probe
         {
             let day = runtime
                 .stats
@@ -145,8 +155,9 @@ impl ExecutionCoordinator {
         let next_probe_at = runtime.next_probe_at;
         self.store.set_runtime(runtime)?;
 
-        // Error probe backoff for auto triggers
-        if !matches!(source, SubmitSource::Manual)
+        // Error probe backoff applies only to periodic `Schedule` probes; Rule,
+        // Extension, Event, and Manual runs remain full executions.
+        if matches!(source, SubmitSource::Schedule)
             && status == AgentStatus::Error
             && let Some(next) = next_probe_at
             && self.clock.now_ms() < next

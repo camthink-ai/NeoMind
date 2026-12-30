@@ -3391,7 +3391,10 @@ where
         }
         let is_active = active_id.is_some_and(|aid| aid == inst.id);
         let healthy = health_lookup(&inst.id);
-        let decision_ready = supports_decision
+        let sysone_active = neomind_core::decision::is_systemone_globally_enabled()
+            && !neomind_core::decision::is_decision_runtime_detached();
+        let decision_ready = sysone_active
+            && supports_decision
             && inst
                 .endpoint
                 .as_deref()
@@ -3609,6 +3612,25 @@ async fn image_parts(
 
             parts.push(ContentPart::image_base64(&b64, mime));
         } else {
+            let parsed = reqwest::Url::parse(src).map_err(|_| {
+                CapabilityError::InvalidParameters(format!(
+                    "image URL must be a data URL, /api/images/... path, or valid http(s) URL: {src}"
+                ))
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(CapabilityError::InvalidParameters(format!(
+                    "unsupported image URL scheme '{}'",
+                    parsed.scheme()
+                )));
+            }
+            let host = parsed.host_str().ok_or_else(|| {
+                CapabilityError::InvalidParameters(format!("image URL missing host: {src}"))
+            })?;
+            if neomind_core::net::is_private_host(host) {
+                return Err(CapabilityError::InvalidParameters(format!(
+                    "image URL host '{host}' is blocked (private/loopback/link-local address)"
+                )));
+            }
             parts.push(ContentPart::image_url(src));
         }
     }
@@ -3647,6 +3669,18 @@ async fn resolve_completion_runtime(
     CapabilityError,
 > {
     if let Some(id) = model {
+        if let Some(inst) = manager.get_instance(id) {
+            if inst.capabilities.is_decision_only() || inst.id.starts_with("builtin-decision-") {
+                return Err(CapabilityError::InvalidParameters(format!(
+                    "model '{id}' is a decision-only backend and does not support llm_complete; use llm_decision instead"
+                )));
+            }
+            if has_images && !inst.capabilities.supports_multimodal {
+                return Err(CapabilityError::InvalidParameters(format!(
+                    "model '{id}' does not support image inputs"
+                )));
+            }
+        }
         let runtime = manager.get_runtime(id).await.map_err(|e| {
             CapabilityError::ProviderError(format!("model '{id}' is not available: {e}"))
         })?;

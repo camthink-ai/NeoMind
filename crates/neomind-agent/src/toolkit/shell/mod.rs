@@ -389,6 +389,7 @@ pub(crate) use argv_normalize::tokenize_neomind_command;
 pub use argv_normalize::{has_residual_nested_command_json, unwrap_nested_shell_json_args};
 #[cfg(test)]
 pub(crate) use classify::is_proven_readonly_host_shell;
+pub use classify::is_shell_command_read_only;
 pub(crate) use classify::{
     classify_shell_capability, classify_shell_capability_with_args,
     is_local_script_invocation_args, is_proven_readonly_host_shell_args,

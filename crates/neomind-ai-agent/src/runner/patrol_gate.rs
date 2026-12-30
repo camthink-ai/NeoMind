@@ -162,7 +162,7 @@ fn evidence_fits_patrol_caps(evidence: &EvidenceReport) -> bool {
     })
 }
 
-fn prompt_depends_on_prior_runs(prompt: &str) -> bool {
+pub(crate) fn prompt_depends_on_prior_runs(prompt: &str) -> bool {
     let lower = prompt.to_ascii_lowercase();
     const EN: &[&str] = &[
         "since last",

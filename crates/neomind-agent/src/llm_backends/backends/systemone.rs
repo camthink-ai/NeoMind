@@ -790,7 +790,7 @@ pub fn resolve_override_decision_runtime(
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         });
-    resolve_override_decision_runtime_inner(endpoint, model, supports_vision, api_key, true)
+    resolve_override_decision_runtime_inner(endpoint, model, supports_vision, api_key, true, false)
 }
 
 fn resolve_override_decision_runtime_inner(
@@ -799,6 +799,7 @@ fn resolve_override_decision_runtime_inner(
     supports_vision: bool,
     api_key: Option<String>,
     enforce_policy_gates: bool,
+    mark_primary: bool,
 ) -> Option<std::sync::Arc<dyn DecisionRuntime>> {
     if enforce_policy_gates
         && (!neomind_core::decision::is_systemone_globally_enabled()
@@ -843,8 +844,10 @@ fn resolve_override_decision_runtime_inner(
     let raw = SystemOneClient::new(cfg)
         .ok()
         .map(|c| std::sync::Arc::new(c) as std::sync::Arc<dyn DecisionRuntime>)?;
-    Some(neomind_core::decision::wrap_with_shared_gateway(
-        &cache_key, raw,
+    Some(neomind_core::decision::wrap_with_shared_gateway_role(
+        &cache_key,
+        raw,
+        mark_primary,
     ))
 }
 
@@ -876,6 +879,7 @@ fn resolve_env_decision_runtime_inner(
         supports_vision,
         api_key,
         enforce_policy_gates,
+        true,
     )
 }
 

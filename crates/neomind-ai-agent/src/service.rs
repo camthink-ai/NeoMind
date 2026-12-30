@@ -230,6 +230,7 @@ impl AgentApplicationService {
         if let Some(ref c) = options.caller {
             merge_caller_into_evidence(&mut evidence, &spec, c, now);
         }
+        apply_unfulfilled_caller_skip(&mut evidence, &spec);
         let execution_id = options
             .execution_id
             .clone()
@@ -418,6 +419,7 @@ impl AgentApplicationService {
         if let Some(ref c) = options.caller {
             merge_caller_into_evidence(&mut evidence, &spec, c, now);
         }
+        apply_unfulfilled_caller_skip(&mut evidence, &spec);
         let execution_id = options
             .execution_id
             .clone()
@@ -559,37 +561,45 @@ impl AgentApplicationService {
             if is_permit_timeout {
                 rt.stats.skipped_permit_timeout = rt.stats.skipped_permit_timeout.saturating_add(1);
             }
-            if !is_skipped {
+            if !is_skipped && !is_probe {
                 rt.stats.total_runs += 1;
                 rt.stats.runs_today = rt.stats.runs_today.saturating_add(1);
             }
             match exec.status {
                 crate::model::ExecutionStatus::Completed => {
-                    rt.stats.successful_runs += 1;
+                    if !is_probe {
+                        rt.stats.successful_runs += 1;
+                    }
                     rt.stats.consecutive_failures = 0;
                 }
                 crate::model::ExecutionStatus::Partial => {
-                    rt.stats.partial_runs += 1;
+                    if !is_probe {
+                        rt.stats.partial_runs += 1;
+                    }
                     // Partial does not increment consecutive_failures
                 }
                 crate::model::ExecutionStatus::Failed => {
-                    rt.stats.failed_runs += 1;
+                    if !is_probe {
+                        rt.stats.failed_runs += 1;
+                    }
                     rt.stats.consecutive_failures += 1;
                 }
                 crate::model::ExecutionStatus::Skipped => {}
             }
-            rt.stats.last_execution_at = Some(exec.finished_at);
-            rt.stats.last_execution_id = Some(exec.id.clone());
-            let duration_ms = exec.finished_at.saturating_sub(exec.started_at).max(0) as u64;
-            if !is_skipped {
-                let total = rt.stats.total_runs.max(1);
-                rt.stats.avg_duration_ms = (rt
-                    .stats
-                    .avg_duration_ms
-                    .saturating_mul(total - 1)
-                    .saturating_add(duration_ms))
-                    / total;
-                rt.stats.last_duration_ms = Some(duration_ms);
+            if !is_probe {
+                rt.stats.last_execution_at = Some(exec.finished_at);
+                rt.stats.last_execution_id = Some(exec.id.clone());
+                let duration_ms = exec.finished_at.saturating_sub(exec.started_at).max(0) as u64;
+                if !is_skipped {
+                    let total = rt.stats.total_runs.max(1);
+                    rt.stats.avg_duration_ms = (rt
+                        .stats
+                        .avg_duration_ms
+                        .saturating_mul(total - 1)
+                        .saturating_add(duration_ms))
+                        / total;
+                    rt.stats.last_duration_ms = Some(duration_ms);
+                }
             }
             if matches!(exec.status, crate::model::ExecutionStatus::Failed) {
                 rt.error_message = exec.error.clone();
@@ -660,7 +670,11 @@ impl AgentApplicationService {
     }
 
     pub fn latest_formal(&self, id: &str) -> Option<crate::model::AgentExecutionRecord> {
-        self.store.formal_history(id).into_iter().next_back()
+        self.store
+            .formal_history(id)
+            .into_iter()
+            .rev()
+            .find(|e| !e.is_probe)
     }
 
     pub fn explain_last(&self, id: &str) -> Result<String> {
@@ -1105,6 +1119,24 @@ fn merge_caller_into_evidence(
                 binding_proof: "caller_payload:invoke".into(),
                 detail: Some(detail.clone()),
             });
+        }
+    }
+}
+
+/// Honor `MissingPolicy::Skip` for `CallerPayload` requirements that remained
+/// unfulfilled after `merge_caller_into_evidence` (e.g. `options.caller == None`
+/// or empty payload).
+fn apply_unfulfilled_caller_skip(evidence: &mut EvidenceReport, spec: &AgentSpec) {
+    if evidence.skip_reason.is_some() {
+        return;
+    }
+    for req in &spec.input.requirements {
+        if matches!(req.source, InputSourceRef::CallerPayload)
+            && matches!(req.on_missing, crate::model::MissingPolicy::Skip)
+            && evidence.missing_keys.iter().any(|k| k == &req.key)
+        {
+            evidence.skip_reason = Some(format!("missing {}", req.key));
+            return;
         }
     }
 }

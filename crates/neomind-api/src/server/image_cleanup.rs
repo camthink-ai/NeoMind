@@ -161,11 +161,7 @@ fn collect_referenced_image_files_blocking(
                     }
                     if let Some(ref attachments) = msg.attachments {
                         for att in attachments {
-                            if let Some(url) = att.get("imageUrl").and_then(|v| v.as_str())
-                                && url.contains(MARKER)
-                            {
-                                extract_image_refs(url, &mut referenced);
-                            }
+                            extract_image_refs_from_json(att, &mut referenced);
                         }
                     }
                 }
@@ -181,6 +177,27 @@ fn collect_referenced_image_files_blocking(
                 for record in &memory.journal.records {
                     if record.outcome.contains(MARKER) {
                         extract_image_refs(&record.outcome, &mut referenced);
+                    }
+                }
+            }
+            if let Ok(rows) = record_store.list_formal_executions(&spec.id) {
+                for row in rows {
+                    extract_image_refs_from_json(&row.evidence, &mut referenced);
+                    if let Some(ref conclusion) = row.conclusion
+                        && conclusion.contains(MARKER)
+                    {
+                        extract_image_refs(conclusion, &mut referenced);
+                    }
+                    if let Some(ref brief) = row.brief_text
+                        && brief.contains(MARKER)
+                    {
+                        extract_image_refs(brief, &mut referenced);
+                    }
+                    for tc in &row.tool_calls {
+                        extract_image_refs_from_json(&tc.arguments, &mut referenced);
+                        if tc.result_preview.contains(MARKER) {
+                            extract_image_refs(&tc.result_preview, &mut referenced);
+                        }
                     }
                 }
             }
@@ -335,10 +352,14 @@ fn extract_image_refs(text: &str, out: &mut std::collections::HashSet<String>) {
             .take_while(|c| !matches!(c, ')' | ' ' | ']' | '"' | '\'' | '\n' | '\r' | '<' | '>'))
             .collect();
         let without_query = raw.split_once('?').map(|(s, _)| s).unwrap_or(&raw);
-        let name = without_query
+        let without_frag = without_query
             .split_once('#')
             .map(|(s, _)| s)
             .unwrap_or(without_query);
+        let name = without_frag
+            .split_once(';')
+            .map(|(s, _)| s)
+            .unwrap_or(without_frag);
         if !name.is_empty() {
             out.insert(name.to_string());
         }
@@ -1370,5 +1391,13 @@ mod tests {
         assert!(!recent.contains(&format!("cam-r/image/{old_name}")));
         assert!(!recent.contains("cam-r/image/.tmp.inflight"));
         assert!(collect_recent_images(&images_dir, 0).is_empty());
+
+        // SameReport `;report_id=...` suffix must be stripped when extracting protected refs.
+        let mut refs = std::collections::HashSet::new();
+        extract_image_refs(
+            "vision_path=/api/images/cam-1/values.image/1700000.jpg;report_id=rep_42?foo=1#bar",
+            &mut refs,
+        );
+        assert!(refs.contains("cam-1/values.image/1700000.jpg"));
     }
 }

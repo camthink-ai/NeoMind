@@ -552,8 +552,10 @@ pub struct LlmBackendInstanceManager {
     /// Runtime cache (LlmRuntime instances) - using DashMap for concurrent access
     runtime_cache: Arc<DashMap<String, Arc<dyn LlmRuntime>>>,
 
-    /// Cached `/v1/systemone` clients (reuse HTTP keep-alive pools per instance).
-    decision_runtime_cache: Arc<DashMap<String, Arc<dyn neomind_core::decision::DecisionRuntime>>>,
+    /// Cached `/v1/systemone` gateways `(cache_key, gateway)` to reuse HTTP keep-alive
+    /// pools per instance while keeping `ActiveGatewayRegistry` synchronized across eviction.
+    decision_runtime_cache:
+        Arc<DashMap<String, (String, Arc<neomind_core::decision::DecisionGateway>)>>,
 
     /// Health check results cache
     health_cache: Arc<DashMap<String, (bool, Instant)>>,
@@ -1325,13 +1327,13 @@ impl LlmBackendInstanceManager {
             .filter(|e| !e.is_empty())?
             .to_string();
         if let Some(cached) = self.decision_runtime_cache.get(&inst.id) {
-            if is_primary_lookup {
-                neomind_core::decision::promote_shared_gateway_by_prefix(&format!(
-                    "inst|{}|",
-                    inst.id
-                ));
-            }
-            return Some(cached.value().clone());
+            let (ref cache_key, ref gw) = *cached.value();
+            neomind_core::decision::ensure_shared_gateway_registered(
+                cache_key,
+                gw.clone(),
+                is_primary_lookup,
+            );
+            return Some(gw.clone() as Arc<dyn neomind_core::decision::DecisionRuntime>);
         }
         let caps = inst
             .capabilities
@@ -1365,14 +1367,14 @@ impl LlmBackendInstanceManager {
         let raw = super::backends::systemone::SystemOneClient::new(cfg)
             .ok()
             .map(|c| Arc::new(c) as Arc<dyn neomind_core::decision::DecisionRuntime>)?;
-        let client = neomind_core::decision::wrap_with_shared_gateway_role(
+        let gw = neomind_core::decision::wrap_with_shared_gateway_arc(
             &cache_key,
             raw,
             is_primary_lookup,
         );
         self.decision_runtime_cache
-            .insert(inst.id.clone(), client.clone());
-        Some(client)
+            .insert(inst.id.clone(), (cache_key, gw.clone()));
+        Some(gw as Arc<dyn neomind_core::decision::DecisionRuntime>)
     }
 
     /// Test connection to a backend instance

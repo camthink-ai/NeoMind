@@ -19,6 +19,13 @@ pub(crate) fn classify_shell_capability(
 /// `--prepared-operation-id`) before clap parsing so a read-only query does
 /// not degrade into `mutating_unknown_sensitive`, and reflects structured
 /// `params` (e.g. `extension config <id>` + `params` → `Mutating`).
+/// Public read-only classification helper for cross-crate autonomous agent
+/// policy hooks (`neomind-api::agent_ports`): returns `true` only when the
+/// shell command is proven read-only (e.g. read-only `neomind` CLI queries).
+pub fn is_shell_command_read_only(cmd: &str, args: &Value) -> bool {
+    classify_shell_capability_with_args_inner(cmd, args).read_only
+}
+
 pub(crate) fn classify_shell_capability_with_args(
     cmd: &str,
     args: &Value,

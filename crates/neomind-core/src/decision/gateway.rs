@@ -291,6 +291,18 @@ impl ActiveGatewayRegistry {
         }
     }
 
+    /// Return the underlying [`DecisionGateway`] wrapped in `Arc`, reusing an
+    /// existing instance for `cache_key` or inserting a newly built one.
+    pub fn ensure_registered(&mut self, key: String, gw: Arc<DecisionGateway>, mark_primary: bool) {
+        if self.entries.contains_key(&key) {
+            if mark_primary {
+                self.primary_key = Some(key);
+            }
+            return;
+        }
+        self.insert(key, gw, mark_primary);
+    }
+
     fn set_primary_if_present(&mut self, key: &str) {
         if self.entries.contains_key(key) {
             self.primary_key = Some(key.to_string());
@@ -893,15 +905,24 @@ impl DecisionGateway {
                     }
                 }
             }
-            Some(_) if is_probe => {
+            Some(e) if is_probe => {
                 if call_epoch != cb.epoch {
                     return;
                 }
-                // Non-transport error (e.g. 400 invalid request) still releases HalfOpen probe.
-                cb.probe_in_flight = false;
-                cb.state = CircuitState::Closed;
-                cb.consecutive_failures = 0;
-                cb.opened_at = None;
+                // Local validation failure or malformed non-decision body (e.g. proxy
+                // HTML maintenance page) does NOT prove the remote decision server is
+                // healthy — release the probe lock while keeping HalfOpen intact.
+                if matches!(
+                    e,
+                    DecisionError::InvalidRequest(_) | DecisionError::InvalidResponse(_)
+                ) {
+                    cb.probe_in_flight = false;
+                } else {
+                    cb.probe_in_flight = false;
+                    cb.state = CircuitState::Closed;
+                    cb.consecutive_failures = 0;
+                    cb.opened_at = None;
+                }
             }
             Some(_) => {}
         }
@@ -999,6 +1020,10 @@ impl DecisionRuntime for DecisionGateway {
                 "decision runtime does not support image inputs".to_string(),
             ));
         }
+        // Validate request locally BEFORE touching the response cache or consuming a
+        // HalfOpen circuit-breaker probe slot (prevents local InvalidRequest from
+        // falsely closing an open breaker against a dead server).
+        super::validate_decision_request(&req).map_err(DecisionError::InvalidRequest)?;
 
         // Tier-3 short-TTL deterministic cache (never caches confirm_intent).
         let cache_ttl = Duration::from_millis(self.cfg.cache_ttl_ms);
@@ -1281,6 +1306,39 @@ pub fn wrap_with_shared_gateway_role(
     let gw = Arc::new(DecisionGateway::new(inner, GatewayConfig::from_env()).with_global_policy());
     guard.insert(cache_key.to_string(), gw.clone(), mark_primary);
     gw
+}
+
+/// Wrap an inner [`DecisionRuntime`] in a shared [`DecisionGateway`] and return
+/// the concrete `Arc<DecisionGateway>` so callers that cache gateways can also
+/// re-register them if evicted from the bounded `ActiveGatewayRegistry`.
+pub fn wrap_with_shared_gateway_arc(
+    cache_key: &str,
+    inner: Arc<dyn DecisionRuntime>,
+    mark_primary: bool,
+) -> Arc<DecisionGateway> {
+    let mut guard = active_gateway_slot().write();
+    if let Some(existing) = guard.get(cache_key) {
+        if mark_primary {
+            guard.set_primary_if_present(cache_key);
+        }
+        return existing;
+    }
+    let gw = Arc::new(DecisionGateway::new(inner, GatewayConfig::from_env()).with_global_policy());
+    guard.insert(cache_key.to_string(), gw.clone(), mark_primary);
+    gw
+}
+
+/// Re-register (and optionally promote to primary) a still-live cached
+/// [`DecisionGateway`] if it was evicted from `ActiveGatewayRegistry`, keeping
+/// global circuit-breaker resets, cache clears, and telemetry synchronized.
+pub fn ensure_shared_gateway_registered(
+    cache_key: &str,
+    gw: Arc<DecisionGateway>,
+    mark_primary: bool,
+) {
+    active_gateway_slot()
+        .write()
+        .ensure_registered(cache_key.to_string(), gw, mark_primary);
 }
 
 /// Promote an already-registered gateway matching `prefix` (e.g. `inst|<id>|`)
@@ -2123,5 +2181,51 @@ mod tests {
             "P0 must succeed when only local P1 queue timed out"
         );
         assert!(holder.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn invalid_request_does_not_close_half_open_circuit_breaker() {
+        let mock = Arc::new(FlakyMock {
+            model: "dead-node".into(),
+            delay_ms: 0,
+            fail_remaining: AtomicUsize::new(10),
+            calls: AtomicUsize::new(0),
+        });
+        let gw = Arc::new(DecisionGateway::new(
+            mock.clone(),
+            GatewayConfig {
+                cb_failure_threshold: 2,
+                cb_cooldown_ms: 20,
+                cache_ttl_ms: 0,
+                ..Default::default()
+            },
+        ));
+        for _ in 0..2 {
+            let _ = gw
+                .decide(mk_req(
+                    "check",
+                    "trip",
+                    super::super::DecisionRequestMeta::p1("api_decision"),
+                ))
+                .await;
+        }
+        assert_eq!(gw.stats_snapshot().circuit_state, CircuitState::Open);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Send an invalid request (0 questions) after cooldown expires.
+        let mut bad = mk_req(
+            "check",
+            "bad",
+            super::super::DecisionRequestMeta::p1("api_decision"),
+        );
+        bad.questions.clear();
+        let err = gw.decide(bad).await.expect_err("empty questions invalid");
+        assert!(matches!(err, DecisionError::InvalidRequest(_)));
+        assert_eq!(
+            gw.stats_snapshot().circuit_state,
+            CircuitState::Open,
+            "local InvalidRequest must fail before touching circuit breaker state"
+        );
+        assert_eq!(mock.calls.load(Ordering::Relaxed), 2);
     }
 }

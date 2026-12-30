@@ -345,14 +345,40 @@ impl HostedAiAgentRuntime {
         let mut emitted_started = false;
         if let Some(bus) = &self.event_bus
             && let Ok(spec) = self.durable.mem.get_spec(id)
+            && let Ok(rt) = self.durable.mem.get_runtime(id)
         {
-            let runnable = self
-                .durable
-                .mem
-                .get_runtime(id)
-                .map(|rt| !matches!(rt.status, AgentStatus::Paused | AgentStatus::Stopped))
-                .unwrap_or(false)
-                && !self.coordinator.state.is_in_flight(id);
+            let is_periodic = matches!(
+                spec.trigger,
+                neomind_ai_agent::model::TriggerSpec::Interval { .. }
+                    | neomind_ai_agent::model::TriggerSpec::Cron { .. }
+            );
+            let is_probe_run = matches!(source, SubmitSource::Schedule)
+                && is_periodic
+                && rt.status == AgentStatus::Error;
+            let probe_backed_off = is_probe_run
+                && rt
+                    .next_probe_at
+                    .is_some_and(|next| self.clock.now_ms() < next);
+            let daily_capped = !matches!(source, SubmitSource::Manual)
+                && !is_probe_run
+                && spec.pacing.max_runs_per_day.is_some_and(|max| {
+                    let mut stats = rt.stats.clone();
+                    let tz = neomind_ai_agent::coordinator::quota::quota_timezone(
+                        &spec.pacing,
+                        &spec.trigger,
+                    );
+                    neomind_ai_agent::coordinator::quota::roll_quota_day(
+                        &mut stats,
+                        self.clock.now_ms(),
+                        &tz,
+                    );
+                    stats.runs_today >= max as u64
+                });
+            let runnable = !matches!(rt.status, AgentStatus::Paused | AgentStatus::Stopped)
+                && !self.coordinator.state.is_in_flight(id)
+                && !probe_backed_off
+                && !daily_capped
+                && !is_probe_run;
             if runnable {
                 let _ = bus
                     .publish(NeoMindEvent::AgentExecutionStarted {
@@ -917,7 +943,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 fn turn_from_exec_record(
     exec: &AgentExecutionRecord,
 ) -> Option<neomind_ai_agent::ports::ConversationTurn> {
-    if exec.dry_run || matches!(exec.status, ExecutionStatus::Skipped) {
+    if exec.dry_run || exec.is_probe || matches!(exec.status, ExecutionStatus::Skipped) {
         return None;
     }
     let ts_secs = if exec.finished_at >= 1_000_000_000_000 {
@@ -1019,6 +1045,7 @@ fn turn_from_storage_row(
     row: &neomind_storage::agent_store::AgentExecutionRow,
 ) -> Option<neomind_ai_agent::ports::ConversationTurn> {
     if row.dry_run
+        || row.is_probe
         || matches!(
             row.status,
             neomind_storage::agent_store::AgentExecutionStatus::Skipped

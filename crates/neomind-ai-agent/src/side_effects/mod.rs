@@ -363,11 +363,18 @@ impl SideEffectBoundary {
         }
 
         let exec_id = exec.id.clone();
-        let results = futures::future::join_all(claimed_channels.iter().map(|ch| {
-            self.notifier
-                .deliver_with_options(ch, subject, body, &exec_id, bypass_outreach_gate)
-        }))
-        .await;
+        let results =
+            futures::future::join_all(claimed_channels.iter().enumerate().map(|(idx, ch)| {
+                self.notifier.deliver_with_persistence(
+                    ch,
+                    subject,
+                    body,
+                    &exec_id,
+                    bypass_outreach_gate,
+                    idx == 0,
+                )
+            }))
+            .await;
 
         for (ch, res) in claimed_channels.into_iter().zip(results) {
             let state = match res {

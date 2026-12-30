@@ -111,15 +111,27 @@ impl DecisionImage {
 
     /// Parse an RFC 2397 base64 data URL into a `DecisionImage`.
     pub fn from_data_url(url: &str) -> Option<Self> {
-        let rest = url.trim().strip_prefix("data:")?;
+        let trimmed = url.trim();
+        if trimmed.len() < 5 || !trimmed[..5].eq_ignore_ascii_case("data:") {
+            return None;
+        }
+        let rest = &trimmed[5..];
         let (meta, data) = rest.split_once(',')?;
-        let mime_type = meta.strip_suffix(";base64").unwrap_or(meta).trim();
+        let meta_trimmed = meta.trim();
+        if meta_trimmed.len() < 7
+            || !meta_trimmed[meta_trimmed.len() - 7..].eq_ignore_ascii_case(";base64")
+        {
+            return None;
+        }
+        let mime_type = meta_trimmed[..meta_trimmed.len() - 7]
+            .trim()
+            .to_ascii_lowercase();
         if mime_type.is_empty() || data.trim().is_empty() {
             return None;
         }
         Some(Self {
             data: data.trim().to_string(),
-            mime_type: mime_type.to_string(),
+            mime_type,
         })
     }
 }

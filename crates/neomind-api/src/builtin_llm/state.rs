@@ -333,7 +333,7 @@ pub async fn bootstrap(
                     vision: rk.vision,
                     vision_weight: rk.vision_weight,
                     audio: rk.audio,
-                    device_id: rk.device_id,
+                    device_id: rk.device_id.or_else(|| Some("native".to_string())),
                     model_alias: def.display_name.to_string(),
                     thinking: def.default_thinking,
                     mode: None,

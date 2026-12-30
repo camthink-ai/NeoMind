@@ -81,6 +81,13 @@ pub struct DeliveryReport {
     pub suppressed_by_policy: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessagePersistMode {
+    Always,
+    OnlyIfDelivered,
+    Never,
+}
+
 impl MessageManager {
     /// Create a new in-memory message manager (no persistence).
     pub fn new() -> Self {
@@ -461,7 +468,10 @@ impl MessageManager {
             // Deliver first and persist/broadcast `MessageCreated` ONLY when at least one
             // target channel accepted the digest — prevents phantom EventBus broadcasts
             // and transient `GET /api/messages` exposure during channel outages.
-            match self.try_create_message_inner(digest, true).await {
+            match self
+                .try_create_message_inner(digest, MessagePersistMode::OnlyIfDelivered)
+                .await
+            {
                 Ok((msg, report)) => {
                     combined_report.attempted |= report.attempted;
                     combined_report.delivered_any |= report.delivered_any;
@@ -728,13 +738,25 @@ impl MessageManager {
 
     /// Create and send a message, reporting the delivery outcome.
     pub async fn try_create_message(&self, message: Message) -> Result<(Message, DeliveryReport)> {
-        self.try_create_message_inner(message, false).await
+        self.try_create_message_inner(message, MessagePersistMode::Always)
+            .await
+    }
+
+    /// Deliver `message` to its target external channel(s) without persisting an
+    /// additional in-app `Message` row or emitting `MessageCreated` (used for
+    /// secondary channels `1..N` in a multi-channel fan-out where channel `0`
+    /// already persisted the canonical in-app message).
+    pub async fn try_deliver_channel_only(&self, message: Message) -> Result<DeliveryReport> {
+        let (_, report) = self
+            .try_create_message_inner(message, MessagePersistMode::Never)
+            .await?;
+        Ok(report)
     }
 
     async fn try_create_message_inner(
         &self,
         message: Message,
-        persist_only_if_delivered: bool,
+        persist_mode: MessagePersistMode,
     ) -> Result<(Message, DeliveryReport)> {
         let id = message.id.clone();
         let _is_active = message.is_active();
@@ -811,14 +833,16 @@ impl MessageManager {
         };
 
         if is_duplicate {
-            // Still store the message, just don't send to channels
-            self.messages
-                .write()
-                .await
-                .insert(id.clone(), message.clone());
-            if let Some(store) = self.storage.read().await.as_ref() {
-                let stored = Self::message_to_stored(&message);
-                let _ = store.insert_async(stored).await;
+            if persist_mode == MessagePersistMode::Always {
+                // Still store the message, just don't send to channels
+                self.messages
+                    .write()
+                    .await
+                    .insert(id.clone(), message.clone());
+                if let Some(store) = self.storage.read().await.as_ref() {
+                    let stored = Self::message_to_stored(&message);
+                    let _ = store.insert_async(stored).await;
+                }
             }
             return Ok((
                 message,
@@ -832,7 +856,7 @@ impl MessageManager {
         }
 
         let mut message = message;
-        if !persist_only_if_delivered {
+        if persist_mode == MessagePersistMode::Always {
             // Store in memory for all message types (Notification and DataPush)
             self.messages
                 .write()
@@ -854,7 +878,9 @@ impl MessageManager {
         // a genuine alert on the same key is not blocked, and notify UI subscribers.
         if message.status == MessageStatus::FalsePositive {
             self.dedup_cache.write().await.remove(&dedup_key);
-            if let Some(event_bus) = self.event_bus.read().await.as_ref() {
+            if persist_mode != MessagePersistMode::Never
+                && let Some(event_bus) = self.event_bus.read().await.as_ref()
+            {
                 use neomind_core::NeoMindEvent;
                 let _ = event_bus
                     .publish(NeoMindEvent::MessageCreated {
@@ -994,7 +1020,8 @@ impl MessageManager {
                             title: message.title.clone(),
                             summary: message.message.chars().take(160).collect(),
                             target_channels: im_target_names.clone(),
-                            message_id: Some(id.to_string()),
+                            message_id: (persist_mode != MessagePersistMode::Never)
+                                .then(|| id.to_string()),
                         });
                     }
                     // Update tags & exact pending IM channel list in place so concurrent
@@ -1055,7 +1082,9 @@ impl MessageManager {
         {
             // Release dedup key so a later escalation is never blocked by this deferred copy.
             self.dedup_cache.write().await.remove(&dedup_key);
-            if let Some(event_bus) = self.event_bus.read().await.as_ref() {
+            if persist_mode != MessagePersistMode::Never
+                && let Some(event_bus) = self.event_bus.read().await.as_ref()
+            {
                 use neomind_core::NeoMindEvent;
                 let _ = event_bus
                     .publish(NeoMindEvent::MessageCreated {
@@ -1199,21 +1228,27 @@ impl MessageManager {
             );
         }
 
-        if persist_only_if_delivered {
-            if !report.delivered_any {
+        match persist_mode {
+            MessagePersistMode::Never => {
                 return Ok((message, report));
             }
-            self.messages
-                .write()
-                .await
-                .insert(id.clone(), message.clone());
-            if let Some(store) = self.storage.read().await.as_ref() {
-                let stored = Self::message_to_stored(&message);
-                store
-                    .insert_async(stored)
+            MessagePersistMode::OnlyIfDelivered => {
+                if !report.delivered_any {
+                    return Ok((message, report));
+                }
+                self.messages
+                    .write()
                     .await
-                    .map_err(|e| Error::Storage(format!("Failed to persist message: {}", e)))?;
+                    .insert(id.clone(), message.clone());
+                if let Some(store) = self.storage.read().await.as_ref() {
+                    let stored = Self::message_to_stored(&message);
+                    store
+                        .insert_async(stored)
+                        .await
+                        .map_err(|e| Error::Storage(format!("Failed to persist message: {}", e)))?;
+                }
             }
+            MessagePersistMode::Always => {}
         }
 
         // Publish MessageCreated event to EventBus if configured

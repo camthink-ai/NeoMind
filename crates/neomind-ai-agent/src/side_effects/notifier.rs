@@ -90,4 +90,25 @@ impl Notifier {
             .deliver_with_options(channel, subject, body, execution_id, bypass_outreach_gate)
             .await
     }
+
+    pub async fn deliver_with_persistence(
+        &self,
+        channel: &str,
+        subject: &str,
+        body: &str,
+        execution_id: &str,
+        bypass_outreach_gate: bool,
+        persist_in_app: bool,
+    ) -> Result<()> {
+        self.port
+            .deliver_with_persistence(
+                channel,
+                subject,
+                body,
+                execution_id,
+                bypass_outreach_gate,
+                persist_in_app,
+            )
+            .await
+    }
 }

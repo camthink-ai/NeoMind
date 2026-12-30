@@ -208,7 +208,7 @@ pub fn is_structured_sysone_eligible(
 pub fn is_structured_sysone_eligible_with_caller(
     spec: &AgentSpec,
     evidence: &EvidenceReport,
-    _prior_turns: &[ConversationTurn],
+    prior_turns: &[ConversationTurn],
     has_interactive_caller_text: Option<bool>,
 ) -> bool {
     if !matches!(spec.tool_policy, ToolPolicy::Disabled) {
@@ -229,6 +229,11 @@ pub fn is_structured_sysone_eligible_with_caller(
         return false;
     }
     if !spec.output.fields.iter().all(field_is_decision_eligible) {
+        return false;
+    }
+    if !prior_turns.is_empty()
+        && super::patrol_gate::prompt_depends_on_prior_runs(&spec.user_prompt)
+    {
         return false;
     }
     let interactive_caller = has_interactive_caller_text

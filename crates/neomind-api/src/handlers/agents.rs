@@ -1962,8 +1962,14 @@ async fn draft_requires_vision(state: &ServerState, draft: &AgentSpecDraft) -> b
 
 /// When an agent binds a camera/image source, no explicit `llm_backend_id` was
 /// supplied, and the active default backend is text-only, auto-select an
-/// available non-decision-only multimodal VLM backend so vision inspection works
-/// out of the box instead of silently failing on a text-only LLM.
+/// Check vision backend readiness when creating a camera/image agent without
+/// an explicit `llm_backend_id`.
+///
+/// Never mutates `draft.llm_backend_id` (especially never hard-pinning a
+/// `builtin-vlm-*` companion with `supports_tools = false`), because runtime
+/// execution (`HostLlmPort::try_complete` and `SinglePassRunner`) already routes
+/// `llm_backend_id = None` dynamically through System One L0 vision fast-path
+/// or two-stage VLM companion pre-analysis -> tool-capable primary LLM.
 async fn maybe_autoselect_vlm_backend(
     state: &ServerState,
     draft: &mut AgentSpecDraft,
@@ -1977,32 +1983,19 @@ async fn maybe_autoselect_vlm_backend(
     {
         return None;
     }
-    let mut vlm_candidates: Vec<_> = manager
+    let has_vlm = manager
         .list_instances()
-        .into_iter()
-        .filter(|inst| {
-            inst.capabilities.supports_multimodal && !inst.capabilities.is_decision_only()
-        })
-        .collect();
-    if vlm_candidates.is_empty() {
+        .iter()
+        .any(crate::agent_ports::is_usable_vlm_instance);
+    let has_vision_decision =
+        neomind_agent::llm_backends::backends::systemone::resolve_shared_decision_runtime()
+            .is_some_and(|rt| rt.capabilities().supports_vision);
+    if !has_vlm && !has_vision_decision {
         return Some(
             "Agent binds camera/image input, but the active LLM backend does not support multimodal vision and no VLM backend is configured.".to_string(),
         );
     }
-    vlm_candidates.sort_by(|a, b| a.id.cmp(&b.id));
-    let chosen = &vlm_candidates[0];
-    let clean_model = neomind_core::decision::sanitize_decision_model_name(&chosen.model, None);
-    draft.llm_backend_id = Some(chosen.id.clone());
-    tracing::info!(
-        agent_name = %draft.name,
-        vlm_backend_id = %chosen.id,
-        vlm_model = %clean_model,
-        "Auto-selected multimodal VLM backend for camera/vision agent"
-    );
-    Some(format!(
-        "Auto-selected multimodal VLM backend '{}' ({}, model={}) because the active default LLM does not support image input.",
-        chosen.name, chosen.id, clean_model
-    ))
+    None
 }
 
 /// Create a new AI Agent.

@@ -22,6 +22,14 @@ pub fn build_evidence_prompt(user_prompt: &str, evidence: &EvidenceReport) -> St
     build_evidence_prompt_with_media(user_prompt, evidence).0
 }
 
+/// Exact trusted Output Rules footer appended AFTER body truncation so
+/// attacker-controlled telemetry/caller data can never truncate or spoof it.
+pub const OUTPUT_RULES_FOOTER: &str = "\n\n## Output Rules\nWrite the final report or conclusion directly without meta-narration (do not say \"Let me compile the report...\", \"I will now...\", or \"This report has been sent to...\").";
+
+/// Exact trusted Missing suffix line appended after `## Missing\n<keys>`.
+pub const MISSING_SECTION_SUFFIX: &str =
+    "\nFor any conclusion that depends on missing keys, state 依据不足 / insufficient evidence.";
+
 /// Build the user prompt text AND extract multimodal image attachments so raw
 /// base64 payloads never enter the text token stream.
 pub fn build_evidence_prompt_with_media(
@@ -42,23 +50,25 @@ pub fn build_evidence_prompt_with_media(
             parts.push(format_item(item, &mut images, &mut seen_images));
         }
     }
-    if has_user_prompt {
-        parts.push(String::new());
-        parts.push(
-            "## Output Rules\nWrite the final report or conclusion directly without meta-narration (do not say \"Let me compile the report...\", \"I will now...\", or \"This report has been sent to...\").".into(),
-        );
-    }
+    let output_rules_section = if has_user_prompt {
+        OUTPUT_RULES_FOOTER
+    } else {
+        ""
+    };
     let missing_section = if !evidence.missing_keys.is_empty() {
         format!(
-            "\n\n## Missing\n{}\nFor any conclusion that depends on missing keys, state 依据不足 / insufficient evidence.",
-            evidence.missing_keys.join(", ")
+            "\n\n## Missing\n{}{}",
+            evidence.missing_keys.join(", "),
+            MISSING_SECTION_SUFFIX
         )
     } else {
         String::new()
     };
     let joined = parts.join("\n");
-    let body_budget = MAX_TOTAL_PROMPT_CHARS.saturating_sub(missing_section.chars().count());
+    let footer_chars = output_rules_section.chars().count() + missing_section.chars().count();
+    let body_budget = MAX_TOTAL_PROMPT_CHARS.saturating_sub(footer_chars);
     let mut capped = truncate_chars(&joined, body_budget);
+    capped.push_str(output_rules_section);
     capped.push_str(&missing_section);
     (capped, images)
 }

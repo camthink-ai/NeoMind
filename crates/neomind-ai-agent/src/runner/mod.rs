@@ -13,9 +13,9 @@ pub use alert::{
     value_shows_overload,
 };
 pub use prompt_builder::{
-    CALLER_INPUT_HEADER, MemoryContext, build_evidence_prompt, build_evidence_prompt_with_media,
-    has_caller_input_marker, prompt_with_caller_input, prompt_with_memory_context,
-    prompt_with_operator_notes,
+    CALLER_INPUT_HEADER, MISSING_SECTION_SUFFIX, MemoryContext, OUTPUT_RULES_FOOTER,
+    build_evidence_prompt, build_evidence_prompt_with_media, has_caller_input_marker,
+    prompt_with_caller_input, prompt_with_memory_context, prompt_with_operator_notes,
 };
 pub use single_pass::{LOCAL_BRIEF_BACKEND, SinglePassRunner};
 pub use structured::{

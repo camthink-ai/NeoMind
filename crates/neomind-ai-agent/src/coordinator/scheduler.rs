@@ -110,13 +110,15 @@ impl AgentScheduler {
                 continue;
             }
             let fire_key = format!("{}:{}", spec.id, spec.config_version);
+            let probe_key = format!("probe:{fire_key}");
             let due = if is_recovery_probe {
-                // Guard against 1/sec spin if the agent is daily-limit-throttled while in Error.
+                // Track probe cadence under a separate key so recovering Error -> Active
+                // never suppresses the real scheduled Cron/Interval cycle.
                 let last_probe = self
                     .last_fired
                     .lock()
                     .expect("last_fired")
-                    .get(&fire_key)
+                    .get(&probe_key)
                     .copied()
                     .unwrap_or(0);
                 now.saturating_sub(last_probe) >= 60_000
@@ -136,7 +138,14 @@ impl AgentScheduler {
             }
             {
                 let mut g = self.last_fired.lock().expect("last_fired");
-                g.insert(fire_key, now);
+                g.insert(
+                    if is_recovery_probe {
+                        probe_key
+                    } else {
+                        fire_key
+                    },
+                    now,
+                );
             }
             let id = spec.id.clone();
             let submit = self.submit.clone();

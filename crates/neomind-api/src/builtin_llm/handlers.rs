@@ -1261,6 +1261,16 @@ pub async fn import_local_handler(
     Json(req): Json<serde_json::Value>,
 ) -> HandlerResult<serde_json::Value> {
     require_admin(user.as_deref())?;
+    if super::runtime_manager::upgrade_active() {
+        return Err(ErrorResponse::conflict(
+            "cannot import a model while a runtime upgrade is in progress",
+        ));
+    }
+    if model_download_active() {
+        return Err(ErrorResponse::conflict(
+            "cannot import a model while a model download is in progress",
+        ));
+    }
     let path = req
         .get("path")
         .and_then(|v| v.as_str())
@@ -1439,12 +1449,6 @@ async fn import_rknn3_from_dir(
             "imported model id '{id}' collides with a built-in model — pass explicit 'id'"
         )));
     }
-    let ctx = req
-        .get("ctx")
-        .and_then(|v| v.as_u64())
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|&c| (1024..=1_048_576).contains(&c))
-        .unwrap_or(65_536);
     let link = req.get("link").and_then(|v| v.as_bool()).unwrap_or(true);
     let role = req
         .get("role")
@@ -1455,12 +1459,29 @@ async fn import_rknn3_from_dir(
     let is_vlm_companion = role.as_deref() == Some("vlm");
     let is_decision_companion = role.as_deref() == Some("decision");
     let is_any_companion = is_vlm_companion || is_decision_companion;
+    let default_ctx_for_role = if is_decision_companion {
+        4_096
+    } else if is_vlm_companion {
+        8_192
+    } else {
+        65_536
+    };
+    let ctx = req
+        .get("ctx")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&c| (1024..=1_048_576).contains(&c))
+        .unwrap_or(default_ctx_for_role);
     let device_id = req
         .get("device_id")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    // Default omitted `device_id` to `"native"` and persist it in BOTH manifest and
+    // catalog so host-RAM OOM guards (`rknn3_companion_need_mb`) and native launch flags
+    // (`--device-id native`) never misclassify native RK3572 imports as PCIe RK1828 cards.
+    let normalized_device_id = device_id.unwrap_or_else(|| "native".to_string());
     let default_thinking = req
         .get("thinking")
         .and_then(|v| v.as_bool())
@@ -1525,11 +1546,9 @@ async fn import_rknn3_from_dir(
         format: MODEL_FORMAT_RKNN3.to_string(),
         mmproj: None,
         files: Some(pkg_files.clone()),
-        device_id: device_id.clone(),
+        device_id: Some(normalized_device_id.clone()),
     };
-    // Default omitted `device_id` to `"native"` matching `spawn_decision_companion_server`
-    // so catalog hardware tags, `min_ram_mb`, and launch flags stay consistent.
-    let effective_device_id = device_id.as_deref().or(Some("native"));
+    let effective_device_id = Some(normalized_device_id.as_str());
     let cat_snap = super::catalog::CatalogModel {
         id: id.clone(),
         display_name: display_name.clone(),
@@ -1585,7 +1604,7 @@ async fn import_rknn3_from_dir(
         mmproj: None,
         role: role.clone(),
         files: Some(pkg_files),
-        device_id: device_id.clone(),
+        device_id: Some(normalized_device_id),
     };
     if let Err(e) = save_catalog_metadata(&mdir, &cat_snap)
         .map_err(anyhow::Error::from)
@@ -1733,7 +1752,7 @@ async fn import_rknn3_from_dir(
         "format": MODEL_FORMAT_RKNN3,
         "role": role,
         "vision": has_vision,
-        "device_id": device_id,
+        "device_id": manifest.device_id,
         "port": if is_decision_companion {
             cfg.decision_port
         } else if is_vlm_companion {
@@ -1769,6 +1788,16 @@ pub async fn upload_model_handler(
     mut multipart: axum::extract::Multipart,
 ) -> HandlerResult<serde_json::Value> {
     require_admin(user.as_deref())?;
+    if super::runtime_manager::upgrade_active() {
+        return Err(ErrorResponse::conflict(
+            "cannot upload a model while a runtime upgrade is in progress",
+        ));
+    }
+    if model_download_active() {
+        return Err(ErrorResponse::conflict(
+            "cannot upload a model while a model download is in progress",
+        ));
+    }
     // Data dir for the temp upload (same tree the import moves/copies into).
     let uploads_dir = std::path::Path::new(&state.data_dir)
         .join("models")
@@ -2893,6 +2922,7 @@ pub async fn download_handler(
         .map_err(ErrorResponse::bad_request)?;
     }
     if on_disk {
+        let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
         // Companion on-disk = "make sure it runs", never a main-model
         // switch: the active-model pointer and the main port are untouched.
         if is_vlm || is_decision {
@@ -3275,6 +3305,10 @@ async fn run_builtin_download(
                 write_active_model(&mdir, model_id);
             }
 
+            // Hold ENGINE_CHANGE_LOCK across the port-stop + fresh-spawn bring-up so
+            // the 30s builtin LLM watchdog cannot double-spawn the same port/GPU/NPU.
+            let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
+
             // If a server is still running the PREVIOUS model (its files were
             // just removed above), it owns the port — a fresh spawn would die
             // on bind while health-checks pass against the stale server
@@ -3285,8 +3319,7 @@ async fn run_builtin_download(
                     port = cfg.port,
                     "builtin llm: stopping previous-model server before spawn"
                 );
-                kill_process_on_port(cfg.port);
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                stop_single_port(cfg.port).await;
             }
 
             // Model is on disk — release DL_ACTIVE so the status endpoint stops
@@ -3479,7 +3512,7 @@ async fn spawn_builtin_server(
                     vision: rk.vision,
                     vision_weight: rk.vision_weight,
                     audio: rk.audio,
-                    device_id: rk.device_id,
+                    device_id: rk.device_id.or_else(|| Some("native".to_string())),
                     model_alias: installed.display_name.clone(),
                     thinking: installed.default_thinking,
                     mode: None,
@@ -3667,7 +3700,7 @@ async fn spawn_companion_server(
     const COMPANION_HEADROOM_MB: u64 = 768;
     let need_mb = if installed.manifest.is_rknn3() {
         rknn3_companion_need_mb(
-            installed.manifest.device_id.as_deref(),
+            installed.manifest.device_id.as_deref().or(Some("native")),
             installed.min_ram_mb,
             1024,
         )
@@ -4595,6 +4628,17 @@ pub async fn delete_model_handler(
     Query(params): Query<HashMap<String, String>>,
 ) -> HandlerResult<serde_json::Value> {
     require_admin(user.as_deref())?;
+    if super::runtime_manager::upgrade_active() {
+        return Err(ErrorResponse::conflict(
+            "cannot delete a model while a runtime upgrade is in progress",
+        ));
+    }
+    if model_download_active() {
+        return Err(ErrorResponse::conflict(
+            "cannot delete a model while a model download is in progress",
+        ));
+    }
+    let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
     let cfg = BuiltinConfig::from_env();
     let mdir = models_dir(&state.data_dir);
 
@@ -4628,8 +4672,7 @@ pub async fn delete_model_handler(
                 port = cfg.vlm_port,
                 "builtin llm: stopping vision companion for delete"
             );
-            kill_process_on_port(cfg.vlm_port);
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            stop_single_port(cfg.vlm_port).await;
         }
         if let Ok(manager) = get_instance_manager() {
             let id = companion_instance_id(&model_id);
@@ -4711,8 +4754,7 @@ pub async fn delete_model_handler(
                 port = cfg.port,
                 "builtin llm: stopping server for active model delete"
             );
-            kill_process_on_port(cfg.port);
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            stop_single_port(cfg.port).await;
         }
 
         // Drop the manager instance so state stays consistent (a stale builtin
