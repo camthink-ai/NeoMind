@@ -1208,7 +1208,19 @@
       "targetDevicePlaceholder": "Select target device",
       "targetMetricPlaceholder": "Metric name (default: field)",
       "targetMetricDefaultPlaceholder": "Default: {{field}}",
-      "targetUnitPlaceholder": "Unit"
+      "targetUnitPlaceholder": "Unit",
+      "fieldType": "Field type",
+      "typeAuto": "Auto",
+      "typeBoolean": "Boolean",
+      "typeEnum": "Enum",
+      "typeScore": "Score rubric",
+      "typeBoundedInt": "Bounded int",
+      "typeNumber": "Number",
+      "typeText": "Text",
+      "enumValuesPlaceholder": "Comma-separated values, e.g. normal, warning, critical",
+      "scoreLevelsPlaceholder": "Comma-separated levels (low to high), e.g. 1: normal, 2: minor, 3: severe",
+      "rangeMin": "Min",
+      "rangeMax": "Max"
     },
     "flow": {
       "stepWhat": "1. Mission & Data Sources",

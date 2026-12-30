@@ -3169,6 +3169,11 @@ impl LlmCompleteCapabilityProvider {
         })?;
 
         let runtime_model = runtime.model_name().to_string();
+        if !dec_req.images.is_empty() && !runtime.capabilities().supports_vision {
+            return Err(CapabilityError::InvalidParameters(
+                "Decision model does not support image inputs".to_string(),
+            ));
+        }
         tracing::info!(
             backend_id = ?backend_id,
             timeout_secs,

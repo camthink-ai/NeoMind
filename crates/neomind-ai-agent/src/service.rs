@@ -784,6 +784,43 @@ fn validate_spec(spec: &AgentSpec) -> Result<()> {
 
 fn validate_output_contract(output: &crate::model::OutputContract) -> Result<()> {
     for field in &output.fields {
+        match &field.field_type {
+            Some(crate::model::OutputFieldType::Enum(values)) => {
+                let distinct: std::collections::HashSet<&str> = values
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if distinct.len() < 2 {
+                    return Err(AgentError::InvalidConfig(format!(
+                        "output field '{}' with type 'enum' requires at least 2 distinct non-empty values",
+                        field.name
+                    )));
+                }
+            }
+            Some(crate::model::OutputFieldType::Score(levels)) => {
+                let distinct: std::collections::HashSet<&str> = levels
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if distinct.len() < 2 {
+                    return Err(AgentError::InvalidConfig(format!(
+                        "output field '{}' with type 'score' requires at least 2 distinct non-empty rubric levels",
+                        field.name
+                    )));
+                }
+            }
+            Some(crate::model::OutputFieldType::BoundedInt([lo, hi])) => {
+                if lo >= hi {
+                    return Err(AgentError::InvalidConfig(format!(
+                        "output field '{}' with type 'bounded_int' requires min < max (got [{lo}, {hi}])",
+                        field.name
+                    )));
+                }
+            }
+            _ => {}
+        }
         for wt in &field.write_targets {
             if let crate::model::DeviceTargetRef::Device { device_id } = &wt.target
                 && device_id.trim().is_empty()
@@ -1630,5 +1667,59 @@ mod tests {
         assert_eq!(rt.stats.failed_runs, 0);
         assert_eq!(rt.stats.consecutive_failures, 0);
         assert_eq!(rt.stats.runs_today, 0);
+    }
+
+    #[test]
+    fn validate_output_contract_rejects_invalid_score_enum_and_bounded_int() {
+        use crate::model::{OutputContract, OutputField, OutputFieldType};
+
+        let ok_contract = OutputContract {
+            publish: true,
+            fields: vec![
+                OutputField {
+                    name: "risk".into(),
+                    depends_on: vec![],
+                    description: None,
+                    field_type: Some(OutputFieldType::Score(vec![
+                        "1: normal".into(),
+                        "2: minor".into(),
+                        "3: severe".into(),
+                    ])),
+                    write_targets: vec![],
+                },
+                OutputField {
+                    name: "count".into(),
+                    depends_on: vec![],
+                    description: None,
+                    field_type: Some(OutputFieldType::BoundedInt([0, 20])),
+                    write_targets: vec![],
+                },
+            ],
+        };
+        validate_output_contract(&ok_contract).expect("valid score and bounded_int must pass");
+
+        let bad_score = OutputContract {
+            publish: true,
+            fields: vec![OutputField {
+                name: "risk".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::Score(vec!["only_one".into()])),
+                write_targets: vec![],
+            }],
+        };
+        assert!(validate_output_contract(&bad_score).is_err());
+
+        let bad_bounds = OutputContract {
+            publish: true,
+            fields: vec![OutputField {
+                name: "count".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::BoundedInt([10, 10])),
+                write_targets: vec![],
+            }],
+        };
+        assert!(validate_output_contract(&bad_bounds).is_err());
     }
 }

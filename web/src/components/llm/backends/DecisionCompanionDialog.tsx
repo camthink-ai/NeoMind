@@ -33,6 +33,7 @@ const SYSONE_PILLAR_META: ReadonlyArray<SysOnePillarMeta> = [
   { key: 'confirm_intent', labelKey: 'plugins:llm.pillarConfirmIntent', minThreshold: 0.7, maxThreshold: 0.99 },
   { key: 'im_agent_routing', labelKey: 'plugins:llm.pillarImAgentRouting', minThreshold: 0.3, maxThreshold: 0.95 },
   { key: 'im_outreach_gate', labelKey: 'plugins:llm.pillarImOutreachGate', minThreshold: 0.35, maxThreshold: 0.95 },
+  { key: 'vision_fastpath', labelKey: 'plugins:llm.pillarVisionFastpath', minThreshold: 0.1, maxThreshold: 0.95 },
 ]
 
 const PILLAR_BOUNDS_BY_KEY: Record<string, { min: number; max: number }> = Object.fromEntries(
@@ -700,10 +701,25 @@ export function DecisionCompanionDialog({
                 const calls = pStats?.calls ?? 0
                 const applied = pStats?.applied ?? 0
                 const pillarControlsDisabled = busy || globalDisabled
+                const runtimeSupportsVision =
+                  stats?.runtime?.supports_vision ??
+                  (externalDecisionInstance ? externalSupportsVision : builtinSupportsVision)
+                const visionUnavailable = key === 'vision_fastpath' && runtimeSupportsVision === false
                 return (
                   <div key={key} className="space-y-1 py-0.5">
                     <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                      <span className="min-w-0 truncate text-foreground">{t(labelKey)}</span>
+                      <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+                        <span className="truncate">{t(labelKey)}</span>
+                        {visionUnavailable && (
+                          <span
+                            data-testid="pillar-vision-unsupported-vision_fastpath"
+                            title={t('plugins:llm.pillarRequiresVisionHint')}
+                            className="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-nano text-muted-foreground"
+                          >
+                            {t('plugins:llm.pillarRequiresVision')}
+                          </span>
+                        )}
+                      </span>
                       <div className="flex shrink-0 items-center gap-2 font-mono text-mini tabular-nums">
                         {pCfg?.mode &&
                           (typeof api.updateSystemOnePolicy === 'function' ? (

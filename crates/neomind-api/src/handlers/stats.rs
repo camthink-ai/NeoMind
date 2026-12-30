@@ -372,6 +372,7 @@ async fn build_systemone_stats_payload(state: &ServerState) -> serde_json::Value
     let im_routing_cfg =
         neomind_messages::im_bridge::sysone_agent_router::ImAgentRoutingConfig::from_env();
     let im_outreach_cfg = neomind_messages::im_outreach_sysone::ImOutreachConfig::from_env();
+    let vision_fastpath_cfg = neomind_agent::toolkit::VisionFastpathConfig::from_env();
 
     let pillars_config = json!({
         "alert_triage": {
@@ -423,6 +424,11 @@ async fn build_systemone_stats_payload(state: &ServerState) -> serde_json::Value
             "mode": im_outreach_cfg.mode.as_str(),
             "threshold": round_threshold_f32(im_outreach_cfg.threshold),
             "timeout_ms": im_outreach_cfg.timeout_ms,
+        },
+        "vision_fastpath": {
+            "mode": vision_fastpath_cfg.mode.as_str(),
+            "threshold": round_threshold_f32(vision_fastpath_cfg.threshold),
+            "timeout_ms": vision_fastpath_cfg.timeout_ms,
         },
     });
 
@@ -1314,6 +1320,7 @@ mod s1_3_system_stats_tests {
             "confirm_intent",
             "im_agent_routing",
             "im_outreach_gate",
+            "vision_fastpath",
         ] {
             assert!(
                 pcfg.get(key).is_some(),

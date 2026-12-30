@@ -105,15 +105,20 @@ pub struct DeviceMetricTarget {
 /// Optional value type constraint for [`OutputField`].
 ///
 /// Mirrors `neomind_storage::OperatorFieldType` (`{"type":"boolean"}`,
-/// `{"type":"enum","values":[...]}`, `{"type":"number"}`, `{"type":"text"}`)
+/// `{"type":"enum","values":[...]}`, `{"type":"number"}`, `{"type":"text"}`,
+/// `{"type":"score","values":[...]}`, `{"type":"bounded_int","values":[min,max]}`)
 /// so specs round-trip losslessly across REST, CLI, and storage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", tag = "type", content = "values")]
+#[serde(rename_all = "snake_case", tag = "type", content = "values")]
 pub enum OutputFieldType {
     Number,
     Text,
     Boolean,
     Enum(Vec<String>),
+    /// Ordered rubric levels (lowest first) for System One `score` fast-path.
+    Score(Vec<String>),
+    /// Constrained integer `[min, max]` (`step = 1`, `max - min <= 127` for System One `number`).
+    BoundedInt([i64; 2]),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

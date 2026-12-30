@@ -399,9 +399,10 @@ impl RuleEngine {
             if let RuleTrigger::DataChange { sources } = &rule.trigger {
                 for source in sources {
                     let key = source.storage_key();
-                    idx.entry(key)
-                        .or_insert_with(Vec::new)
-                        .push(rule.id.clone());
+                    let entry = idx.entry(key).or_insert_with(Vec::new);
+                    if !entry.contains(&rule.id) {
+                        entry.push(rule.id.clone());
+                    }
                 }
             }
         }

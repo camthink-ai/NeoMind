@@ -1521,8 +1521,62 @@ fn parse_output_schema_arg(schema_json: &str) -> Result<(Vec<serde_json::Value>,
                         }
                         Some(json!({ "type": "enum", "values": deduped }))
                     }
+                    "score" => {
+                        let raw_vals: Vec<String> = f
+                            .get("values")
+                            .or_else(|| f.get("levels"))
+                            .or_else(|| f.get("options"))
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                                    .filter(|s| !s.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let mut deduped = Vec::with_capacity(raw_vals.len());
+                        let mut seen = std::collections::HashSet::new();
+                        for v in raw_vals {
+                            if seen.insert(v.clone()) {
+                                deduped.push(v);
+                            }
+                        }
+                        if deduped.len() < 2 {
+                            anyhow::bail!(
+                                "--output-schema field '{name}' with type='score' requires at least 2 distinct non-empty rubric levels in `values` (or `levels`)"
+                            );
+                        }
+                        Some(json!({ "type": "score", "values": deduped }))
+                    }
+                    "bounded_int" | "bounded-int" | "int_range" => {
+                        let bounds = f
+                            .get("values")
+                            .or_else(|| f.get("range"))
+                            .and_then(|v| v.as_array())
+                            .and_then(|arr| {
+                                if arr.len() == 2 {
+                                    Some((arr[0].as_i64()?, arr[1].as_i64()?))
+                                } else {
+                                    None
+                                }
+                            })
+                            .or_else(|| {
+                                Some((f.get("min")?.as_i64()?, f.get("max")?.as_i64()?))
+                            });
+                        let Some((lo, hi)) = bounds else {
+                            anyhow::bail!(
+                                "--output-schema field '{name}' with type='bounded_int' requires integer bounds in `values: [min, max]` (or `range` / `min`+`max`)"
+                            );
+                        };
+                        if lo >= hi {
+                            anyhow::bail!(
+                                "--output-schema field '{name}' with type='bounded_int' requires min < max (got [{lo}, {hi}])"
+                            );
+                        }
+                        Some(json!({ "type": "bounded_int", "values": [lo, hi] }))
+                    }
                     other => anyhow::bail!(
-                        "--output-schema field '{name}' has unsupported type '{other}'. Expected boolean, number, text, or enum"
+                        "--output-schema field '{name}' has unsupported type '{other}'. Expected boolean, number, text, enum, score, or bounded_int"
                     ),
                 }
             } else {
@@ -2908,6 +2962,39 @@ mod tests {
         .expect("array schema with write_targets");
         assert_eq!(fields.len(), 2);
         assert!(fields[1]["write_targets"].is_array());
+    }
+
+    #[test]
+    fn output_schema_supports_score_and_bounded_int_shorthand() {
+        let (fields, _) = parse_output_schema_arg(
+            r#"[
+                {"name":"risk","type":"score","levels":["1: safe","2: minor","3: severe"]},
+                {"name":"workers","type":"bounded_int","range":[0,20]},
+                {"name":"vehicles","type":"bounded_int","min":0,"max":10}
+            ]"#,
+        )
+        .expect("score and bounded_int shorthands must parse");
+        assert_eq!(fields.len(), 3);
+        assert_eq!(
+            fields[0]["field_type"],
+            json!({"type":"score","values":["1: safe","2: minor","3: severe"]})
+        );
+        assert_eq!(
+            fields[1]["field_type"],
+            json!({"type":"bounded_int","values":[0,20]})
+        );
+        assert_eq!(
+            fields[2]["field_type"],
+            json!({"type":"bounded_int","values":[0,10]})
+        );
+
+        let err_score = parse_output_schema_arg(r#"[{"name":"risk","type":"score","values":["only_one"]}]"#)
+            .expect_err("score with <2 levels must error");
+        assert!(err_score.to_string().contains("at least 2"), "{err_score}");
+
+        let err_bounds = parse_output_schema_arg(r#"[{"name":"workers","type":"bounded_int","values":[10,5]}]"#)
+            .expect_err("bounded_int with min >= max must error");
+        assert!(err_bounds.to_string().contains("min < max"), "{err_bounds}");
     }
 
     #[test]
