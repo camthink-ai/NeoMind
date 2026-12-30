@@ -469,6 +469,17 @@ pub fn format_album_prompt_block(
     album: &[SessionImageEntry],
     max_context: Option<usize>,
 ) -> Option<String> {
+    format_album_prompt_block_for_model(album, max_context, false)
+}
+
+/// Model-aware session album block: for multimodal primaries, explicitly tells
+/// the model that current-turn pixels are already visible inline so it answers
+/// visual QA directly without redundantly calling `vision(prompt=...)`.
+pub fn format_album_prompt_block_for_model(
+    album: &[SessionImageEntry],
+    max_context: Option<usize>,
+    supports_multimodal: bool,
+) -> Option<String> {
     if album.is_empty() {
         return None;
     }
@@ -485,10 +496,23 @@ pub fn format_album_prompt_block(
         }
         window.insert(0, orig);
     }
-    let mut out = String::from(
-        "## Session images (durable refs — pass these paths to vision / OCR / image_edit)\n\
-         Pixels may be omitted on text-only models; paths remain valid. Do not invent absolute HTTP URLs. In shell, /api/images/<path> maps to $NEOMIND_IMAGES_DIR/<path>. For a NEW edit/annotation or redoing from scratch, start from an [ORIGINAL] image rather than stacking onto an [EDITED] output.\n",
-    );
+    let is_light_window = max_context.is_some_and(|m| m <= 16_384);
+    let mut out = if supports_multimodal && !is_light_window {
+        String::from(
+            "## Session images (durable refs for locate / annotate / image_edit / older images)\n\
+             Current-turn image pixels are already visible to you inline — answer visual questions directly WITHOUT calling `vision(prompt=...)`. To box or locate objects, NEVER guess coordinates for `image_edit` — call `vision(image=..., locate=\"<object>\", annotate=true)` in one step (or `vision(image=..., locate=\"<object>\")` first for exact pixel `boxes` before `image_edit` crop). Pass these `/api/images/…` paths for locate/annotate/image_edit or older images whose pixels are omitted. Do not invent absolute HTTP URLs. In shell, /api/images/<path> maps to $NEOMIND_IMAGES_DIR/<path>. For a NEW edit/annotation or redoing from scratch, start from an [ORIGINAL] image rather than stacking onto an [EDITED] output.\n",
+        )
+    } else if supports_multimodal {
+        String::from(
+            "## Session images (durable refs for image_edit / older images)\n\
+             Current-turn image pixels are already visible to you inline — answer visual questions directly. Pass these `/api/images/…` paths for `image_edit` or older images whose pixels are omitted. Do not invent absolute HTTP URLs. In shell, /api/images/<path> maps to $NEOMIND_IMAGES_DIR/<path>. For a NEW edit/annotation or redoing from scratch, start from an [ORIGINAL] image rather than stacking onto an [EDITED] output.\n",
+        )
+    } else {
+        String::from(
+            "## Session images (durable refs — pass these paths to vision / OCR / image_edit)\n\
+             Pixels may be omitted on text-only models; paths remain valid. Do not invent absolute HTTP URLs. In shell, /api/images/<path> maps to $NEOMIND_IMAGES_DIR/<path>. For a NEW edit/annotation or redoing from scratch, start from an [ORIGINAL] image rather than stacking onto an [EDITED] output.\n",
+        )
+    };
     if omitted > 0 {
         out.push_str(&format!(
             "({omitted} earlier image(s) omitted from this block; prefer [ORIGINAL] entries for new edits.)\n"
@@ -855,5 +879,23 @@ mod tests {
                 .find(|e| e.path == "/api/images/plain-ref.jpg")
                 .is_none_or(|e| !e.is_edited)
         );
+    }
+
+    #[test]
+    fn multimodal_album_block_tells_primary_to_answer_directly_without_vision_tool() {
+        let history = vec![msg_with(
+            "/api/images/chat-cat.jpg",
+            None,
+            "图里是什么动物？",
+        )];
+        let album = build_session_album(&history);
+        let mm =
+            format_album_prompt_block_for_model(&album, Some(65_536), true).expect("album block");
+        assert!(mm.contains("WITHOUT calling `vision(prompt=...)`"));
+        assert!(!mm.contains("Pixels may be omitted on text-only models"));
+
+        let text_only =
+            format_album_prompt_block_for_model(&album, Some(65_536), false).expect("album block");
+        assert!(text_only.contains("Pixels may be omitted on text-only models"));
     }
 }

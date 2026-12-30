@@ -1200,11 +1200,17 @@ impl LlmInterface {
                 if msgs[idx].role == neomind_core::MessageRole::User {
                     let text = Self::message_text_without_image_markers(&msgs[idx].content);
                     let trimmed = text.trim();
-                    if !trimmed.is_empty() && !trimmed.starts_with("[Turn Context]") {
-                        if crate::agent::text_prefers_chinese(trimmed) {
-                            session_prefers_chinese = true;
+                    if !trimmed.starts_with("[Turn Context]") {
+                        if trimmed.is_empty() {
+                            // New user turn with image-only attachment: clear prior turn's goal
+                            // so Turn 1's unrelated request never bleeds onto Turn 2 tool results.
+                            current_user_goal = None;
+                        } else {
+                            if crate::agent::text_prefers_chinese(trimmed) {
+                                session_prefers_chinese = true;
+                            }
+                            current_user_goal = Some(trimmed.to_string());
                         }
-                        current_user_goal = Some(trimmed.to_string());
                     }
                 }
                 continue;
@@ -2623,9 +2629,10 @@ impl LlmInterface {
         use crate::prompts::PromptBuilder;
 
         let supports_vision = self.any_vlm_available().await;
-        let cache_key = format!("base_prompt_v:{}", supports_vision);
+        let native_vision = self.supports_multimodal().await;
+        let cache_key = format!("base_prompt_v:{}:nv:{}", supports_vision, native_vision);
 
-        // Check cache first — key includes vision flag to invalidate on VLM/model change
+        // Check cache first — key includes vision flags to invalidate on VLM/model change
         {
             let cache_read = self.system_prompt_cache.read().await;
             if let Some((cached_key, cached)) = cache_read.as_ref()
@@ -2639,6 +2646,7 @@ impl LlmInterface {
         let base_prompt = PromptBuilder::new()
             .with_thinking(true)
             .with_vision(supports_vision)
+            .with_native_vision(native_vision)
             .build_system_prompt();
 
         let prompt = base_prompt;

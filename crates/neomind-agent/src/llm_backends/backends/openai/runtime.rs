@@ -123,9 +123,29 @@ fn is_openai_completion_tokens_model(model: &str) -> bool {
 /// output rules (every object node declares `additionalProperties: false` and
 /// lists every property key in `required`).
 fn schema_supports_openai_strict(schema: &serde_json::Value) -> bool {
+    // OpenAI Structured Outputs strict mode requires the root schema to be an
+    // object with `properties` and `additionalProperties: false`.
+    let Some(root) = schema.as_object() else {
+        return false;
+    };
+    let root_is_object = root.get("type").and_then(|v| v.as_str()) == Some("object")
+        && root.get("properties").and_then(|v| v.as_object()).is_some();
+    if !root_is_object {
+        return false;
+    }
+    schema_node_supports_openai_strict(schema)
+}
+
+fn schema_node_supports_openai_strict(schema: &serde_json::Value) -> bool {
     let Some(obj) = schema.as_object() else {
         return true;
     };
+
+    // OpenAI strict mode does not support `oneOf`, `not`, or `patternProperties`.
+    if obj.contains_key("oneOf") || obj.contains_key("not") || obj.contains_key("patternProperties")
+    {
+        return false;
+    }
 
     let is_object = obj.get("type").and_then(|v| v.as_str()) == Some("object")
         || obj
@@ -138,36 +158,37 @@ fn schema_supports_openai_strict(schema: &serde_json::Value) -> bool {
         if obj.get("additionalProperties") != Some(&serde_json::Value::Bool(false)) {
             return false;
         }
-        if let Some(props) = obj.get("properties").and_then(|v| v.as_object()) {
-            let required = obj.get("required").and_then(|v| v.as_array());
-            for key in props.keys() {
-                let is_req = required
-                    .is_some_and(|arr| arr.iter().any(|r| r.as_str() == Some(key.as_str())));
-                if !is_req {
-                    return false;
-                }
-            }
-            if !props.values().all(schema_supports_openai_strict) {
+        let Some(props) = obj.get("properties").and_then(|v| v.as_object()) else {
+            return false;
+        };
+        let required = obj.get("required").and_then(|v| v.as_array());
+        for key in props.keys() {
+            let is_req =
+                required.is_some_and(|arr| arr.iter().any(|r| r.as_str() == Some(key.as_str())));
+            if !is_req {
                 return false;
             }
+        }
+        if !props.values().all(schema_node_supports_openai_strict) {
+            return false;
         }
     }
 
     if let Some(items) = obj.get("items") {
         if items.is_array() {
             if let Some(arr) = items.as_array()
-                && !arr.iter().all(schema_supports_openai_strict)
+                && !arr.iter().all(schema_node_supports_openai_strict)
             {
                 return false;
             }
-        } else if !schema_supports_openai_strict(items) {
+        } else if !schema_node_supports_openai_strict(items) {
             return false;
         }
     }
 
-    for key in ["anyOf", "oneOf", "allOf"] {
+    for key in ["anyOf", "allOf"] {
         if let Some(arr) = obj.get(key).and_then(|v| v.as_array())
-            && !arr.iter().all(schema_supports_openai_strict)
+            && !arr.iter().all(schema_node_supports_openai_strict)
         {
             return false;
         }
@@ -175,7 +196,7 @@ fn schema_supports_openai_strict(schema: &serde_json::Value) -> bool {
 
     for key in ["$defs", "definitions"] {
         if let Some(defs) = obj.get(key).and_then(|v| v.as_object())
-            && !defs.values().all(schema_supports_openai_strict)
+            && !defs.values().all(schema_node_supports_openai_strict)
         {
             return false;
         }
@@ -852,6 +873,7 @@ impl CloudRuntime {
             None
         };
 
+        let mut messages = messages;
         let response_format = if has_tools {
             None
         } else if let Some(ref schema) = input.params.json_schema {
@@ -859,6 +881,17 @@ impl CloudRuntime {
                 self.param_provider(),
                 CloudProvider::DeepSeek | CloudProvider::MiniMax | CloudProvider::GLM
             ) {
+                // Providers without native `json_schema` downgrade to `json_object`, which
+                // requires the word "json" in messages and needs the schema text in context.
+                let schema_str = serde_json::to_string(schema).unwrap_or_default();
+                let hint = format!(
+                    "Respond only with a valid JSON object matching this JSON Schema: {schema_str}"
+                );
+                if let Some(sys) = messages.iter_mut().find(|m| m.role == MessageRole::System) {
+                    sys.content = Content::text(format!("{}\n\n{hint}", sys.content.as_text()));
+                } else {
+                    messages.insert(0, Message::system(hint));
+                }
                 Some(serde_json::json!({ "type": "json_object" }))
             } else {
                 Some(serde_json::json!({
@@ -871,6 +904,17 @@ impl CloudRuntime {
                 }))
             }
         } else if input.params.json_mode == Some(true) {
+            let mentions_json = messages
+                .iter()
+                .any(|m| m.content.as_text().to_ascii_lowercase().contains("json"));
+            if !mentions_json {
+                let hint = "Respond with valid JSON.";
+                if let Some(sys) = messages.iter_mut().find(|m| m.role == MessageRole::System) {
+                    sys.content = Content::text(format!("{}\n\n{hint}", sys.content.as_text()));
+                } else {
+                    messages.insert(0, Message::system(hint));
+                }
+            }
             Some(serde_json::json!({ "type": "json_object" }))
         } else {
             None
@@ -1964,5 +2008,77 @@ impl CloudRuntime {
         });
 
         Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
+    }
+}
+
+#[cfg(test)]
+mod strict_schema_tests {
+    use super::*;
+    use neomind_core::GenerationParams;
+
+    #[test]
+    fn schema_supports_openai_strict_rejects_non_object_root_and_oneof() {
+        let valid = serde_json::json!({
+            "type": "object",
+            "properties": { "status": { "type": "string" } },
+            "required": ["status"],
+            "additionalProperties": false
+        });
+        assert!(schema_supports_openai_strict(&valid));
+
+        let non_object_root = serde_json::json!({
+            "type": "array",
+            "items": { "type": "string" }
+        });
+        assert!(!schema_supports_openai_strict(&non_object_root));
+
+        let with_oneof = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "val": { "oneOf": [{"type": "string"}, {"type": "number"}] }
+            },
+            "required": ["val"],
+            "additionalProperties": false
+        });
+        assert!(!schema_supports_openai_strict(&with_oneof));
+
+        let object_without_props = serde_json::json!({
+            "type": "object",
+            "additionalProperties": false
+        });
+        assert!(!schema_supports_openai_strict(&object_without_props));
+    }
+
+    #[test]
+    fn deepseek_json_schema_downgrade_injects_schema_and_json_word_into_messages() {
+        let cfg = CloudConfig::deepseek("test-key").with_model("deepseek-chat");
+        let rt = CloudRuntime::new(cfg).expect("deepseek runtime");
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "label": { "type": "string" } },
+            "required": ["label"],
+            "additionalProperties": false
+        });
+        let input = LlmInput {
+            messages: vec![Message::user("Classify the scene")],
+            params: GenerationParams {
+                json_schema: Some(schema),
+                ..Default::default()
+            },
+            model: None,
+            stream: false,
+            tools: None,
+            tool_choice: None,
+        };
+        let req = rt.build_chat_request(input, false);
+        assert_eq!(
+            req.response_format,
+            Some(serde_json::json!({ "type": "json_object" }))
+        );
+        let serialized = serde_json::to_string(&req.messages).unwrap();
+        assert!(
+            serialized.to_ascii_lowercase().contains("json") && serialized.contains("label"),
+            "downgraded DeepSeek request must include JSON word and schema fields: {serialized}"
+        );
     }
 }

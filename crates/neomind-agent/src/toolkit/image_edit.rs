@@ -490,7 +490,7 @@ impl Tool for ImageEditTool {
     }
 
     fn description(&self) -> &str {
-        "Edit image via ops (px/0..1 coords). Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Call vision(locate=...) before draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,x?,y?,position?. Color: hex/rgba/name."
+        "Edit image via ops (px/0..1 coords). Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Never guess coords: vision(locate,annotate=true) boxes directly, or vision(locate) before crop/draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust; grayscale; draw_circle; draw_line/arrow; draw_polygon: points; draw_text: text,x?,y?,position?. Color: hex/rgba/name."
     }
 
     fn parameters(&self) -> Value {
@@ -669,10 +669,10 @@ impl Tool for ImageEditTool {
             params.output_filename.as_deref(),
         )?;
 
-        // 6. Build response.
+        // 6. Build response (expose durable `/api/images/...` url to the LLM; keep raw
+        // host filesystem path in internal metadata so models never leak local paths).
         let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let mut resp = serde_json::json!({
-            "path": path.to_string_lossy(),
             "url": format!("/api/images/{}", filename),
             "width": img.width(),
             "height": img.height(),
@@ -713,7 +713,10 @@ impl Tool for ImageEditTool {
             resp["base64"] = serde_json::Value::String(b64);
         }
 
-        Ok(ToolOutput::success(resp))
+        Ok(ToolOutput::success_with_metadata(
+            resp,
+            serde_json::json!({ "file_path": path.to_string_lossy() }),
+        ))
     }
 }
 
@@ -3235,9 +3238,22 @@ mod tests {
             "output_filename": "cropped.png"
         });
         let out = tool.execute(args).await.expect("execute should succeed");
-        let path_str = out.data["path"]
-            .as_str()
-            .expect("path field in response")
+        assert!(
+            out.data.get("path").is_none(),
+            "LLM-facing image_edit payload must not expose raw host filesystem path: {}",
+            out.data
+        );
+        let url_str = out.data["url"].as_str().expect("url field in response");
+        assert!(
+            url_str.starts_with("/api/images/"),
+            "url must be a durable /api/images/ ref, got: {url_str}"
+        );
+        let path_str = out
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("file_path"))
+            .and_then(|v| v.as_str())
+            .expect("file_path metadata in response")
             .to_string();
 
         // 3. Path must be absolute.
@@ -4408,9 +4424,13 @@ mod color_tests {
                 "op {i} must modify real pixels"
             );
         }
-        let img = image::open(out.data["path"].as_str().unwrap())
-            .unwrap()
-            .to_rgba8();
+        let file_path = out
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("file_path"))
+            .and_then(|v| v.as_str())
+            .expect("file_path metadata");
+        let img = image::open(file_path).unwrap().to_rgba8();
         // Rect 1 top-left border sits at round(0.1 * 521) = 52, round(0.2 * 383) = 77.
         let p = img.get_pixel(52, 77);
         assert!(

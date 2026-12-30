@@ -354,6 +354,23 @@ pub(super) fn run_tool_batch<'a>(
                             || (!narrowed_single
                                 && super::super::tool_exec::user_requests_bulk_delete(latest_user));
                         if !bulk_behavior {
+                            // Pillar J `ConfirmSubsetModified`: once the user narrows a pending
+                            // bulk delete to a single named target, clear the stale bulk-delete
+                            // latch so a later turn's "confirm" cannot unlock the full batch.
+                            if narrowed_single && pillar_j_subset_narrowed {
+                                let cleared = {
+                                    let mut st = rt.internal_state.write().await;
+                                    st.task_state.clear_pending_bulk_delete()
+                                };
+                                if let Some(pending) = cleared {
+                                    yield PhaseItem::Event(
+                                        AgentEvent::BulkDeleteConfirmCleared {
+                                            action_id: pending.action_id,
+                                            reason: "narrowed_single_executed".to_string(),
+                                        },
+                                    );
+                                }
+                            }
                             continue;
                         }
                         // Also recognize explicit Turn-2 confirmation ONLY from the
@@ -496,7 +513,11 @@ pub(super) fn run_tool_batch<'a>(
                 let waves: Vec<Vec<ToolWaveItem>> =
                     if tool_inputs.len() > 1 {
                         let mut wave1 = Vec::new();
+                        let mut same_path_waves: Vec<Vec<ToolWaveItem>> = Vec::new();
                         let mut wave2 = Vec::new();
+                        let mut wave1_file_paths: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        let mut wave1_has_file_mut = false;
                         for item in tool_inputs {
                             let real_name = crate::tools::resolve_tool_name(&item.1);
                             let is_stop_call = is_task_stop_call(&real_name, &item.2);
@@ -513,15 +534,49 @@ pub(super) fn run_tool_batch<'a>(
                             );
                             if defer_after_edit || defer_after_stop {
                                 wave2.push(item);
+                            } else if matches!(real_name.as_str(), "file_write" | "file_edit") {
+                                let norm_path = item
+                                    .2
+                                    .get("path")
+                                    .or_else(|| item.2.get("file_path"))
+                                    .and_then(|v| v.as_str())
+                                    .map(|p| {
+                                        p.trim()
+                                            .trim_start_matches("./")
+                                            .replace('\\', "/")
+                                    })
+                                    .filter(|p| !p.is_empty());
+                                let collides_with_wave1 = match &norm_path {
+                                    Some(p) => wave1_file_paths.contains(p),
+                                    None => wave1_has_file_mut,
+                                };
+                                if collides_with_wave1 {
+                                    // Serialize same-path file mutations across sequential waves
+                                    // before trailing shell/file_read verification in `wave2`.
+                                    same_path_waves.push(vec![item]);
+                                } else {
+                                    wave1_has_file_mut = true;
+                                    if let Some(p) = norm_path {
+                                        wave1_file_paths.insert(p);
+                                    }
+                                    wave1.push(item);
+                                }
                             } else {
                                 wave1.push(item);
                             }
                         }
-                        if !wave1.is_empty() && !wave2.is_empty() {
-                            vec![wave1, wave2]
+                        let mut all_waves = Vec::new();
+                        if !wave1.is_empty() {
+                            all_waves.push(wave1);
+                        }
+                        all_waves.extend(same_path_waves);
+                        if !wave2.is_empty() {
+                            all_waves.push(wave2);
+                        }
+                        if all_waves.is_empty() {
+                            vec![Vec::new()]
                         } else {
-                            wave1.extend(wave2);
-                            vec![wave1]
+                            all_waves
                         }
                     } else {
                         vec![tool_inputs]

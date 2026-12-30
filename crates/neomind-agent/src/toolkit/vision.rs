@@ -1383,8 +1383,9 @@ impl Tool for VisionTool {
                     .try_sysone_locate(&data, &mime, dims, target, prompt, max_boxes, model)
                     .await
             {
+                let mut annotated_file_path = None;
                 if annotate {
-                    maybe_annotate_locate_payload(
+                    annotated_file_path = maybe_annotate_locate_payload(
                         &mut sys_payload,
                         raw_bytes,
                         &mime,
@@ -1396,7 +1397,13 @@ impl Tool for VisionTool {
                 if has_images_array {
                     attach_single_image_array_meta(&mut sys_payload, &mime, label.as_deref(), dims);
                 }
-                return Ok(ToolOutput::success(sys_payload));
+                return Ok(match annotated_file_path {
+                    Some(file_path) => ToolOutput::success_with_metadata(
+                        sys_payload,
+                        serde_json::json!({ "file_path": file_path }),
+                    ),
+                    None => ToolOutput::success(sys_payload),
+                });
             }
 
             // Path C: Open-ended description / OCR / VLM locate fallback
@@ -1417,24 +1424,53 @@ impl Tool for VisionTool {
             if let Some((w, h)) = dims {
                 payload["width"] = serde_json::json!(w);
                 payload["height"] = serde_json::json!(h);
-                if localize {
+                let (sw, sh) = sent_dims.unwrap_or((w, h));
+                let mut boxes = if localize {
+                    extract_detected_boxes_scaled(&analysis, w, h, sw, sh)
+                } else {
+                    extract_explicit_vlm_boxes_scaled(&analysis, w, h, sw, sh)
+                };
+                if localize && boxes.is_empty() && !has_explicit_empty_boxes_json(&analysis) {
+                    boxes = extract_plain_bracket_boxes(
+                        &analysis,
+                        locate.unwrap_or("target"),
+                        w,
+                        h,
+                        sw,
+                        sh,
+                    );
+                }
+                if !boxes.is_empty() {
                     payload["coordinate_space"] =
                         serde_json::json!(format!("0..{w} x 0..{h} pixels"));
-                    let (sw, sh) = sent_dims.unwrap_or((w, h));
-                    let boxes = extract_detected_boxes_scaled(&analysis, w, h, sw, sh);
-                    if !boxes.is_empty() {
-                        payload["boxes"] = Value::Array(boxes);
+                    let summary = format_vlm_boxes_summary(&boxes, w, h);
+                    if localize || is_pure_coordinate_reply(&analysis) {
+                        payload["analysis"] = Value::String(summary);
+                    } else {
+                        payload["analysis"] = Value::String(format!("{analysis}\n\n{summary}"));
                     }
+                    payload["boxes"] = Value::Array(boxes);
+                } else if localize {
+                    payload["coordinate_space"] =
+                        serde_json::json!(format!("0..{w} x 0..{h} pixels"));
                 }
             }
+            let mut annotated_file_path = None;
             if annotate && let Some(target) = locate {
-                maybe_annotate_locate_payload(&mut payload, raw_bytes, &mime, image, target)
-                    .await?;
+                annotated_file_path =
+                    maybe_annotate_locate_payload(&mut payload, raw_bytes, &mime, image, target)
+                        .await?;
             }
             if has_images_array {
                 attach_single_image_array_meta(&mut payload, &mime, label.as_deref(), dims);
             }
-            return Ok(ToolOutput::success(payload));
+            return Ok(match annotated_file_path {
+                Some(file_path) => ToolOutput::success_with_metadata(
+                    payload,
+                    serde_json::json!({ "file_path": file_path }),
+                ),
+                None => ToolOutput::success(payload),
+            });
         }
 
         tracing::info!(
@@ -1718,7 +1754,7 @@ async fn maybe_annotate_locate_payload(
     input_mime: &str,
     source_image: &str,
     target: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let rects: Vec<crate::toolkit::image_edit::AnnotatedBoxRect> = payload
         .get("boxes")
         .and_then(Value::as_array)
@@ -1744,11 +1780,11 @@ async fn maybe_annotate_locate_payload(
 
     let Some(bytes) = raw_bytes else {
         payload["annotated"] = Value::Bool(false);
-        return Ok(());
+        return Ok(None);
     };
     if rects.is_empty() {
         payload["annotated"] = Value::Bool(false);
-        return Ok(());
+        return Ok(None);
     }
 
     let mime_owned = input_mime.to_string();
@@ -1766,7 +1802,6 @@ async fn maybe_annotate_locate_payload(
 
     payload["annotated"] = Value::Bool(true);
     payload["url"] = Value::String(rendered.url.clone());
-    payload["path"] = Value::String(rendered.path);
     payload["size_bytes"] = Value::from(rendered.size_bytes);
     payload["status"] = Value::String("success".into());
 
@@ -1788,7 +1823,7 @@ async fn maybe_annotate_locate_payload(
         "{existing} Annotated image with hollow red boxes around '{target}' saved to {} (boxes already drawn; no need to call image_edit unless cropping or adding text).",
         rendered.url
     ));
-    Ok(())
+    Ok(Some(rendered.path))
 }
 
 /// Normalize unambiguous LLM shorthands on a single `questions.<key>` spec object
@@ -2554,8 +2589,44 @@ fn clamp_pixel_box(
     }))
 }
 
-fn find_json_boxes_array(text: &str) -> Option<Vec<Value>> {
+fn is_explicit_box_object(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    obj.contains_key("box_1000") || obj.contains_key("box_2d") || obj.contains_key("bbox_2d")
+}
+
+fn is_box_object(val: &Value) -> bool {
+    if is_explicit_box_object(val) {
+        return true;
+    }
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    obj.contains_key("bbox")
+        || obj.contains_key("box")
+        || (obj.contains_key("x")
+            && obj.contains_key("y")
+            && obj.contains_key("width")
+            && obj.contains_key("height"))
+        || ((obj.contains_key("x1") || obj.contains_key("xmin"))
+            && (obj.contains_key("y1") || obj.contains_key("ymin"))
+            && (obj.contains_key("x2") || obj.contains_key("xmax"))
+            && (obj.contains_key("y2") || obj.contains_key("ymax")))
+}
+
+fn find_json_boxes_array_with_mode(text: &str, explicit_only: bool) -> Option<Vec<Value>> {
+    let matches_item = |v: &Value| {
+        if explicit_only {
+            is_explicit_box_object(v)
+        } else {
+            is_box_object(v)
+        }
+    };
     let bytes = text.as_bytes();
+
+    // Pass 1: Explicit `{"boxes": [...]}` wrapper (highest priority, preserves empty arrays).
+    let mut first_single_obj: Option<Value> = None;
     for (idx, &b) in bytes.iter().enumerate() {
         if b != b'{' {
             continue;
@@ -2584,10 +2655,13 @@ fn find_json_boxes_array(text: &str) -> Option<Vec<Value>> {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         let cand = &slice[..=rel];
-                        if let Ok(val) = serde_json::from_str::<Value>(cand)
-                            && let Some(arr) = val.get("boxes").and_then(|v| v.as_array())
-                        {
-                            return Some(arr.clone());
+                        if let Ok(val) = serde_json::from_str::<Value>(cand) {
+                            if let Some(arr) = val.get("boxes").and_then(|v| v.as_array()) {
+                                return Some(arr.clone());
+                            }
+                            if first_single_obj.is_none() && matches_item(&val) {
+                                first_single_obj = Some(val);
+                            }
                         }
                         break;
                     }
@@ -2596,7 +2670,95 @@ fn find_json_boxes_array(text: &str) -> Option<Vec<Value>> {
             }
         }
     }
-    None
+
+    // Pass 2: Bare top-level JSON array emitted by Qwen2.5-VL / Qwen3-VL / Qwen3.5,
+    // e.g. `[{"bbox_2d": [3, 2, 785, 996], "label": "cat"}, ...]`. Must run BEFORE
+    // returning a standalone `{...}` object so multi-box arrays never drop boxes 2..N.
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'[' {
+            continue;
+        }
+        let slice = &text[idx..];
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut esc = false;
+        for (rel, ch) in slice.char_indices() {
+            if esc {
+                esc = false;
+                continue;
+            }
+            if in_str {
+                if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_str = true,
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let cand = &slice[..=rel];
+                        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(cand)
+                            && !arr.is_empty()
+                            && arr.iter().any(matches_item)
+                        {
+                            return Some(arr);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Pass 3: Standalone single box object `{ "bbox_2d": ... }` when no array wrapper existed.
+    first_single_obj.map(|v| vec![v])
+}
+
+fn find_json_boxes_array(text: &str) -> Option<Vec<Value>> {
+    find_json_boxes_array_with_mode(text, false)
+}
+
+fn has_explicit_empty_boxes_json(text: &str) -> bool {
+    matches!(find_json_boxes_array(text), Some(ref arr) if arr.is_empty())
+}
+
+fn is_pure_coordinate_reply(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let stripped = if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest.split_once('\n').map(|(_, body)| body).unwrap_or(rest);
+        after_lang
+            .trim()
+            .strip_suffix("```")
+            .unwrap_or(after_lang)
+            .trim()
+    } else {
+        trimmed
+    };
+    serde_json::from_str::<Value>(stripped).is_ok()
+        || (stripped.starts_with("<ref>") || stripped.starts_with("<box>"))
+            && stripped.ends_with("</box>")
+}
+
+fn extract_explicit_vlm_boxes_scaled(
+    analysis: &str,
+    img_w: u32,
+    img_h: u32,
+    sent_w: u32,
+    sent_h: u32,
+) -> Vec<Value> {
+    if find_json_boxes_array_with_mode(analysis, true).is_none() && !analysis.contains("<box>") {
+        return Vec::new();
+    }
+    extract_detected_boxes_scaled_inner(analysis, img_w, img_h, sent_w, sent_h, true)
 }
 
 /// Extract normalized `0..1000` or pixel bounding boxes from a VLM response and
@@ -2613,14 +2775,24 @@ pub(crate) fn extract_detected_boxes_scaled(
     sent_w: u32,
     sent_h: u32,
 ) -> Vec<Value> {
+    extract_detected_boxes_scaled_inner(analysis, img_w, img_h, sent_w, sent_h, false)
+}
+
+fn extract_detected_boxes_scaled_inner(
+    analysis: &str,
+    img_w: u32,
+    img_h: u32,
+    sent_w: u32,
+    sent_h: u32,
+    explicit_only: bool,
+) -> Vec<Value> {
     if img_w == 0 || img_h == 0 || analysis.trim().is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
 
-    // 1. Structured JSON `{"boxes": [...]}` (box_1000 / box_2d / bbox / box,
-    //    corner x1/y1/x2/y2 or xmin/ymin/xmax/ymax, or x/y/width/height).
-    if let Some(arr) = find_json_boxes_array(analysis) {
+    // 1. Structured JSON `{"boxes": [...]}` or bare `[{"bbox_2d": [...]}]`.
+    if let Some(arr) = find_json_boxes_array_with_mode(analysis, explicit_only) {
         let mut raw_xywh_boxes: Vec<(&str, f64, f64, f64, f64)> = Vec::new();
         let mut raw_corner_checks: Vec<[f64; 4]> = Vec::new();
         let mut saw_invalid_corner_bounds = false;
@@ -2637,6 +2809,34 @@ pub(crate) fn extract_detected_boxes_scaled(
                 .unwrap_or("target");
 
             if let Some(coords) = obj
+                .get("bbox_2d")
+                .and_then(Value::as_array)
+                .filter(|a| a.len() == 4)
+                && let Some(ns) = coords
+                    .iter()
+                    .map(|v| v.as_f64())
+                    .collect::<Option<Vec<f64>>>()
+            {
+                // Qwen2.5-VL / Qwen3-VL / Qwen3.5 native `bbox_2d` is [xmin, ymin, xmax, ymax]
+                // (x-first), in 0..1000 (or 0..1) when <= 1000, or dispatched pixels when > 1000.
+                if ns.iter().all(|v| v.is_finite()) && ns.iter().any(|&v| v > 1000.0) {
+                    let (x, y, w, h) = (
+                        ns[0].min(ns[2]),
+                        ns[1].min(ns[3]),
+                        (ns[2] - ns[0]).abs(),
+                        (ns[3] - ns[1]).abs(),
+                    );
+                    if w > 0.0 && h > 0.0 {
+                        raw_xywh_boxes.push((label, x, y, w, h));
+                        continue;
+                    }
+                } else if let Some(b) =
+                    norm1000_to_pixel_box(label, ns[1], ns[0], ns[3], ns[2], img_w, img_h)
+                {
+                    out.push(b);
+                    continue;
+                }
+            } else if let Some(coords) = obj
                 .get("box_1000")
                 .or_else(|| obj.get("box_2d"))
                 .and_then(Value::as_array)
@@ -2806,6 +3006,129 @@ pub(crate) fn extract_detected_boxes_scaled(
     }
 
     out
+}
+
+/// Last-resort extractor for plain-text bracket coordinates like `[3, 2, 785, 996]`
+/// emitted when `locate` is explicitly requested and the VLM omitted JSON keys.
+/// Requires strict monotonic non-negative bounds (`a < c && b < d`), handles nested
+/// `[[...]]`, rejects RGBA / tiny sequential lists like `[1, 2, 3, 4]`, and respects
+/// Y-first `[ymin, xmin, ymax, xmax]` when prose declares `ymin` before `xmin`
+/// (defaulting to X-first `[xmin, ymin, xmax, ymax]` otherwise).
+fn extract_plain_bracket_boxes(
+    analysis: &str,
+    default_label: &str,
+    img_w: u32,
+    img_h: u32,
+    sent_w: u32,
+    sent_h: u32,
+) -> Vec<Value> {
+    if img_w == 0 || img_h == 0 || analysis.trim().is_empty() {
+        return Vec::new();
+    }
+    let label = default_label.trim();
+    let label = if label.is_empty() { "target" } else { label };
+    let lower = analysis.to_ascii_lowercase();
+    let y_first = match (
+        lower.find("ymin").or_else(|| lower.find("y1")),
+        lower.find("xmin").or_else(|| lower.find("x1")),
+    ) {
+        (Some(yi), Some(xi)) => yi < xi,
+        _ => false,
+    };
+    let mut out = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = analysis[search_from..].find('[') {
+        let start = search_from + rel + 1;
+        let Some(end_rel) = analysis[start..].find(']') else {
+            break;
+        };
+        let end = start + end_rel;
+        let inner = analysis[start..end].trim();
+        // Nested brackets like `[[3, 2, 785, 996]]`: advance past outer `[` so inner bracket parses cleanly.
+        if inner.contains('[') {
+            search_from = start;
+            continue;
+        }
+        let tokens: Vec<&str> = inner
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if tokens.len() == 4
+            && let Some(ns) = tokens
+                .iter()
+                .map(|t| t.parse::<f64>().ok())
+                .collect::<Option<Vec<f64>>>()
+            && ns.iter().all(|v| v.is_finite() && *v >= 0.0)
+            // Strict monotonic corner ordering (rejects reversed lists & RGBA like [255, 0, 0, 255]).
+            && ns[0] < ns[2]
+            && ns[1] < ns[3]
+        {
+            let unit_norm = is_unit_normalized_or_full_frame(&ns);
+            // Guard against tiny sequential lists like `[1, 2, 3, 4]` that aren't unit-normalized boxes.
+            let tiny_non_box = !unit_norm && (ns[2] - ns[0]) < 8.0 && (ns[3] - ns[1]) < 8.0;
+            if !tiny_non_box {
+                if ns.iter().any(|&v| v > 1000.0) {
+                    let (x1, y1, x2, y2) = if y_first {
+                        (ns[1], ns[0], ns[3], ns[2])
+                    } else {
+                        (ns[0], ns[1], ns[2], ns[3])
+                    };
+                    let (x, y, w, h) = (x1, y1, x2 - x1, y2 - y1);
+                    let (sx, sy) = if sent_w > 0
+                        && sent_h > 0
+                        && (sent_w < img_w || sent_h < img_h)
+                        && x >= 0.0
+                        && y >= 0.0
+                        && x + w <= sent_w as f64 + 1.0
+                        && y + h <= sent_h as f64 + 1.0
+                    {
+                        (img_w as f64 / sent_w as f64, img_h as f64 / sent_h as f64)
+                    } else {
+                        (1.0, 1.0)
+                    };
+                    if let Some(b) =
+                        clamp_pixel_box(label, x * sx, y * sy, w * sx, h * sy, img_w, img_h)
+                    {
+                        out.push(b);
+                    }
+                } else {
+                    let (ymin, xmin, ymax, xmax) = if y_first {
+                        (ns[0], ns[1], ns[2], ns[3])
+                    } else {
+                        (ns[1], ns[0], ns[3], ns[2])
+                    };
+                    if let Some(b) =
+                        norm1000_to_pixel_box(label, ymin, xmin, ymax, xmax, img_w, img_h)
+                    {
+                        out.push(b);
+                    }
+                }
+            }
+        }
+        search_from = end + 1;
+    }
+    out
+}
+
+/// Format a pixel-only summary for VLM-located boxes so downstream chat LLMs
+/// never copy raw `0..1000` numbers out of `analysis` into `image_edit`.
+fn format_vlm_boxes_summary(boxes: &[Value], img_w: u32, img_h: u32) -> String {
+    let parts: Vec<String> = boxes
+        .iter()
+        .filter_map(|b| {
+            let label = b.get("label").and_then(Value::as_str).unwrap_or("target");
+            let x = b.get("x").and_then(Value::as_u64)?;
+            let y = b.get("y").and_then(Value::as_u64)?;
+            let w = b.get("width").and_then(Value::as_u64)?;
+            let h = b.get("height").and_then(Value::as_u64)?;
+            Some(format!("{label} at x={x}, y={y}, width={w}, height={h} px"))
+        })
+        .collect();
+    format!(
+        "Located {} object(s) in {img_w}x{img_h} px: {}. Use these exact pixel coordinates for image_edit (or pass annotate=true to draw boxes directly).",
+        parts.len(),
+        parts.join("; ")
+    )
 }
 
 /// Heuristic: detect a VLM reply that means "I didn't actually receive/see
@@ -4765,7 +5088,16 @@ mod candidate_tests {
         );
         let url = data["url"].as_str().expect("annotated url");
         assert!(url.starts_with("/api/images/"), "unexpected url: {url}");
-        let path = data["path"].as_str().expect("annotated file path");
+        assert!(
+            data.get("path").is_none(),
+            "LLM-facing vision payload must not expose raw host filesystem path: {data}"
+        );
+        let path = out
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("file_path"))
+            .and_then(Value::as_str)
+            .expect("annotated file_path in metadata");
         let saved = image::open(path)
             .expect("saved annotated image must decode")
             .to_rgb8();
@@ -4783,5 +5115,117 @@ mod candidate_tests {
             "box interior must stay hollow/unfilled, got {center_px:?}"
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn extract_detected_boxes_supports_qwen_bbox_2d_array_and_x_first_order() {
+        // Native Qwen2.5-VL / Qwen3-VL / Qwen3.5 bare JSON array with MULTIPLE boxes.
+        let qwen_out = r#"```json
+[{"bbox_2d": [3, 2, 785, 996], "label": "cat"}, {"bbox_2d": [500, 100, 900, 500], "label": "hose"}]
+```"#;
+        let boxes = extract_detected_boxes_scaled(qwen_out, 1600, 1598, 1280, 1278);
+        assert_eq!(
+            boxes.len(),
+            2,
+            "multi-box bare Qwen array must preserve ALL boxes, got: {boxes:?}"
+        );
+        assert_eq!(boxes[0]["label"], serde_json::json!("cat"));
+        assert_eq!(boxes[0]["x"], serde_json::json!(5)); // round(3 * 1600 / 1000)
+        assert_eq!(boxes[0]["y"], serde_json::json!(3)); // round(2 * 1598 / 1000)
+        assert_eq!(boxes[0]["width"], serde_json::json!(1251)); // round(785 * 1600 / 1000) - 5
+        assert_eq!(boxes[0]["height"], serde_json::json!(1589)); // round(996 * 1598 / 1000) - 3
+        assert_eq!(boxes[1]["label"], serde_json::json!("hose"));
+        assert_eq!(boxes[1]["x"], serde_json::json!(800));
+
+        // Plain prose bracket fallback on explicit locate (nested [[...]], x-first & y-first, false-positive rejection).
+        let prose = "猫的位置坐标：[[3, 2, 785, 996]]（归一化坐标系）";
+        let prose_boxes = extract_plain_bracket_boxes(prose, "cat", 1600, 1598, 1280, 1278);
+        assert_eq!(prose_boxes.len(), 1);
+        assert_eq!(prose_boxes[0]["width"], serde_json::json!(1251));
+        assert_eq!(prose_boxes[0]["height"], serde_json::json!(1589));
+
+        let y_first_prose = "Format [ymin, xmin, ymax, xmax]: [100, 200, 300, 800]";
+        let y_boxes = extract_plain_bracket_boxes(y_first_prose, "crane", 1000, 1000, 1000, 1000);
+        assert_eq!(y_boxes.len(), 1);
+        assert_eq!(y_boxes[0]["x"], serde_json::json!(200));
+        assert_eq!(y_boxes[0]["y"], serde_json::json!(100));
+        assert_eq!(y_boxes[0]["width"], serde_json::json!(600));
+        assert_eq!(y_boxes[0]["height"], serde_json::json!(200));
+
+        // Rejects non-box brackets (RGBA, tiny sequential lists, reversed numbers).
+        assert!(
+            extract_plain_bracket_boxes(
+                "Color rgba=[255, 0, 0, 255], items=[1, 2, 3, 4], desc=[400, 300, 200, 100]",
+                "cat",
+                1000,
+                1000,
+                1000,
+                1000
+            )
+            .is_empty()
+        );
+        assert!(has_explicit_empty_boxes_json(r#"{"boxes": []}"#));
+
+        // Non-locate OCR containing dashboard widget `{x, y, width, height}` must NOT trigger explicit extraction.
+        let dashboard_ocr =
+            r#"Screenshot shows dashboard JSON: {"position":{"x":0,"y":0,"width":6,"height":4}}"#;
+        assert!(
+            extract_explicit_vlm_boxes_scaled(dashboard_ocr, 1600, 900, 1280, 720).is_empty(),
+            "generic {{x,y,width,height}} OCR text must not be overwritten as bounding boxes"
+        );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn execute_vlm_sanitizes_raw_norm1000_analysis_even_when_locate_omitted() {
+        let (ep, _h) = fake_vlm(r#""[{\"bbox_2d\": [3, 2, 785, 996], \"label\": \"cat\"}]""#).await;
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("qwen-bbox2d")));
+        manager
+            .upsert_instance(vlm_instance("vlm-qwen", "qwen3.5:4b", &ep))
+            .await
+            .unwrap();
+        set_instance_manager(manager.clone());
+
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            1600,
+            1598,
+            image::Rgba([180, 120, 60, 255]),
+        ));
+        let mut png_bytes = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png_bytes)
+        );
+
+        let tool = VisionTool::new(VisionConfig::default(), manager);
+        // Simulate a multimodal primary calling vision(prompt=...) without `locate`.
+        let out = tool
+            .execute(serde_json::json!({
+                "image": data_url,
+                "prompt": "找出图里猫的边界框坐标"
+            }))
+            .await
+            .expect("vision execute must succeed");
+        assert!(out.success);
+        assert_eq!(
+            out.data["coordinate_space"],
+            serde_json::json!("0..1600 x 0..1598 pixels")
+        );
+        assert_eq!(out.data["boxes"][0]["width"], serde_json::json!(1251));
+        assert_eq!(out.data["boxes"][0]["height"], serde_json::json!(1589));
+        let analysis = out.data["analysis"].as_str().unwrap_or("");
+        assert!(
+            !analysis.contains("785") && !analysis.contains("996"),
+            "analysis must not leak raw 0..1000 coordinates that small models copy as pixels: {analysis}"
+        );
+        assert!(
+            analysis.contains("width=1251") && analysis.contains("height=1589"),
+            "analysis must report exact pixel coordinates: {analysis}"
+        );
     }
 }

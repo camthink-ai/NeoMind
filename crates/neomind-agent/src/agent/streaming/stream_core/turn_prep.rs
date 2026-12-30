@@ -329,12 +329,16 @@ pub(in crate::agent::streaming) async fn prepare_turn_history_and_budget(
 
     // === DYNAMIC CONTEXT WINDOW: Get model's actual capacity ===
     let max_context = llm_interface.max_context_length().await;
+    let supports_multimodal = llm_interface.supports_multimodal().await;
 
     llm_interface
-        .set_session_album_prompt(crate::agent::session_album::format_album_prompt_block(
-            &album,
-            Some(max_context),
-        ))
+        .set_session_album_prompt(
+            crate::agent::session_album::format_album_prompt_block_for_model(
+                &album,
+                Some(max_context),
+                supports_multimodal,
+            ),
+        )
         .await;
     llm_interface.set_skill_distill_prompt(distill_prompt).await;
 

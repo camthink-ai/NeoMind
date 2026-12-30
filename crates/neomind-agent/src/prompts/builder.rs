@@ -24,6 +24,10 @@ const SYSTEM_PROMPT_TEMPLATE: &str = include_str!("system_prompt_slim.md");
 
 const VISION_BEGIN: &str = "<!-- BEGIN_VISION -->";
 const VISION_END: &str = "<!-- END_VISION -->";
+const NATIVE_VISION_BEGIN: &str = "<!-- BEGIN_NATIVE_VISION -->";
+const NATIVE_VISION_END: &str = "<!-- END_NATIVE_VISION -->";
+const COMPANION_VISION_BEGIN: &str = "<!-- BEGIN_COMPANION_VISION -->";
+const COMPANION_VISION_END: &str = "<!-- END_COMPANION_VISION -->";
 const THINKING_BEGIN: &str = "<!-- BEGIN_THINKING -->";
 const THINKING_END: &str = "<!-- END_THINKING -->";
 
@@ -32,8 +36,10 @@ const THINKING_END: &str = "<!-- END_THINKING -->";
 pub struct PromptBuilder {
     /// Whether to include thinking mode instructions
     include_thinking: bool,
-    /// Whether this model supports vision/multimodal input
+    /// Whether any vision capability (native or companion VLM) is available
     supports_vision: bool,
+    /// Whether the active primary model itself accepts inline image pixels
+    native_vision: bool,
 }
 
 impl PromptBuilder {
@@ -43,6 +49,7 @@ impl PromptBuilder {
         Self {
             include_thinking: true,
             supports_vision: false,
+            native_vision: false,
         }
     }
 
@@ -59,6 +66,13 @@ impl PromptBuilder {
         self
     }
 
+    /// Indicate whether the active primary model itself supports inline image pixels
+    /// (as opposed to a text-only primary backed by a companion VLM).
+    pub fn with_native_vision(mut self, native_vision: bool) -> Self {
+        self.native_vision = native_vision;
+        self
+    }
+
     /// Build the enhanced system prompt.
     pub fn build_system_prompt(&self) -> String {
         let template = SYSTEM_PROMPT_TEMPLATE;
@@ -66,6 +80,14 @@ impl PromptBuilder {
         if self.supports_vision {
             // Keep content, strip only the sentinel markers.
             prompt = strip_sentinels(&prompt, VISION_BEGIN, VISION_END);
+            if self.native_vision {
+                prompt = strip_inline_sentinels(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
+                prompt = strip_block(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
+            } else {
+                prompt = strip_block(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
+                prompt =
+                    strip_inline_sentinels(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
+            }
         } else {
             prompt = strip_block(&prompt, VISION_BEGIN, VISION_END);
         }
@@ -117,6 +139,11 @@ fn strip_block(s: &str, begin: &str, end: &str) -> String {
 fn strip_sentinels(s: &str, begin: &str, end: &str) -> String {
     s.replace(&format!("{}\n", begin), "")
         .replace(&format!("\n{}", end), "")
+}
+
+/// Strip inline sentinel markers that sit on the same line as their content.
+fn strip_inline_sentinels(s: &str, begin: &str, end: &str) -> String {
+    s.replace(begin, "").replace(end, "")
 }
 
 #[cfg(test)]
@@ -185,10 +212,21 @@ mod tests {
 
     #[test]
     fn test_vision_when_enabled() {
-        let builder = PromptBuilder::new().with_vision(true);
-        let prompt = builder.build_system_prompt();
-        assert!(prompt.contains("Vision"));
-        assert!(prompt.contains("analyze images"));
+        let companion_only = PromptBuilder::new().with_vision(true).build_system_prompt();
+        assert!(companion_only.contains("Vision"));
+        assert!(companion_only.contains("analyze images"));
+        assert!(
+            !companion_only.contains("You have native vision"),
+            "text-only primary with companion VLM must not claim native vision"
+        );
+
+        let native = PromptBuilder::new()
+            .with_vision(true)
+            .with_native_vision(true)
+            .build_system_prompt();
+        assert!(native.contains("You have native vision"));
+        assert!(native.contains("WITHOUT calling `vision(prompt=...)`"));
+        assert!(!native.contains("<!-- BEGIN_"));
     }
 
     #[test]

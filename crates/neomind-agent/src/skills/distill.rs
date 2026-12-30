@@ -123,14 +123,49 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
     .iter()
     .any(|v| {
         trimmed.match_indices(v).any(|(pos, _)| {
+            // Reject negated phrases like "不用创建技能，帮我创建规则".
+            let before = &trimmed[..pos];
+            let before_clause = before
+                .rsplit(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
+                .next()
+                .unwrap_or(before)
+                .trim_end();
+            if ["不要", "不用", "别", "无需", "不需要", "不是"]
+                .iter()
+                .any(|neg| before_clause.ends_with(neg))
+            {
+                return false;
+            }
             let after = &trimmed[pos + v.len()..];
             let clause = after
                 .split(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
                 .next()
                 .unwrap_or(after);
-            clause
-                .find("技能")
-                .is_some_and(|idx| clause[..idx].chars().count() <= 16)
+            let Some(idx) = clause.find("技能") else {
+                return false;
+            };
+            let between = &clause[..idx];
+            if between.chars().count() > 16 {
+                return false;
+            }
+            // Reject "创建一个设备并参考设备管理技能" / "新建定时代理按照巡检技能执行".
+            let creates_other_with_skill_ref =
+                ["参考", "按照", "根据", "依据", "使用", "调用", "复用"]
+                    .iter()
+                    .any(|r| between.contains(r))
+                    && [
+                        "设备",
+                        "规则",
+                        "代理",
+                        "扩展",
+                        "仪表盘",
+                        "转换",
+                        "消息",
+                        "通道",
+                    ]
+                    .iter()
+                    .any(|res| between.contains(res));
+            !creates_other_with_skill_ref
         })
     });
     let has_en_create_skill_clause = [

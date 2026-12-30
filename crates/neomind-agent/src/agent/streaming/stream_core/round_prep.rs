@@ -424,7 +424,12 @@ fn format_executed_summary(
             .filter(|&&t| crate::tools::resolve_tool_name(t) != "shell")
             .map(|s| format!("- {}", s))
             .collect();
-        lines.extend(commands.iter().map(|s| format!("- {}", s)));
+        lines.extend(
+            commands
+                .iter()
+                .filter(|s| !s.ends_with(" [params]"))
+                .map(|s| format!("- {}", s)),
+        );
         lines.join("\n")
     }
 }

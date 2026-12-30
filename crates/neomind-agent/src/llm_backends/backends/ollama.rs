@@ -302,8 +302,27 @@ impl OllamaRuntime {
         messages
             .iter()
             .map(|msg| {
-                // Extract text content
-                let mut text = msg.text();
+                // Extract images from multimodal content
+                let images = extract_images_from_content(&msg.content);
+
+                // Extract text content — when real image bytes are attached, omit synthetic
+                // `[Image: image/jpeg]` markers produced by `Content::as_text()` so multimodal
+                // Ollama models (e.g. qwen3.5:4b) don't treat the turn as a text-only stub.
+                let mut text = if !images.is_empty() {
+                    match &msg.content {
+                        Content::Text(s) => s.clone(),
+                        Content::Parts(parts) => parts
+                            .iter()
+                            .filter_map(|p| match p {
+                                ContentPart::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    }
+                } else {
+                    msg.text()
+                };
 
                 // Inject tool instructions into system message for models without native tool support
                 if msg.role == MessageRole::System
@@ -311,9 +330,6 @@ impl OllamaRuntime {
                 {
                     text = format!("{}\n\n{}", text, instructions);
                 }
-
-                // Extract images from multimodal content
-                let images = extract_images_from_content(&msg.content);
 
                 OllamaMessage {
                     role: match msg.role {
@@ -2051,5 +2067,25 @@ mod tests {
         assert_eq!(detect_model_context("codellama:7b"), 16_384);
         assert_eq!(detect_model_context("mistral-large"), 128_000);
         assert_eq!(detect_model_context("deepseek-r1:7b"), 64_000);
+    }
+
+    #[test]
+    fn messages_to_ollama_omits_synthetic_image_marker_when_images_present() {
+        let rt = OllamaRuntime::new(OllamaConfig::new("qwen3.5:4b")).expect("ollama runtime");
+        let msg = Message::new(
+            MessageRole::User,
+            Content::Parts(vec![
+                ContentPart::text("图里是什么动物？"),
+                ContentPart::image_base64("YWJj", "image/jpeg"),
+            ]),
+        );
+        let converted = rt.messages_to_ollama_with_tools(&[msg], None, true);
+        assert_eq!(converted.len(), 1);
+        assert_eq!(converted[0].images, vec!["YWJj".to_string()]);
+        assert_eq!(converted[0].content, "图里是什么动物？");
+        assert!(
+            !converted[0].content.contains("[Image:"),
+            "synthetic [Image: ...] marker must not be sent alongside inline image bytes"
+        );
     }
 }
