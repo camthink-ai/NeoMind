@@ -386,13 +386,19 @@ impl AgentApplicationService {
         if matches!(runtime.status, AgentStatus::Paused | AgentStatus::Stopped) && !dry_run {
             return Err(AgentError::NotRunnable(format!("{:?}", runtime.status)));
         }
-        // Scheduled/event wake-ups on an Error-state agent act as recovery probes:
+        let is_periodic_trigger = matches!(
+            spec.trigger,
+            TriggerSpec::Interval { .. } | TriggerSpec::Cron { .. }
+        );
+        // Only scheduled wake-ups on periodic Error-state agents act as recovery probes:
         // bypass System One patrol/structured shortcuts, suppress external side effects,
         // and advance `next_probe_at` on skip/failure so Error agents never spin every 60s.
+        // Rule / Extension / Event / Manual runs remain full executions.
         let is_probe = is_probe
             || (!dry_run
+                && is_periodic_trigger
                 && matches!(runtime.status, AgentStatus::Error)
-                && !matches!(source, Some(crate::coordinator::SubmitSource::Manual)));
+                && matches!(source, Some(crate::coordinator::SubmitSource::Schedule)));
         let cancel_guard = self.store.runtime_state().track_run(id);
         let cancel = cancel_guard.token();
 
@@ -444,6 +450,7 @@ impl AgentApplicationService {
                 }
             } else if !dry_run
                 && is_probe
+                && is_periodic_trigger
                 && let Ok(mut rt) = self.store.get_runtime(id)
                 && rt.status == AgentStatus::Error
             {
@@ -466,11 +473,16 @@ impl AgentApplicationService {
 
         // Run-local prompt only — never mutate the stored AgentSpec.
         let run_spec = build_run_spec(&spec, &options);
-        let has_interactive_caller_text = options
-            .caller
-            .as_ref()
-            .and_then(|c| c.content.as_deref())
-            .is_some_and(|s| !s.trim().is_empty());
+        // Only Event-triggered `SameReport` metadata (`content: None, data: Some(...)`)
+        // stays non-interactive for System One fast-paths; Manual/Rule/Extension invokes
+        // supplying arbitrary `caller.data` must stay on the main LLM with full injection_guard.
+        let has_interactive_caller_text = options.caller.as_ref().is_some_and(|c| {
+            let has_text = c.content.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let has_non_event_data =
+                !matches!(source, Some(crate::coordinator::SubmitSource::Event))
+                    && c.data.is_some();
+            has_text || has_non_event_data
+        });
 
         // Recovery probes must bypass System One patrol/structured shortcuts (and
         // refrain from mutating tools) so they genuinely verify main LLM recovery.
@@ -601,9 +613,9 @@ impl AgentApplicationService {
                 }
             } else if is_skipped {
                 // Keep existing runtime status/error intact on a benign skip,
-                // but push `next_probe_at` forward if an Error recovery probe
+                // but push `next_probe_at` forward if a periodic Error recovery probe
                 // somehow returned Skipped so the scheduler never spins every 60s.
-                if is_probe && rt.status == AgentStatus::Error {
+                if is_probe && is_periodic_trigger && rt.status == AgentStatus::Error {
                     rt.next_probe_at = Some(self.clock.now_ms().saturating_add(300_000));
                 }
             } else if keep_operator_halt {
@@ -1962,5 +1974,30 @@ mod tests {
         let recovered_rt = svc.runtime(&spec.id).unwrap();
         assert_eq!(recovered_rt.status, AgentStatus::Active);
         assert!(recovered_rt.next_probe_at.is_none());
+
+        // 3. Rule / Extension / Event triggers on an Error-state agent must NOT be downgraded
+        //    to `is_probe` (must preserve alerts/side effects) and must never set `next_probe_at`
+        //    on non-periodic triggers.
+        let mut rt_err = svc.runtime(&spec.id).unwrap();
+        rt_err.status = AgentStatus::Error;
+        rt_err.stats.consecutive_failures = 3;
+        rt_err.next_probe_at = None;
+        h.store.set_runtime(rt_err).unwrap();
+
+        let notify_before_rule = h.notify.count();
+        let rule_resp = svc
+            .invoke_with_source(&spec.id, SubmitSource::Rule)
+            .await
+            .unwrap();
+        let rule_exec = rule_resp.execution.expect("rule execution");
+        assert!(
+            !rule_exec.is_probe,
+            "Rule trigger must not be downgraded to recovery probe"
+        );
+        assert_eq!(
+            h.notify.count(),
+            notify_before_rule + 1,
+            "Rule trigger on Error agent must deliver notifications"
+        );
     }
 }

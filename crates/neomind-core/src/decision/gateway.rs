@@ -1040,10 +1040,11 @@ impl DecisionRuntime for DecisionGateway {
         let p2_wait_budget_ms = if priority == DecisionPriority::P2Background {
             let min_exec_ms: u64 = if req.images.is_empty() { 2_500 } else { 4_500 };
             match orig_timeout_ms {
+                Some(0) => 0,
                 Some(t) => self
                     .cfg
                     .p2_queue_timeout_ms
-                    .min(t.saturating_sub(min_exec_ms).clamp(50, 2_000)),
+                    .min(t.saturating_sub(min_exec_ms).clamp(50, 2_000).min(t)),
                 None => self.cfg.p2_queue_timeout_ms,
             }
         } else {
@@ -1179,7 +1180,11 @@ impl DecisionRuntime for DecisionGateway {
 
         let remaining_exec_ms = if let Some(t) = orig_timeout_ms {
             let rem = t.saturating_sub(call_started.elapsed().as_millis() as u64);
-            if rem == 0 {
+            // If local queue waiting consumed nearly the entire caller budget (>= 100ms
+            // budget reduced to < 25ms), return Timeout pre-dispatch so local starvation
+            // does not falsely blame and trip the upstream circuit breaker.
+            let min_dispatch_ms = if t >= 100 { 25 } else { 1 };
+            if rem < min_dispatch_ms {
                 return Err(DecisionError::Timeout(t));
             }
             req.timeout_ms = Some(rem);

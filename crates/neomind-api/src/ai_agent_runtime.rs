@@ -620,8 +620,14 @@ impl HostedAiAgentRuntime {
         if let Some(exec) = &resp.execution
             && !exec.dry_run
         {
-            if !self.durable.mem.has_execution_persist()
-                || self.durable.mem.get_execution(&exec.id).is_err()
+            // Do not persist skipped `MissingPolicy::Skip` recovery probes that
+            // `AgentApplicationService::execute_inner` deliberately excluded from history.
+            let skip_probe_history = exec.is_probe
+                && matches!(exec.status, ExecutionStatus::Skipped)
+                && exec.evidence.skip_reason.is_some();
+            if !skip_probe_history
+                && (!self.durable.mem.has_execution_persist()
+                    || self.durable.mem.get_execution(&exec.id).is_err())
             {
                 self.durable.mirror_execution(exec)?;
             }
@@ -660,8 +666,8 @@ impl HostedAiAgentRuntime {
         let Some(store) = &self.durable.store else {
             return;
         };
-        // Benign skips did not run inference; skip journal noise so memory stays signal-dense.
-        if matches!(exec.status, ExecutionStatus::Skipped) {
+        // Benign skips and recovery probes do not belong in the operator journal.
+        if exec.is_probe || matches!(exec.status, ExecutionStatus::Skipped) {
             return;
         }
         let success = matches!(
@@ -725,6 +731,11 @@ impl HostedAiAgentRuntime {
     }
 
     async fn publish_structured_outputs(&self, spec: &AgentSpec, exec: &AgentExecutionRecord) {
+        // Recovery probes must produce zero external side effects (including virtual
+        // metrics / device `write_targets` and downstream `EventBus` triggers).
+        if exec.is_probe {
+            return;
+        }
         let has_device_writes = spec
             .output
             .fields

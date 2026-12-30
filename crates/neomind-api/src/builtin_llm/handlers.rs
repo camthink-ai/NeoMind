@@ -1527,6 +1527,9 @@ async fn import_rknn3_from_dir(
         files: Some(pkg_files.clone()),
         device_id: device_id.clone(),
     };
+    // Default omitted `device_id` to `"native"` matching `spawn_decision_companion_server`
+    // so catalog hardware tags, `min_ram_mb`, and launch flags stay consistent.
+    let effective_device_id = device_id.as_deref().or(Some("native"));
     let cat_snap = super::catalog::CatalogModel {
         id: id.clone(),
         display_name: display_name.clone(),
@@ -1534,10 +1537,7 @@ async fn import_rknn3_from_dir(
         sha256: String::new(),
         quant: "w4a16".to_string(),
         format: MODEL_FORMAT_RKNN3.to_string(),
-        target_hardware: Some(vec![if device_id
-            .as_deref()
-            .is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
-        {
+        target_hardware: Some(vec![if is_rknn3_native_device(effective_device_id) {
             detect_host_hardware()
                 .into_iter()
                 .find(|t| t.starts_with("rk") && t != "rknpu3" && t != "rk1828")
@@ -1552,7 +1552,7 @@ async fn import_rknn3_from_dir(
         default_ctx: ctx,
         max_ctx: Some(ctx),
         default_thinking,
-        min_ram_mb: if is_rknn3_native_device(device_id.as_deref()) {
+        min_ram_mb: if is_rknn3_native_device(effective_device_id) {
             if is_decision_companion {
                 1280
             } else if is_vlm_companion {
