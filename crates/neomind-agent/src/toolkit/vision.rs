@@ -1431,13 +1431,25 @@ impl Tool for VisionTool {
                     extract_explicit_vlm_boxes_scaled(&analysis, w, h, sw, sh)
                 };
                 if localize && boxes.is_empty() && !has_explicit_empty_boxes_json(&analysis) {
-                    boxes = extract_plain_bracket_boxes(
+                    // `build_localization_prompt` asks for Y-first `[ymin, xmin, ymax, xmax]`,
+                    // while Qwen VL models natively emit X-first `[xmin, ymin, xmax, ymax]`.
+                    let is_qwen_vlm = model
+                        .map(|m| m.to_ascii_lowercase().contains("qwen"))
+                        .unwrap_or_else(|| {
+                            self.llm_manager
+                                .get_active_instance()
+                                .filter(|i| i.capabilities.supports_multimodal)
+                                .map(|i| i.model.to_ascii_lowercase().contains("qwen"))
+                                .unwrap_or(false)
+                        });
+                    boxes = extract_plain_bracket_boxes_with_axis(
                         &analysis,
                         locate.unwrap_or("target"),
                         w,
                         h,
                         sw,
                         sh,
+                        !is_qwen_vlm,
                     );
                 }
                 if !boxes.is_empty() {
@@ -2656,7 +2668,10 @@ fn find_json_boxes_array_with_mode(text: &str, explicit_only: bool) -> Option<Ve
                     if depth == 0 {
                         let cand = &slice[..=rel];
                         if let Ok(val) = serde_json::from_str::<Value>(cand) {
-                            if let Some(arr) = val.get("boxes").and_then(|v| v.as_array()) {
+                            if let Some(arr) = val.get("boxes").and_then(|v| v.as_array())
+                                && ((arr.is_empty() && !explicit_only)
+                                    || arr.iter().any(matches_item))
+                            {
                                 return Some(arr.clone());
                             }
                             if first_single_obj.is_none() && matches_item(&val) {
@@ -2725,7 +2740,28 @@ fn find_json_boxes_array(text: &str) -> Option<Vec<Value>> {
 }
 
 fn has_explicit_empty_boxes_json(text: &str) -> bool {
-    matches!(find_json_boxes_array(text), Some(ref arr) if arr.is_empty())
+    if matches!(find_json_boxes_array(text), Some(ref arr) if arr.is_empty()) {
+        return true;
+    }
+    // Also recognize bare Qwen empty arrays `[]` (standalone, fenced, or trailing `: []`).
+    let trimmed = text.trim();
+    let unfenced = if let Some(rest) = trimmed.strip_prefix("```") {
+        let body = rest.split_once('\n').map(|(_, b)| b).unwrap_or(rest);
+        body.trim().strip_suffix("```").unwrap_or(body).trim()
+    } else {
+        trimmed
+    };
+    if matches!(serde_json::from_str::<Value>(unfenced), Ok(Value::Array(ref arr)) if arr.is_empty())
+    {
+        return true;
+    }
+    if let Some(prefix) = unfenced.strip_suffix("[]") {
+        let last = prefix.trim_end().chars().last();
+        if last.is_none() || matches!(last, Some(':' | '：' | '=' | '\n')) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_pure_coordinate_reply(text: &str) -> bool {
@@ -2852,6 +2888,10 @@ fn extract_detected_boxes_scaled_inner(
                     out.push(b);
                     continue;
                 }
+            } else if explicit_only {
+                // Non-locate explicit mode only accepts unambiguous VLM box keys (`bbox_2d`,
+                // `box_1000`, `box_2d`) — never generic `bbox`/`box`/`x1..y2`/`{x,y,width,height}`.
+                continue;
             } else if let Some(coords) = obj
                 .get("bbox")
                 .or_else(|| obj.get("box"))
@@ -3008,12 +3048,27 @@ fn extract_detected_boxes_scaled_inner(
     out
 }
 
+fn find_axis_token(lower: &str, token: &str) -> Option<usize> {
+    let bytes = lower.as_bytes();
+    for (idx, _) in lower.match_indices(token) {
+        let before_ok =
+            idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+        let end = idx + token.len();
+        let after_ok =
+            end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if before_ok && after_ok {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 /// Last-resort extractor for plain-text bracket coordinates like `[3, 2, 785, 996]`
 /// emitted when `locate` is explicitly requested and the VLM omitted JSON keys.
 /// Requires strict monotonic non-negative bounds (`a < c && b < d`), handles nested
 /// `[[...]]`, rejects RGBA / tiny sequential lists like `[1, 2, 3, 4]`, and respects
-/// Y-first `[ymin, xmin, ymax, xmax]` when prose declares `ymin` before `xmin`
-/// (defaulting to X-first `[xmin, ymin, xmax, ymax]` otherwise).
+/// word-bounded `ymin`/`y1` vs `xmin`/`x1` prose cues (falling back to `default_y_first`).
+#[allow(dead_code)]
 fn extract_plain_bracket_boxes(
     analysis: &str,
     default_label: &str,
@@ -3022,18 +3077,39 @@ fn extract_plain_bracket_boxes(
     sent_w: u32,
     sent_h: u32,
 ) -> Vec<Value> {
+    extract_plain_bracket_boxes_with_axis(
+        analysis,
+        default_label,
+        img_w,
+        img_h,
+        sent_w,
+        sent_h,
+        true,
+    )
+}
+
+fn extract_plain_bracket_boxes_with_axis(
+    analysis: &str,
+    default_label: &str,
+    img_w: u32,
+    img_h: u32,
+    sent_w: u32,
+    sent_h: u32,
+    default_y_first: bool,
+) -> Vec<Value> {
     if img_w == 0 || img_h == 0 || analysis.trim().is_empty() {
         return Vec::new();
     }
     let label = default_label.trim();
     let label = if label.is_empty() { "target" } else { label };
     let lower = analysis.to_ascii_lowercase();
-    let y_first = match (
-        lower.find("ymin").or_else(|| lower.find("y1")),
-        lower.find("xmin").or_else(|| lower.find("x1")),
-    ) {
+    let y_cue = find_axis_token(&lower, "ymin").or_else(|| find_axis_token(&lower, "y1"));
+    let x_cue = find_axis_token(&lower, "xmin").or_else(|| find_axis_token(&lower, "x1"));
+    let y_first = match (y_cue, x_cue) {
         (Some(yi), Some(xi)) => yi < xi,
-        _ => false,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => default_y_first,
     };
     let mut out = Vec::new();
     let mut search_from = 0usize;
@@ -5139,13 +5215,16 @@ mod candidate_tests {
 
         // Plain prose bracket fallback on explicit locate (nested [[...]], x-first & y-first, false-positive rejection).
         let prose = "猫的位置坐标：[[3, 2, 785, 996]]（归一化坐标系）";
-        let prose_boxes = extract_plain_bracket_boxes(prose, "cat", 1600, 1598, 1280, 1278);
+        let prose_boxes =
+            extract_plain_bracket_boxes_with_axis(prose, "cat", 1600, 1598, 1280, 1278, false);
         assert_eq!(prose_boxes.len(), 1);
         assert_eq!(prose_boxes[0]["width"], serde_json::json!(1251));
         assert_eq!(prose_boxes[0]["height"], serde_json::json!(1589));
 
-        let y_first_prose = "Format [ymin, xmin, ymax, xmax]: [100, 200, 300, 800]";
-        let y_boxes = extract_plain_bracket_boxes(y_first_prose, "crane", 1000, 1000, 1000, 1000);
+        // Default Y-first matches `build_localization_prompt`, and word-boundary axis lookup
+        // must not confuse `"box1"` with `"x1"`.
+        let box1_prose = "Box1 [y1, x1, y2, x2]: [100, 200, 300, 800]";
+        let y_boxes = extract_plain_bracket_boxes(box1_prose, "crane", 1000, 1000, 1000, 1000);
         assert_eq!(y_boxes.len(), 1);
         assert_eq!(y_boxes[0]["x"], serde_json::json!(200));
         assert_eq!(y_boxes[0]["y"], serde_json::json!(100));
@@ -5165,13 +5244,23 @@ mod candidate_tests {
             .is_empty()
         );
         assert!(has_explicit_empty_boxes_json(r#"{"boxes": []}"#));
+        assert!(has_explicit_empty_boxes_json("[]"));
+        assert!(has_explicit_empty_boxes_json(
+            "Not found in [0, 0, 1000, 1000]: []"
+        ));
 
-        // Non-locate OCR containing dashboard widget `{x, y, width, height}` must NOT trigger explicit extraction.
+        // Non-locate OCR containing `{x, y, width, height}` (even wrapped in `{"boxes": [...]}`)
+        // must NOT trigger explicit extraction.
         let dashboard_ocr =
             r#"Screenshot shows dashboard JSON: {"position":{"x":0,"y":0,"width":6,"height":4}}"#;
         assert!(
             extract_explicit_vlm_boxes_scaled(dashboard_ocr, 1600, 900, 1280, 720).is_empty(),
             "generic {{x,y,width,height}} OCR text must not be overwritten as bounding boxes"
+        );
+        let wrapped_ocr = r#"{"boxes": [{"x": 0, "y": 0, "width": 6, "height": 4}]}"#;
+        assert!(
+            extract_explicit_vlm_boxes_scaled(wrapped_ocr, 1600, 900, 1280, 720).is_empty(),
+            "wrapped generic {{x,y,width,height}} OCR JSON must not overwrite analysis"
         );
     }
 

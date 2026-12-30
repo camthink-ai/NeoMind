@@ -82,9 +82,9 @@ impl PromptBuilder {
             prompt = strip_sentinels(&prompt, VISION_BEGIN, VISION_END);
             if self.native_vision {
                 prompt = strip_inline_sentinels(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
-                prompt = strip_block(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
+                prompt = strip_line_block(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
             } else {
-                prompt = strip_block(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
+                prompt = strip_line_block(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
                 prompt =
                     strip_inline_sentinels(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
             }
@@ -128,6 +128,24 @@ fn strip_block(s: &str, begin: &str, end: &str) -> String {
             }
             let mut out = String::with_capacity(s.len());
             out.push_str(&s[..start]);
+            out.push_str(&s[finish..]);
+            out
+        }
+        _ => s.to_string(),
+    }
+}
+
+/// Strip a single-line conditional block without eating the preceding newline
+/// so adjacent single-newline lines (e.g. `## Vision\n...`) stay separated.
+fn strip_line_block(s: &str, begin: &str, end: &str) -> String {
+    match (s.find(begin), s.find(end)) {
+        (Some(b), Some(e)) if e >= b => {
+            let mut finish = e + end.len();
+            if finish < s.len() && s.as_bytes()[finish] == b'\n' {
+                finish += 1;
+            }
+            let mut out = String::with_capacity(s.len());
+            out.push_str(&s[..b]);
             out.push_str(&s[finish..]);
             out
         }
@@ -213,19 +231,21 @@ mod tests {
     #[test]
     fn test_vision_when_enabled() {
         let companion_only = PromptBuilder::new().with_vision(true).build_system_prompt();
-        assert!(companion_only.contains("Vision"));
-        assert!(companion_only.contains("analyze images"));
+        assert!(companion_only.contains("## Vision\nYou can inspect and analyze images"));
         assert!(
             !companion_only.contains("You have native vision"),
             "text-only primary with companion VLM must not claim native vision"
         );
+        assert!(!companion_only.contains("<!-- BEGIN_"));
+        assert!(companion_only.contains(".\nFor device/camera images"));
 
         let native = PromptBuilder::new()
             .with_vision(true)
             .with_native_vision(true)
             .build_system_prompt();
-        assert!(native.contains("You have native vision"));
+        assert!(native.contains("## Vision\nYou have native vision"));
         assert!(native.contains("WITHOUT calling `vision(prompt=...)`"));
+        assert!(native.contains("not inline in this turn.\nFor device/camera images"));
         assert!(!native.contains("<!-- BEGIN_"));
     }
 

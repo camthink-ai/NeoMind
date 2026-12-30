@@ -102,72 +102,73 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
         return true;
     }
 
-    let trimmed_end = trimmed.trim_end_matches(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '。' | '！' | '!' | '.' | '？' | '?' | '吧' | '呢' | '啊' | '呀'
-            )
-    });
-    let has_zh_create_skill_clause = [
-        "写一个",
-        "写个",
-        "编写一个",
-        "编写",
-        "创建一个",
-        "创建",
-        "新建一个",
-        "新建",
-        "做一个",
-    ]
-    .iter()
-    .any(|v| {
-        trimmed.match_indices(v).any(|(pos, _)| {
-            // Reject negated phrases like "不用创建技能，帮我创建规则".
-            let before = &trimmed[..pos];
-            let before_clause = before
-                .rsplit(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
-                .next()
-                .unwrap_or(before)
-                .trim_end();
-            if ["不要", "不用", "别", "无需", "不需要", "不是"]
-                .iter()
-                .any(|neg| before_clause.ends_with(neg))
-            {
-                return false;
-            }
-            let after = &trimmed[pos + v.len()..];
-            let clause = after
-                .split(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
-                .next()
-                .unwrap_or(after);
-            let Some(idx) = clause.find("技能") else {
-                return false;
-            };
-            let between = &clause[..idx];
-            if between.chars().count() > 16 {
-                return false;
-            }
-            // Reject "创建一个设备并参考设备管理技能" / "新建定时代理按照巡检技能执行".
-            let creates_other_with_skill_ref =
-                ["参考", "按照", "根据", "依据", "使用", "调用", "复用"]
+    let zh_verb_matches_skill_intent = |verbs: &[&str], require_skill_after: bool| -> bool {
+        verbs.iter().any(|v| {
+            trimmed.match_indices(v).any(|(pos, _)| {
+                // Reject negated phrases like "不用创建技能，帮我创建规则".
+                let before = &trimmed[..pos];
+                let before_clause = before
+                    .rsplit(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
+                    .next()
+                    .unwrap_or(before)
+                    .trim_end();
+                if ["不要", "不用", "别", "无需", "不需要", "不是"]
                     .iter()
-                    .any(|r| between.contains(r))
-                    && [
-                        "设备",
-                        "规则",
-                        "代理",
-                        "扩展",
-                        "仪表盘",
-                        "转换",
-                        "消息",
-                        "通道",
-                    ]
-                    .iter()
-                    .any(|res| between.contains(res));
-            !creates_other_with_skill_ref
+                    .any(|neg| before_clause.ends_with(neg))
+                {
+                    return false;
+                }
+                let after = &trimmed[pos + v.len()..];
+                let clause = after
+                    .split(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
+                    .next()
+                    .unwrap_or(after);
+                let check_slice = if let Some(idx) = clause.find("技能") {
+                    let between = &clause[..idx];
+                    if require_skill_after && between.chars().count() > 24 {
+                        return false;
+                    }
+                    between
+                } else if require_skill_after {
+                    return false;
+                } else {
+                    clause
+                };
+                // Reject "创建一个设备并参考设备管理技能" / "新建定时代理按照巡检技能执行".
+                let creates_other_with_skill_ref =
+                    ["参考", "按照", "根据", "依据", "使用", "调用", "复用"]
+                        .iter()
+                        .any(|r| check_slice.contains(r) || clause.contains(r))
+                        && [
+                            "设备",
+                            "规则",
+                            "代理",
+                            "扩展",
+                            "仪表盘",
+                            "转换",
+                            "消息",
+                            "通道",
+                        ]
+                        .iter()
+                        .any(|res| check_slice.contains(res));
+                !creates_other_with_skill_ref
+            })
         })
-    });
+    };
+    let has_zh_create_skill_clause = zh_verb_matches_skill_intent(
+        &[
+            "写一个",
+            "写个",
+            "编写一个",
+            "编写",
+            "创建一个",
+            "创建",
+            "新建一个",
+            "新建",
+            "做一个",
+        ],
+        true,
+    );
     let has_en_create_skill_clause = [
         "create a skill",
         "create a custom skill",
@@ -185,12 +186,7 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
     ]
     .iter()
     .any(|p| lower.contains(p));
-    let has_explicit_skill_object = has_en_create_skill_clause
-        || has_zh_create_skill_clause
-        || (["写一个", "写个", "编写一个", "创建一个", "新建一个", "新建"]
-            .iter()
-            .any(|v| trimmed.contains(v))
-            && trimmed_end.ends_with("技能"));
+    let has_explicit_skill_object = has_en_create_skill_clause || has_zh_create_skill_clause;
 
     const SKILL_NON_CREATE_EXCLUDED: &[&str] = &[
         "列出技能",
@@ -275,19 +271,20 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
     ]
     .iter()
     .any(|v| contains_ascii_word(&lower, v));
-    let zh_verb = [
-        "创建",
-        "编写",
-        "新建",
-        "写一个",
-        "写个",
-        "保存",
-        "生成",
-        "更新",
-        "整理",
-    ]
-    .iter()
-    .any(|v| trimmed.contains(v));
+    let zh_verb = zh_verb_matches_skill_intent(
+        &[
+            "创建",
+            "编写",
+            "新建",
+            "写一个",
+            "写个",
+            "保存",
+            "生成",
+            "更新",
+            "整理",
+        ],
+        false,
+    );
     en_verb || zh_verb
 }
 
@@ -927,5 +924,16 @@ mod tests {
         assert!(prompt.contains("neomind device list"));
         assert!(prompt.contains("Pitfalls to Avoid"));
         assert!(prompt.chars().count() <= MAX_DISTILL_PROMPT_CHARS);
+    }
+
+    #[test]
+    fn zh_create_skill_guard_rejects_negations_and_other_resource_refs() {
+        assert!(!is_skill_authoring_request(
+            "创建一个设备并参考设备管理技能"
+        ));
+        assert!(!is_skill_authoring_request("不用创建一个技能"));
+        assert!(!is_skill_authoring_request("不要新建技能"));
+        assert!(!is_skill_authoring_request("不用新建技能，帮我列出技能"));
+        assert!(is_skill_authoring_request("创建一个冷库告警排查技能"));
     }
 }

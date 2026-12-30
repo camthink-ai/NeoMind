@@ -175,13 +175,9 @@ fn schema_node_supports_openai_strict(schema: &serde_json::Value) -> bool {
     }
 
     if let Some(items) = obj.get("items") {
-        if items.is_array() {
-            if let Some(arr) = items.as_array()
-                && !arr.iter().all(schema_node_supports_openai_strict)
-            {
-                return false;
-            }
-        } else if !schema_node_supports_openai_strict(items) {
+        // OpenAI strict JSON Schema requires a single schema object for `items`,
+        // rejecting tuple-validation arrays (`"items": [...]`).
+        if items.is_array() || !schema_node_supports_openai_strict(items) {
             return false;
         }
     }
@@ -622,6 +618,27 @@ impl CloudRuntime {
         let thinking_enabled = matches!(thinking, Some(AnthropicThinking::Enabled { .. }));
 
         let has_tools = tools.as_ref().is_some_and(|t| !t.is_empty());
+        // Inject structured JSON / schema constraints into Anthropic `system` when no
+        // tools are active so AI Agents and SDK `llm.complete` honor `json_schema`/`json_mode`.
+        if !has_tools {
+            if let Some(ref schema) = input.params.json_schema {
+                let schema_str = serde_json::to_string(schema).unwrap_or_default();
+                let hint = format!(
+                    "Respond only with a valid JSON object matching this JSON Schema: {schema_str}"
+                );
+                if !system_text.is_empty() {
+                    system_text.push_str("\n\n");
+                }
+                system_text.push_str(&hint);
+            } else if input.params.json_mode == Some(true)
+                && !system_text.to_ascii_lowercase().contains("json")
+            {
+                if !system_text.is_empty() {
+                    system_text.push_str("\n\n");
+                }
+                system_text.push_str("Respond only with valid JSON.");
+            }
+        }
         let tool_choice = if has_tools && self.capabilities().function_calling {
             input.tool_choice.as_ref().and_then(|tc| {
                 use neomind_core::llm::backend::ToolChoice;
@@ -726,6 +743,12 @@ impl CloudRuntime {
             }
             if base.contains("api.deepseek.com") {
                 return CloudProvider::DeepSeek;
+            }
+            if base.contains("open.bigmodel.cn") || base.contains("api.z.ai") {
+                return CloudProvider::GLM;
+            }
+            if base.contains("api.minimax.chat") || base.contains("api.minimaxi.com") {
+                return CloudProvider::MiniMax;
             }
         }
         self.config.provider
@@ -2080,5 +2103,58 @@ mod strict_schema_tests {
             serialized.to_ascii_lowercase().contains("json") && serialized.contains("label"),
             "downgraded DeepSeek request must include JSON word and schema fields: {serialized}"
         );
+    }
+
+    #[test]
+    fn strict_schema_rejects_tuple_items_and_anthropic_injects_json_schema() {
+        let tuple_items = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "pair": { "type": "array", "items": [{"type": "string"}, {"type": "number"}] }
+            },
+            "required": ["pair"],
+            "additionalProperties": false
+        });
+        assert!(!schema_supports_openai_strict(&tuple_items));
+
+        let custom_glm = CloudRuntime::new(
+            CloudConfig::custom("k", "https://open.bigmodel.cn/api/paas/v4")
+                .with_model("glm-4-plus"),
+        )
+        .unwrap();
+        assert_eq!(custom_glm.param_provider(), CloudProvider::GLM);
+
+        let custom_minimax = CloudRuntime::new(
+            CloudConfig::custom("k", "https://api.minimax.chat/v1").with_model("MiniMax-Text-01"),
+        )
+        .unwrap();
+        assert_eq!(custom_minimax.param_provider(), CloudProvider::MiniMax);
+
+        let anthropic = CloudRuntime::new(
+            CloudConfig::anthropic("test-key").with_model("claude-3-5-sonnet-20241022"),
+        )
+        .unwrap();
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "verdict": { "type": "string" } },
+            "required": ["verdict"],
+            "additionalProperties": false
+        });
+        let (req, _url) = anthropic.build_anthropic_request(
+            &LlmInput {
+                messages: vec![Message::user("Evaluate")],
+                params: GenerationParams {
+                    json_schema: Some(schema),
+                    ..Default::default()
+                },
+                model: None,
+                stream: false,
+                tools: None,
+                tool_choice: None,
+            },
+            false,
+        );
+        let sys = req.system.expect("anthropic system prompt injected");
+        assert!(sys.contains("JSON Schema") && sys.contains("verdict"));
     }
 }

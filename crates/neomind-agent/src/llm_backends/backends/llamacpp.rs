@@ -580,8 +580,28 @@ impl LlamaCppRuntime {
                     "schema": schema,
                 }
             });
-        } else if params.json_mode == Some(true) {
-            req_body["response_format"] = serde_json::json!({"type": "json_object"});
+        } else {
+            if self.is_rknn3
+                && let Some(ref schema) = params.json_schema
+                && let Some(msgs) = req_body.get_mut("messages").and_then(|m| m.as_array_mut())
+            {
+                let schema_str = serde_json::to_string(schema).unwrap_or_default();
+                let hint = format!(
+                    "Respond only with a valid JSON object matching this JSON Schema: {schema_str}"
+                );
+                if let Some(sys) = msgs
+                    .iter_mut()
+                    .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
+                    && let Some(content) = sys.get_mut("content").and_then(|c| c.as_str())
+                {
+                    sys["content"] = serde_json::json!(format!("{content}\n\n{hint}"));
+                } else {
+                    msgs.insert(0, serde_json::json!({"role": "system", "content": hint}));
+                }
+            }
+            if params.json_mode == Some(true) {
+                req_body["response_format"] = serde_json::json!({"type": "json_object"});
+            }
         }
     }
 

@@ -658,6 +658,11 @@ pub fn bulk_delete_message_matches_domain(msg: &str, domain: &str) -> bool {
 
 impl TaskState {
     /// Record (or merge targets into) a pending bulk-delete confirmation for `turn`.
+    ///
+    /// When the existing entry for this turn was previously marked `subset_narrowed`
+    /// by Pillar J `ConfirmSubsetModified`, replace it outright rather than merging
+    /// into the stale original full target list so a subsequent confirmation can
+    /// only ever authorize the narrowed subset.
     pub fn record_pending_bulk_delete(
         &mut self,
         domain: String,
@@ -667,6 +672,7 @@ impl TaskState {
         if let Some(existing) = self.pending_bulk_delete.as_mut()
             && existing.turn == turn
             && existing.domain == domain
+            && !existing.subset_narrowed
         {
             for t in targets {
                 if !t.is_empty() && !existing.targets.contains(&t) {
@@ -716,7 +722,8 @@ impl TaskState {
         let Some(p) = self.pending_bulk_delete.as_ref() else {
             return false;
         };
-        if p.domain != domain || current_turn != p.turn.saturating_add(1) {
+        // Never allow a narrowed-subset latch to unlock the original full target list.
+        if p.subset_narrowed || p.domain != domain || current_turn != p.turn.saturating_add(1) {
             return false;
         }
         PendingBulkDelete::is_confirm_message(latest_user_msg)

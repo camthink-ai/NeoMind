@@ -20,6 +20,7 @@ pub(super) struct ToolBatchExecuted {
     pub(super) pre_invalidated_indices: std::collections::HashSet<usize>,
 }
 
+#[cfg(test)]
 pub(super) fn should_defer_after_file_mutation(
     idx: usize,
     real_name: &str,
@@ -354,13 +355,22 @@ pub(super) fn run_tool_batch<'a>(
                             || (!narrowed_single
                                 && super::super::tool_exec::user_requests_bulk_delete(latest_user));
                         if !bulk_behavior {
-                            // Pillar J `ConfirmSubsetModified`: once the user narrows a pending
-                            // bulk delete to a single named target, clear the stale bulk-delete
-                            // latch so a later turn's "confirm" cannot unlock the full batch.
-                            if narrowed_single && pillar_j_subset_narrowed {
+                            // Once the user narrows a pending bulk delete to a single named
+                            // target (via Pillar J or deterministically), clear the stale
+                            // full-batch latch so a later "confirm" cannot unlock all items.
+                            if narrowed_single {
                                 let cleared = {
                                     let mut st = rt.internal_state.write().await;
-                                    st.task_state.clear_pending_bulk_delete()
+                                    if st
+                                        .task_state
+                                        .pending_bulk_delete
+                                        .as_ref()
+                                        .is_some_and(|p| p.domain == domain)
+                                    {
+                                        st.task_state.clear_pending_bulk_delete()
+                                    } else {
+                                        None
+                                    }
                                 };
                                 if let Some(pending) = cleared {
                                     yield PhaseItem::Event(
@@ -416,22 +426,23 @@ pub(super) fn run_tool_batch<'a>(
                         } else {
                             let (pending, emit_confirm_request) = {
                                 let mut st = rt.internal_state.write().await;
-                                let prev_target_count = st
+                                let (prev_target_count, prev_subset_narrowed) = st
                                     .task_state
                                     .pending_bulk_delete
                                     .as_ref()
                                     .filter(|p| {
                                         p.domain == domain && p.turn == rt.call_site_turn
                                     })
-                                    .map(|p| p.targets.len())
-                                    .unwrap_or(0);
+                                    .map(|p| (p.targets.len(), p.subset_narrowed))
+                                    .unwrap_or((0, false));
                                 let pending = st.task_state.record_pending_bulk_delete(
                                     domain.clone(),
                                     all_targets.clone(),
                                     rt.call_site_turn,
                                 );
-                                let emit =
-                                    !same_turn_pending || pending.targets.len() > prev_target_count;
+                                let emit = !same_turn_pending
+                                    || prev_subset_narrowed
+                                    || pending.targets.len() > prev_target_count;
                                 (pending, emit)
                             };
                             if emit_confirm_request {
@@ -495,92 +506,105 @@ pub(super) fn run_tool_batch<'a>(
                     serde_json::Value,
                     Option<crate::toolkit::tool::ToolOutput>,
                 );
-                // Split same-batch prerequisite reads before dependent writes AND split
-                // trailing verification/shell/task/file_read calls behind an earlier
-                // file_write/file_edit so Wave 2 runs against the updated disk state and
-                // cleared PreferKnown/failed-shell strikes.
-                let first_file_mut_idx = tool_inputs.iter().find_map(|item| {
-                    matches!(
-                        crate::tools::resolve_tool_name(&item.1).as_str(),
-                        "file_write" | "file_edit"
-                    )
-                    .then_some(item.0)
-                });
-                let has_task_stop = tool_inputs.iter().any(|item| {
-                    let real_name = crate::tools::resolve_tool_name(&item.1);
-                    is_task_stop_call(&real_name, &item.2)
-                });
-                let waves: Vec<Vec<ToolWaveItem>> =
-                    if tool_inputs.len() > 1 {
-                        let mut wave1 = Vec::new();
-                        let mut same_path_waves: Vec<Vec<ToolWaveItem>> = Vec::new();
-                        let mut wave2 = Vec::new();
-                        let mut wave1_file_paths: std::collections::HashSet<String> =
-                            std::collections::HashSet::new();
-                        let mut wave1_has_file_mut = false;
-                        for item in tool_inputs {
-                            let real_name = crate::tools::resolve_tool_name(&item.1);
-                            let is_stop_call = is_task_stop_call(&real_name, &item.2);
-                            let defer_after_edit = !is_stop_call
-                                && should_defer_after_file_mutation(
-                                    item.0,
-                                    &real_name,
-                                    first_file_mut_idx,
-                                );
-                            let defer_after_stop = should_defer_after_task_stop(
-                                &real_name,
-                                is_stop_call,
-                                has_task_stop,
-                            );
-                            if defer_after_edit || defer_after_stop {
-                                wave2.push(item);
-                            } else if matches!(real_name.as_str(), "file_write" | "file_edit") {
-                                let norm_path = item
-                                    .2
-                                    .get("path")
-                                    .or_else(|| item.2.get("file_path"))
-                                    .and_then(|v| v.as_str())
-                                    .map(|p| {
-                                        p.trim()
-                                            .trim_start_matches("./")
-                                            .replace('\\', "/")
-                                    })
-                                    .filter(|p| !p.is_empty());
-                                let collides_with_wave1 = match &norm_path {
-                                    Some(p) => wave1_file_paths.contains(p),
-                                    None => wave1_has_file_mut,
-                                };
-                                if collides_with_wave1 {
-                                    // Serialize same-path file mutations across sequential waves
-                                    // before trailing shell/file_read verification in `wave2`.
-                                    same_path_waves.push(vec![item]);
-                                } else {
-                                    wave1_has_file_mut = true;
-                                    if let Some(p) = norm_path {
-                                        wave1_file_paths.insert(p);
+                // Chronologically partition tool calls into waves so:
+                // - Independent reads or distinct-path file writes execute concurrently in one wave.
+                // - Same-path file mutations (`file_write`/`file_edit`) serialize across waves.
+                // - Interleaved `file_read`/`shell`/`task` <-> `file_write`/`file_edit` preserve
+                //   strict causal order (e.g. `[file_write, shell, file_edit]` runs in 3 waves,
+                //   and `[file_read, file_edit]` runs read before edit).
+                // - `task` stop calls complete in an earlier wave before trailing verification.
+                let normalize_batch_path = |args: &serde_json::Value| -> Option<String> {
+                    args.get("path")
+                        .or_else(|| args.get("file_path"))
+                        .and_then(|v| v.as_str())
+                        .map(|raw| {
+                            let replaced = raw.trim().replace('\\', "/");
+                            let mut s = replaced.as_str();
+                            while let Some(rest) = s.strip_prefix("./") {
+                                s = rest;
+                            }
+                            let mut collapsed = String::with_capacity(s.len());
+                            let mut prev_slash = false;
+                            for ch in s.chars() {
+                                if ch == '/' {
+                                    if !prev_slash {
+                                        collapsed.push(ch);
                                     }
-                                    wave1.push(item);
+                                    prev_slash = true;
+                                } else {
+                                    collapsed.push(ch);
+                                    prev_slash = false;
                                 }
-                            } else {
-                                wave1.push(item);
+                            }
+                            collapsed
+                        })
+                        .filter(|p| !p.is_empty())
+                };
+                let waves: Vec<Vec<ToolWaveItem>> = if tool_inputs.len() > 1 {
+                    let mut all_waves: Vec<Vec<ToolWaveItem>> = Vec::new();
+                    let mut cur_wave: Vec<ToolWaveItem> = Vec::new();
+                    let mut cur_file_paths: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    let mut cur_has_file_mut = false;
+                    let mut cur_has_shell_or_read = false;
+                    let mut cur_has_task_stop = false;
+
+                    for item in tool_inputs {
+                        let real_name = crate::tools::resolve_tool_name(&item.1);
+                        let is_stop_call = is_task_stop_call(&real_name, &item.2);
+                        let is_file_mut = matches!(real_name.as_str(), "file_write" | "file_edit");
+                        let is_shell_or_read =
+                            !is_stop_call && matches!(real_name.as_str(), "shell" | "task" | "file_read");
+                        let norm_path = if is_file_mut {
+                            normalize_batch_path(&item.2)
+                        } else {
+                            None
+                        };
+
+                        let must_split = !cur_wave.is_empty()
+                            && ((cur_has_task_stop
+                                && should_defer_after_task_stop(&real_name, is_stop_call, true))
+                                || (cur_has_file_mut && is_shell_or_read)
+                                || (cur_has_shell_or_read && is_file_mut)
+                                || (is_file_mut
+                                    && match &norm_path {
+                                        Some(p) => cur_file_paths.contains(p),
+                                        None => cur_has_file_mut,
+                                    }));
+
+                        if must_split {
+                            all_waves.push(std::mem::take(&mut cur_wave));
+                            cur_file_paths.clear();
+                            cur_has_file_mut = false;
+                            cur_has_shell_or_read = false;
+                            cur_has_task_stop = false;
+                        }
+
+                        if is_stop_call {
+                            cur_has_task_stop = true;
+                        }
+                        if is_file_mut {
+                            cur_has_file_mut = true;
+                            if let Some(p) = norm_path {
+                                cur_file_paths.insert(p);
                             }
                         }
-                        let mut all_waves = Vec::new();
-                        if !wave1.is_empty() {
-                            all_waves.push(wave1);
+                        if is_shell_or_read {
+                            cur_has_shell_or_read = true;
                         }
-                        all_waves.extend(same_path_waves);
-                        if !wave2.is_empty() {
-                            all_waves.push(wave2);
-                        }
-                        if all_waves.is_empty() {
-                            vec![Vec::new()]
-                        } else {
-                            all_waves
-                        }
+                        cur_wave.push(item);
+                    }
+                    if !cur_wave.is_empty() {
+                        all_waves.push(cur_wave);
+                    }
+                    if all_waves.is_empty() {
+                        vec![Vec::new()]
                     } else {
-                        vec![tool_inputs]
-                    };
+                        all_waves
+                    }
+                } else {
+                    vec![tool_inputs]
+                };
 
                 let total_waves = waves.len();
                 let mut tool_results_executed = Vec::new();
