@@ -1943,12 +1943,17 @@ impl LargeDataCache {
             .retain(|k, _| !k.starts_with("user_image") && k != "edited_image");
     }
 
-    pub fn store_user_image(&mut self, key: &str, data_url: &str) {
-        if !data_url.starts_with("data:image/") {
+    pub fn store_user_image(&mut self, key: &str, image_ref: &str) {
+        let trimmed = image_ref.trim();
+        let is_data_url = trimmed.starts_with("data:image/");
+        let is_internal_url = trimmed.starts_with("/api/images/")
+            && trimmed.len() > "/api/images/".len()
+            && !trimmed.contains("..");
+        if !is_data_url && !is_internal_url {
             tracing::warn!(
-                len = data_url.len(),
+                len = image_ref.len(),
                 key = %key,
-                "store_user_image: ignoring non-image data URL"
+                "store_user_image: ignoring unsupported image reference"
             );
             return;
         }
@@ -1956,9 +1961,9 @@ impl LargeDataCache {
             self.entries.remove("edited_image");
         }
         let cached = CachedLargeResult {
-            content_type: Self::detect_content_type(data_url),
-            data: data_url.to_string(),
-            size_bytes: data_url.len(),
+            content_type: Self::detect_content_type(trimmed),
+            data: trimmed.to_string(),
+            size_bytes: trimmed.len(),
             cached_at: chrono::Utc::now().timestamp(),
             seq: next_cache_seq(),
         };
@@ -4416,6 +4421,8 @@ impl AgentInternalState {
                 );
             }
             None => {
+                self.task_state
+                    .expire_confirm_requests(super::task_continuity::TaskState::now_ms());
                 let content = message.content.as_ref();
                 if super::task_continuity::is_authorize_new_operation_phrase(content) {
                     // Phrase only when exactly one valid pending confirm;
@@ -4435,8 +4442,11 @@ impl AgentInternalState {
                 } else {
                     // A brand-new ordinary user request supersedes a previously
                     // cancelled task so future mutating writes in this session
-                    // are not permanently blocked by `TaskStatus::Cancelled`.
+                    // are not permanently blocked by `TaskStatus::Cancelled`, and
+                    // invalidates stale failed workspace shell runs so users can
+                    // re-run scripts after external fixes.
                     self.task_state.resume_from_cancelled_for_new_turn();
+                    self.task_state.invalidate_failed_shell_operations();
                 }
             }
         }
@@ -5019,6 +5029,48 @@ mod tests {
         let (latest, source) = cache.get_latest_image().expect("latest image must exist");
         assert_eq!(source, "user_image");
         assert_eq!(latest, resolved);
+    }
+
+    #[test]
+    fn test_store_user_image_accepts_persisted_api_handle_and_clears_stale_edit() {
+        // Regression: stream_multimodal passes persisted `/api/images/chat-....jpg`
+        // handles to `store_user_image`; previously only `data:image/` was accepted,
+        // silently dropping `$cached:user_image` and leaving stale `edited_image` behind.
+        let mut cache = LargeDataCache::new();
+        cache.store_latest_image_ref("/api/images/prev_edit.jpg");
+        assert!(cache.resolve_reference("$cached:edited_image").is_some());
+
+        let persisted = "/api/images/chat-8dc3076ba21634b3.jpg";
+        cache.store_user_image("user_image", persisted);
+
+        assert_eq!(
+            cache.resolve_reference("$cached:user_image").as_deref(),
+            Some(persisted)
+        );
+        assert!(
+            cache.resolve_reference("$cached:edited_image").is_none(),
+            "new user_image upload must clear stale edited_image"
+        );
+        assert_eq!(
+            cache.get_latest_image(),
+            Some((persisted.to_string(), "user_image".to_string()))
+        );
+        assert_eq!(
+            cache.get_latest_image_for_tool("image_edit"),
+            Some((persisted.to_string(), "user_image".to_string()))
+        );
+        assert_eq!(
+            cache.get_latest_image_for_tool("vision"),
+            Some((persisted.to_string(), "user_image".to_string()))
+        );
+
+        // Traversal or non-image paths remain rejected.
+        cache.store_user_image("user_image_bad1", "/api/images/../secret.jpg");
+        cache.store_user_image("user_image_bad2", "/etc/passwd");
+        cache.store_user_image("user_image_bad3", "/api/images/");
+        assert!(cache.resolve_reference("$cached:user_image_bad1").is_none());
+        assert!(cache.resolve_reference("$cached:user_image_bad2").is_none());
+        assert!(cache.resolve_reference("$cached:user_image_bad3").is_none());
     }
 
     #[test]

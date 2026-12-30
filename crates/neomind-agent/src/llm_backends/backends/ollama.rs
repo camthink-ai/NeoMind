@@ -224,7 +224,12 @@ impl OllamaRuntime {
                 }
             }
             Ok(response) => {
-                tracing::warn!(status = %response.status(), "Ollama show request failed");
+                tracing::warn!(
+                    model = %self.model,
+                    endpoint = %self.config.endpoint,
+                    status = %response.status(),
+                    "Ollama show request failed"
+                );
                 None
             }
             Err(e) => {

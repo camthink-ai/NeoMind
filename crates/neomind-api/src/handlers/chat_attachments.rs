@@ -390,7 +390,15 @@ impl TurnAttachmentCollector {
 
             "__default_image_edit__".to_string()
         }
-        if tool == "image_edit" {
+        let is_annotated_vision = tool == "vision"
+            && parsed.as_ref().is_some_and(|v| {
+                v.get("annotated").and_then(Value::as_bool) == Some(true)
+                    || v.get("data")
+                        .and_then(|d| d.get("annotated"))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+            });
+        if tool == "image_edit" || is_annotated_vision {
             if is_zero_pixel_image_edit(parsed.as_ref()) {
                 return;
             }
@@ -1562,12 +1570,18 @@ fn classify_image_origin(tool: &str, args: &Value, url: &str) -> ImageOrigin {
     if tool == "image_edit" {
         return ImageOrigin::Produced;
     }
-    if tool == "device" {
-        return ImageOrigin::Queried;
-    }
     let is_three_segment = url
         .strip_prefix("/api/images/")
         .is_some_and(|rest| rest.split('/').count() == 3);
+    if tool == "vision"
+        && args.get("annotate").and_then(Value::as_bool) == Some(true)
+        && !is_three_segment
+    {
+        return ImageOrigin::Produced;
+    }
+    if tool == "device" {
+        return ImageOrigin::Queried;
+    }
     if tool == "shell"
         && let Some(cmd) = args.get("command").and_then(Value::as_str)
     {
@@ -1743,6 +1757,9 @@ fn extract_image_urls_from_tool_result(result: &str) -> Vec<String> {
 fn derive_image_source_label(tool: &str, args: &Value) -> Option<String> {
     if tool == "image_edit" {
         return Some("Edited image".to_string());
+    }
+    if tool == "vision" && args.get("annotate").and_then(Value::as_bool) == Some(true) {
+        return Some("Annotated image".to_string());
     }
     if tool == "shell"
         && let Some(cmd) = args.get("command").and_then(|v| v.as_str())
@@ -2875,6 +2892,48 @@ mod tests {
             }
             std::fs::write(p, b"img-bytes").unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn annotated_vision_collapses_same_source_lineage_and_labels_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
+        let orig = "/api/images/chat-crane.jpg";
+        let ann1 = "/api/images/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jpg";
+        let ann2 = "/api/images/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jpg";
+        seed_served_images(&state.data_dir, &[orig, ann1, ann2]);
+
+        let mut c = TurnAttachmentCollector::new();
+        c.record_tool_start(
+            "vision",
+            &json!({"image": orig, "locate": "crane", "annotate": true}),
+        );
+        c.record_tool_end(
+            "vision",
+            &json!({"annotated": true, "url": ann1, "source_image": orig, "status": "success"})
+                .to_string(),
+            true,
+        );
+        c.record_tool_start(
+            "vision",
+            &json!({"image": orig, "locate": "yellow crane", "annotate": true}),
+        );
+        c.record_tool_end(
+            "vision",
+            &json!({"annotated": true, "url": ann2, "source_image": orig, "status": "success"})
+                .to_string(),
+            true,
+        );
+
+        let attachments = finalize_turn_attachments(&state, c, "Done").await;
+        assert_eq!(
+            attachments.len(),
+            1,
+            "annotated retries must dedup: {attachments:?}"
+        );
+        assert_eq!(attachments[0].image_url.as_deref(), Some(ann2));
+        assert_eq!(attachments[0].title, "Annotated image");
     }
 
     #[tokio::test]

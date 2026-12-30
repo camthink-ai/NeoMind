@@ -662,7 +662,12 @@ impl Tool for ImageEditTool {
         let (out_bytes, mime, ext) = encode_with_quality(&img, target_format, params.quality)?;
 
         // 5. Write to data/images/<filename>.
-        let path = self.write_output(&out_bytes, ext, params.output_filename.as_deref())?;
+        let path = write_image_bytes_to_dir(
+            &neomind_core::paths::images_dir_for(&self.data_dir),
+            &out_bytes,
+            ext,
+            params.output_filename.as_deref(),
+        )?;
 
         // 6. Build response.
         let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -712,66 +717,138 @@ impl Tool for ImageEditTool {
     }
 }
 
+/// Pixel bounding box for one-step annotation rendering (e.g. `vision(locate=..., annotate=true)`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AnnotatedBoxRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Persisted image metadata returned by [`render_annotated_boxes_to_file`].
+#[derive(Debug, Clone)]
+pub(crate) struct RenderedAnnotatedImage {
+    pub path: String,
+    pub url: String,
+    pub size_bytes: usize,
+}
+
+/// Render hollow red bounding boxes onto full-resolution raw image bytes and
+/// persist atomically under `images_dir` as `/api/images/<uuid>.<ext>`.
+pub(crate) fn render_annotated_boxes_to_file(
+    raw_bytes: &[u8],
+    input_mime: &str,
+    boxes: &[AnnotatedBoxRect],
+    images_dir: &std::path::Path,
+) -> Result<RenderedAnnotatedImage> {
+    if boxes.is_empty() {
+        return Err(ToolError::InvalidArguments(
+            "render_annotated_boxes_to_file requires at least one box".into(),
+        ));
+    }
+    let mut img = image::load_from_memory(raw_bytes)
+        .map_err(|e| ToolError::Execution(format!("decode image for annotation failed: {e}")))?;
+    let stroke_width = ((img.width().min(img.height())) / 160).clamp(3, 8);
+    let red = image::Rgba([255, 48, 48, 255]);
+    for b in boxes {
+        if b.width == 0 || b.height == 0 {
+            continue;
+        }
+        apply_draw_rect(
+            &mut img,
+            b.x,
+            b.y,
+            b.width,
+            b.height,
+            red,
+            stroke_width,
+            None,
+        )
+        .map_err(|e| ToolError::Execution(format!("draw_rect annotation failed: {e}")))?;
+    }
+    let target_format = infer_output_format(input_mime);
+    let (out_bytes, _mime, ext) = encode_with_quality(&img, target_format, None)?;
+    let path = write_image_bytes_to_dir(images_dir, &out_bytes, ext, None)?;
+    let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    Ok(RenderedAnnotatedImage {
+        path: path.to_string_lossy().into_owned(),
+        url: format!("/api/images/{filename}"),
+        size_bytes: out_bytes.len(),
+    })
+}
+
+#[cfg(test)]
 impl ImageEditTool {
-    /// Write the encoded image bytes to `<data_dir>/images/<filename>`.
-    ///
-    /// Returns the **absolute** path. CRITICAL: do NOT use
-    /// `std::fs::canonicalize` here — on macOS it resolves `/tmp` to
-    /// `/private/tmp` (which lives under `/var/` in some layouts), and
-    /// `vision.rs` blocklists `/var/`. `current_dir().join(rel)` gives an
-    /// absolute path without resolving symlinks.
     fn write_output(
         &self,
         bytes: &[u8],
         ext: &str,
         filename: Option<&str>,
     ) -> Result<std::path::PathBuf> {
-        let images_dir = neomind_core::paths::images_dir_for(&self.data_dir);
-        std::fs::create_dir_all(&images_dir)
-            .map_err(|e| ToolError::Execution(format!("create data/images failed: {}", e)))?;
-
-        let final_name = match filename {
-            None => format!("{}.{}", uuid::Uuid::new_v4(), ext),
-            Some(name) => {
-                let unwrapped = unwrap_images_dir_output_filename(&images_dir, name);
-                sanitize_filename(unwrapped, ext)?
-            }
-        };
-
-        let mut path = images_dir.join(&final_name);
-        if path.exists() {
-            // Name collision — append a short UUID suffix to avoid clobbering.
-            let suffix: String = uuid::Uuid::new_v4().to_string().chars().take(6).collect();
-            let stem: String = final_name.split('.').next().unwrap_or("img").to_string();
-            let new_name = format!("{}_{}.{}", stem, suffix, ext);
-            path = images_dir.join(new_name);
-        }
-
-        // Write to a .tmp sidecar then rename — atomic on the same filesystem.
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, bytes)
-            .map_err(|e| ToolError::Execution(format!("write failed: {}", e)))?;
-        std::fs::rename(&tmp, &path)
-            .map_err(|e| ToolError::Execution(format!("rename failed: {}", e)))?;
-
-        if let Some(rel_name) = path.file_name().and_then(|n| n.to_str()) {
-            let mime = match ext.to_ascii_lowercase().as_str() {
-                "jpg" | "jpeg" => "image/jpeg",
-                "webp" => "image/webp",
-                "gif" => "image/gif",
-                "bmp" => "image/bmp",
-                "tiff" | "tif" => "image/tiff",
-                _ => "image/png",
-            };
-            neomind_core::s3::notify_image_saved(rel_name, &path, mime);
-        }
-
-        // Build absolute path WITHOUT canonicalize (see doc comment above).
-        let abs = std::env::current_dir()
-            .map_err(|e| ToolError::Execution(format!("current_dir failed: {}", e)))?
-            .join(&path);
-        Ok(abs)
+        write_image_bytes_to_dir(
+            &neomind_core::paths::images_dir_for(&self.data_dir),
+            bytes,
+            ext,
+            filename,
+        )
     }
+}
+
+/// Write encoded image bytes atomically to `<images_dir>/<filename>`.
+///
+/// Returns the **absolute** path without `canonicalize` (on macOS `canonicalize`
+/// resolves `/tmp` to `/private/tmp`, which `vision.rs` blocklists under `/var/`).
+fn write_image_bytes_to_dir(
+    images_dir: &std::path::Path,
+    bytes: &[u8],
+    ext: &str,
+    filename: Option<&str>,
+) -> Result<std::path::PathBuf> {
+    std::fs::create_dir_all(images_dir)
+        .map_err(|e| ToolError::Execution(format!("create data/images failed: {}", e)))?;
+
+    let final_name = match filename {
+        None => format!("{}.{}", uuid::Uuid::new_v4(), ext),
+        Some(name) => {
+            let unwrapped = unwrap_images_dir_output_filename(images_dir, name);
+            sanitize_filename(unwrapped, ext)?
+        }
+    };
+
+    let mut path = images_dir.join(&final_name);
+    if path.exists() {
+        // Name collision — append a short UUID suffix to avoid clobbering.
+        let suffix: String = uuid::Uuid::new_v4().to_string().chars().take(6).collect();
+        let stem: String = final_name.split('.').next().unwrap_or("img").to_string();
+        let new_name = format!("{}_{}.{}", stem, suffix, ext);
+        path = images_dir.join(new_name);
+    }
+
+    // Write to a .tmp sidecar then rename — atomic on the same filesystem.
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)
+        .map_err(|e| ToolError::Execution(format!("write failed: {}", e)))?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| ToolError::Execution(format!("rename failed: {}", e)))?;
+
+    if let Some(rel_name) = path.file_name().and_then(|n| n.to_str()) {
+        let mime = match ext.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "tiff" | "tif" => "image/tiff",
+            _ => "image/png",
+        };
+        neomind_core::s3::notify_image_saved(rel_name, &path, mime);
+    }
+
+    // Build absolute path WITHOUT canonicalize (see doc comment above).
+    let abs = std::env::current_dir()
+        .map_err(|e| ToolError::Execution(format!("current_dir failed: {}", e)))?
+        .join(&path);
+    Ok(abs)
 }
 
 /// Unwrap `/api/images/<name>` or `<images_dir>/<name>` when a caller echoes
@@ -1138,45 +1215,58 @@ fn resolve_operation_coordinates(
                 obj.get("y"),
                 obj.get("width"),
                 obj.get("height"),
-            ) && is_unit_normalized_json(&[vx, vy, vw, vh])
-            {
-                let (x, y, w, h) = (
-                    vx.as_f64().unwrap(),
-                    vy.as_f64().unwrap(),
-                    vw.as_f64().unwrap(),
-                    vh.as_f64().unwrap(),
-                );
-                let mut x_px = (x * img_w as f64).round() as u64;
-                let mut y_px = (y * img_h as f64).round() as u64;
-                let mut w_px = if w > 0.0 {
-                    ((w * img_w as f64).round() as u64).max(1)
-                } else {
-                    0
-                };
-                let mut h_px = if h > 0.0 {
-                    ((h * img_h as f64).round() as u64).max(1)
-                } else {
-                    0
-                };
-                if op_type == "crop" {
-                    if x < 1.0 && w > 0.0 {
-                        x_px = x_px.min((img_w as u64).saturating_sub(1));
+            ) {
+                if is_unit_normalized_json(&[vx, vy, vw, vh]) {
+                    let (x, y, w, h) = (
+                        vx.as_f64().unwrap(),
+                        vy.as_f64().unwrap(),
+                        vw.as_f64().unwrap(),
+                        vh.as_f64().unwrap(),
+                    );
+                    let mut x_px = (x * img_w as f64).round() as u64;
+                    let mut y_px = (y * img_h as f64).round() as u64;
+                    let mut w_px = if w > 0.0 {
+                        ((w * img_w as f64).round() as u64).max(1)
+                    } else {
+                        0
+                    };
+                    let mut h_px = if h > 0.0 {
+                        ((h * img_h as f64).round() as u64).max(1)
+                    } else {
+                        0
+                    };
+                    if op_type == "crop" {
+                        if x < 1.0 && w > 0.0 {
+                            x_px = x_px.min((img_w as u64).saturating_sub(1));
+                        }
+                        if y < 1.0 && h > 0.0 {
+                            y_px = y_px.min((img_h as u64).saturating_sub(1));
+                        }
+                        if x + w <= 1.0 + 1e-6 {
+                            w_px = w_px.min((img_w as u64).saturating_sub(x_px));
+                        }
+                        if y + h <= 1.0 + 1e-6 {
+                            h_px = h_px.min((img_h as u64).saturating_sub(y_px));
+                        }
                     }
-                    if y < 1.0 && h > 0.0 {
-                        y_px = y_px.min((img_h as u64).saturating_sub(1));
-                    }
-                    if x + w <= 1.0 + 1e-6 {
-                        w_px = w_px.min((img_w as u64).saturating_sub(x_px));
-                    }
-                    if y + h <= 1.0 + 1e-6 {
-                        h_px = h_px.min((img_h as u64).saturating_sub(y_px));
+                    obj.insert("x".to_string(), Value::from(x_px));
+                    obj.insert("y".to_string(), Value::from(y_px));
+                    obj.insert("width".to_string(), Value::from(w_px));
+                    obj.insert("height".to_string(), Value::from(h_px));
+                    return Ok(true);
+                }
+                if let (Some(x), Some(y), Some(w), Some(h)) =
+                    (vx.as_f64(), vy.as_f64(), vw.as_f64(), vh.as_f64())
+                {
+                    let vals = [x, y, w, h];
+                    let has_gt_one = vals.iter().any(|&v| v.is_finite() && v > 1.0);
+                    let has_unit_frac = vals.iter().any(|&v| v.is_finite() && v > 0.0 && v < 1.0);
+                    if has_gt_one && has_unit_frac {
+                        return Err(ToolError::InvalidArguments(format!(
+                            "operations[{op_idx}] ({op_type}) mixes normalized 0..1 fractions with pixel coordinates > 1 (x={x}, y={y}, width={w}, height={h}). Pass EITHER all integer pixels from vision.boxes (0..{img_w} x 0..{img_h}) OR all 0..1 floats."
+                        )));
                     }
                 }
-                obj.insert("x".to_string(), Value::from(x_px));
-                obj.insert("y".to_string(), Value::from(y_px));
-                obj.insert("width".to_string(), Value::from(w_px));
-                obj.insert("height".to_string(), Value::from(h_px));
-                return Ok(true);
             }
             round_obj_int_field(obj, "x", signed_origin);
             round_obj_int_field(obj, "y", signed_origin);
@@ -1592,16 +1682,25 @@ fn apply_operation(
             color,
             stroke_width,
             fill,
-        } => apply_draw_rect(
-            img,
-            *x,
-            *y,
-            *width,
-            *height,
-            color.0,
-            *stroke_width,
-            fill.clone().map(|c| c.0),
-        ),
+        } => {
+            if let Some(fill_color) = fill
+                && fill_color.0.0[3] >= 200
+            {
+                warnings.push(format!(
+                    "operations[{op_index}] (draw_rect): opaque `fill` covers the target interior; omit `fill` for hollow bounding boxes (or use low-alpha rgba)."
+                ));
+            }
+            apply_draw_rect(
+                img,
+                *x,
+                *y,
+                *width,
+                *height,
+                color.0,
+                *stroke_width,
+                fill.clone().map(|c| c.0),
+            )
+        }
         Operation::DrawCircle {
             cx,
             cy,
@@ -4483,6 +4582,52 @@ mod color_tests {
             assert!(
                 msg.contains("numeric \"x\" and \"y\""),
                 "expected actionable x/y hint in error: {msg}"
+            );
+
+            // 5. Mixed normalized (0..1) and pixel (>1) rect coords are rejected cleanly
+            //    (prevents invisible 1x1 dots when models mix vision.boxes with normalized values).
+            let mixed_wh = tool
+                .execute(serde_json::json!({
+                    "image": make_test_png_data_url(200, 100),
+                    "operations": [{ "type": "draw_rect", "x": 1.6, "y": 3.2, "width": 0.89, "height": 0.987 }]
+                }))
+                .await
+                .expect_err("mixed pixel origin + normalized size must be rejected");
+            assert!(
+                mixed_wh.to_string().contains("mixes normalized 0..1"),
+                "expected mixed-unit hint: {mixed_wh}"
+            );
+
+            let mixed_xy = tool
+                .execute(serde_json::json!({
+                    "image": make_test_png_data_url(200, 100),
+                    "operations": [{ "type": "draw_rect", "x": 0.22, "y": 0.0, "width": 120, "height": 50 }]
+                }))
+                .await
+                .expect_err("mixed normalized origin + pixel size must be rejected");
+            assert!(
+                mixed_xy.to_string().contains("mixes normalized 0..1"),
+                "expected mixed-unit hint: {mixed_xy}"
+            );
+
+            // 6. Opaque `fill` on draw_rect surfaces an explicit warning about covering interior.
+            let opaque = tool
+                .execute(serde_json::json!({
+                    "image": make_test_png_data_url(200, 100),
+                    "operations": [{ "type": "draw_rect", "x": 10, "y": 10, "width": 40, "height": 30, "color": "red", "fill": "red" }]
+                }))
+                .await
+                .expect("opaque fill still executes");
+            let warn_text = opaque.data["warnings"]
+                .as_array()
+                .expect("opaque fill should emit a warning")
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                warn_text.contains("omit `fill`"),
+                "expected hollow-box warning, got: {warn_text}"
             );
         }
 
