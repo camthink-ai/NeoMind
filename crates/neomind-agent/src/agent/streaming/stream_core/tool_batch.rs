@@ -309,6 +309,18 @@ pub(super) fn run_tool_batch<'a>(
                                 all_targets.push(t.clone());
                             }
                         }
+                        let (same_turn_pending, pillar_j_subset_narrowed) = {
+                            let st = rt.internal_state.read().await;
+                            let same = st
+                                .task_state
+                                .has_same_turn_pending_bulk_delete(&domain, rt.call_site_turn);
+                            let subset = st
+                                .task_state
+                                .pending_bulk_delete
+                                .as_ref()
+                                .is_some_and(|p| p.domain == domain && p.subset_narrowed);
+                            (same, subset)
+                        };
                         let narrowed = super::super::tool_exec::user_narrowed_to_single_delete(latest_user);
                         let explicit_single =
                             super::super::tool_exec::user_explicitly_requests_single_target_delete(
@@ -316,23 +328,18 @@ pub(super) fn run_tool_batch<'a>(
                             );
                         let narrowed_single = all_targets.len() == 1
                             && !all_targets[0].is_empty()
-                            && (narrowed || explicit_single)
+                            && (narrowed || explicit_single || pillar_j_subset_narrowed)
                             && super::super::tool_exec::message_names_target_token(
                                 latest_user,
                                 &all_targets[0],
                             );
                         let narrowed_wrong_target = all_targets.len() == 1
                             && !all_targets[0].is_empty()
-                            && narrowed
+                            && (narrowed || pillar_j_subset_narrowed)
                             && !super::super::tool_exec::message_names_target_token(
                                 latest_user,
                                 &all_targets[0],
                             );
-                        let same_turn_pending = {
-                            let st = rt.internal_state.read().await;
-                            st.task_state
-                                .has_same_turn_pending_bulk_delete(&domain, rt.call_site_turn)
-                        };
                         let single_policy_required =
                             super::super::tool_exec::single_device_delete_policy_requires_confirm(
                                 &domain,

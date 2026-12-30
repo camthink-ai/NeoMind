@@ -32,7 +32,6 @@ pub const DEFAULT_IM_OUTREACH_THRESHOLD: f32 = 0.60;
 pub const DEFAULT_IM_QUIET_BREAK_THRESHOLD: f32 = 0.70;
 pub const DEFAULT_IM_OUTREACH_TIMEOUT_MS: u64 = 3_000;
 const CRITICAL_SUPPRESS_THRESHOLD: f32 = 0.85;
-const CRITICAL_QUIET_HOLD_CEILING: f32 = 0.25;
 const MAX_RECENT_PUSHED: usize = 64;
 
 /// Runtime mode for Pillar M.
@@ -463,7 +462,8 @@ pub fn decode_outreach_answers(
     };
     let mut reason = format!("model:{raw_action:?}({action_conf:.2})");
 
-    // Hard safety floor for Critical alerts.
+    // Hard safety floor for Critical alerts: never defer Critical overnight into BatchDigest
+    // or hide as InAppOnly; only allow SuppressRedundant on repeated duplicates.
     if severity == MessageSeverity::Critical {
         match action {
             OutreachAction::SuppressRedundant
@@ -475,13 +475,8 @@ pub fn decode_outreach_answers(
             OutreachAction::InAppOnly
             | OutreachAction::SuppressRedundant
             | OutreachAction::BatchDigest => {
-                if is_quiet_hours && p_break_quiet < CRITICAL_QUIET_HOLD_CEILING {
-                    action = OutreachAction::BatchDigest;
-                    reason = format!("critical_quiet_low_urgency({p_break_quiet:.2})");
-                } else {
-                    action = OutreachAction::PushNow;
-                    reason = "floor:critical_push_now".to_string();
-                }
+                action = OutreachAction::PushNow;
+                reason = "floor:critical_push_now".to_string();
             }
             OutreachAction::PushNow => {}
         }
@@ -615,19 +610,15 @@ pub async fn evaluate_im_outreach(
                 .get("is_quiet_hours")
                 .and_then(|v| v.as_bool())
                 .unwrap_or_else(|| cfg.quiet_hours.is_some_and(|w| w.is_active_now()));
-            // Re-enforce Critical safety floor on fused verdicts (never InAppOnly or first-occurrence SuppressRedundant).
+            // Re-enforce Critical safety floor on fused verdicts (never InAppOnly,
+            // overnight BatchDigest, or first-occurrence SuppressRedundant).
             if msg.severity == MessageSeverity::Critical {
                 match action {
                     OutreachAction::InAppOnly
                     | OutreachAction::SuppressRedundant
                     | OutreachAction::BatchDigest => {
-                        if is_quiet_hours && p_break < CRITICAL_QUIET_HOLD_CEILING {
-                            action = OutreachAction::BatchDigest;
-                            reason = format!("fused:critical_quiet_low_urgency({p_break:.2})");
-                        } else {
-                            action = OutreachAction::PushNow;
-                            reason = "fused:floor_critical_push_now".to_string();
-                        }
+                        action = OutreachAction::PushNow;
+                        reason = "fused:floor_critical_push_now".to_string();
                     }
                     OutreachAction::PushNow => {}
                 }

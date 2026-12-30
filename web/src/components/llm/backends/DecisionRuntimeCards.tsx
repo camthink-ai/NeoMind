@@ -173,9 +173,13 @@ export function DecisionRuntimeCards({
                     : 'bg-muted-foreground'
                 }`}
               />
-              {builtinStatus.decision.running
-                ? t('plugins:llm.decisionCompanionStatusRunning')
-                : t('plugins:llm.decisionCompanionStatusStopped')}
+              {globalDisabled
+                ? t('plugins:llm.decisionCompanionStatusBypassed')
+                : runtimeDetached
+                  ? t('plugins:llm.decisionCompanionStatusDetached')
+                  : builtinStatus.decision.running
+                    ? t('plugins:llm.decisionCompanionStatusRunning')
+                    : t('plugins:llm.decisionCompanionStatusStopped')}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2 text-muted-foreground">

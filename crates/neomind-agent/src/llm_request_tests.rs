@@ -3401,3 +3401,156 @@ async fn llamacpp_local_native_tools_strict_append_only_pins_turn_context_across
             .contains("[User request (reply in English): Check the created device status now]")
     );
 }
+
+#[tokio::test]
+async fn local_llamacpp_multimodal_append_only_preserves_turn_context_and_language_anchor() {
+    struct LocalLlamaCapture {
+        inner: MockLlmRuntime,
+        requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for LocalLlamaCapture {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new("llamacpp")
+        }
+        fn model_name(&self) -> &str {
+            "qwen-vl"
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            let mut caps = self.inner.capabilities();
+            caps.max_context = Some(65536);
+            caps.function_calling = true;
+            caps.multimodal = true;
+            caps
+        }
+        fn max_context_length(&self) -> usize {
+            65536
+        }
+        async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
+            self.inner.generate(input).await
+        }
+        async fn generate_stream(
+            &self,
+            input: LlmInput,
+        ) -> std::result::Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>
+        {
+            self.requests.lock().unwrap().push(serde_json::json!({
+                "messages": input.messages,
+            }));
+            self.inner.generate_stream(input).await
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
+    iface
+        .set_llm(Arc::new(LocalLlamaCapture {
+            inner: MockLlmRuntime::new(vec![
+                MockResponse::text("mm_r2"),
+                MockResponse::text("short_r2"),
+            ]),
+            requests: requests.clone(),
+        }))
+        .await;
+    iface
+        .set_tool_definitions(vec![tool("vision"), tool("shell")])
+        .await;
+    iface
+        .set_task_state_prompt(Some(
+            "## Session Images\n- /api/images/chat-1.jpg".to_string(),
+        ))
+        .await;
+
+    // Multimodal Round 2 history: User_R1 carries Text + ImageBase64, followed by tool_call + tool_result.
+    let u1_mm = neomind_core::Message::new(
+        neomind_core::MessageRole::User,
+        neomind_core::message::Content::Parts(vec![
+            neomind_core::message::ContentPart::text("框出黄色起重机"),
+            neomind_core::message::ContentPart::image_base64("AAAA", "image/jpeg"),
+        ]),
+    );
+    let a1_tc = crate::agent::types::AgentMessage::assistant_with_tools(
+        "",
+        vec![crate::agent::types::ToolCall {
+            id: "call_mm_1".to_string(),
+            name: "vision".to_string(),
+            arguments: serde_json::json!({"locate": "yellow crane", "annotate": true}),
+            result: Some(serde_json::json!({"annotated": true})),
+            round: Some(1),
+        }],
+    )
+    .to_core();
+    let t1_res =
+        crate::agent::types::AgentMessage::tool_result("vision", r#"{"annotated":true}"#).to_core();
+
+    drain(
+        iface
+            .chat_stream_tool_followup(
+                "框出黄色起重机",
+                "Round 2 of processing.",
+                &[u1_mm.clone(), a1_tc.clone(), t1_res.clone()],
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // Turn 2 in Chinese session with short ASCII reply "ok" + tool follow-up must keep Chinese anchor.
+    let u2_short = neomind_core::Message::user("ok");
+    let a2_tc = crate::agent::types::AgentMessage::assistant_with_tools(
+        "",
+        vec![crate::agent::types::ToolCall {
+            id: "call_mm_2".to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({"command": "neomind device list"}),
+            result: Some(serde_json::json!({"devices": []})),
+            round: Some(1),
+        }],
+    )
+    .to_core();
+    let t2_res =
+        crate::agent::types::AgentMessage::tool_result("shell", r#"{"devices":[]}"#).to_core();
+    drain(
+        iface
+            .chat_stream_tool_followup(
+                "ok",
+                "Round 2 of processing.",
+                &[u1_mm, a1_tc, t1_res, u2_short, a2_tc, t2_res],
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let bodies = requests.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+
+    let r1_msgs = bodies[0]["messages"].as_array().unwrap();
+    assert!(
+        r1_msgs.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("[Turn Context]"))
+        }),
+        "multimodal Round 2 must NOT drop [Turn Context]: {r1_msgs:?}"
+    );
+    let r1_tool_content = r1_msgs.last().unwrap()["content"].as_str().unwrap();
+    assert!(
+        r1_tool_content.contains("[User request (reply in Chinese): 框出黄色起重机]"),
+        "multimodal goal anchor must omit [Image: ...] suffix and stay Chinese: {r1_tool_content}"
+    );
+    assert!(
+        !r1_tool_content.contains("[Image:"),
+        "goal anchor must not leak image marker: {r1_tool_content}"
+    );
+
+    let r2_msgs = bodies[1]["messages"].as_array().unwrap();
+    let r2_tool_content = r2_msgs.last().unwrap()["content"].as_str().unwrap();
+    assert!(
+        r2_tool_content.contains("[User request (reply in Chinese): ok]"),
+        "short ASCII reply in a Chinese session must not force English: {r2_tool_content}"
+    );
+}

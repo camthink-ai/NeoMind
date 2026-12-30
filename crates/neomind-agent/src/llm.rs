@@ -1160,6 +1160,22 @@ impl LlmInterface {
         runtime.backend_id().as_str() == "llamacpp" && runtime.capabilities().function_calling
     }
 
+    /// Extract only textual parts of a message, omitting synthetic `[Image: ...]`
+    /// markers appended by `Content::as_text()` for multimodal `Content::Parts`.
+    fn message_text_without_image_markers(content: &neomind_core::message::Content) -> String {
+        match content {
+            neomind_core::message::Content::Text(s) => s.clone(),
+            neomind_core::message::Content::Parts(parts) => parts
+                .iter()
+                .filter_map(|p| match p {
+                    neomind_core::message::ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    }
+
     /// For local (non-RKNN3) `llama.cpp` native-tool runtimes that omit the
     /// ephemeral `"Original user request"` tail to keep SWA KV-cache hot, attach
     /// a compact immutable goal+language anchor onto the final tool result of
@@ -1176,14 +1192,18 @@ impl LlmInterface {
 
         let len = msgs.len();
         let mut current_user_goal: Option<String> = None;
+        let mut session_prefers_chinese = false;
 
         for idx in 1..len {
             let is_tool = is_tool_result(&msgs[idx]);
             if !is_tool {
                 if msgs[idx].role == neomind_core::MessageRole::User {
-                    let text = msgs[idx].content.as_text();
+                    let text = Self::message_text_without_image_markers(&msgs[idx].content);
                     let trimmed = text.trim();
                     if !trimmed.is_empty() && !trimmed.starts_with("[Turn Context]") {
+                        if crate::agent::text_prefers_chinese(trimmed) {
+                            session_prefers_chinese = true;
+                        }
                         current_user_goal = Some(trimmed.to_string());
                     }
                 }
@@ -1209,8 +1229,13 @@ impl LlmInterface {
             };
             let lang_hint = if crate::agent::text_prefers_chinese(&collapsed) {
                 "reply in Chinese"
-            } else if collapsed.chars().any(|c| c.is_ascii_alphabetic()) {
+            } else if collapsed.is_ascii()
+                && collapsed.chars().any(|c| c.is_ascii_alphabetic())
+                && (!session_prefers_chinese || collapsed.split_whitespace().count() >= 4)
+            {
                 "reply in English"
+            } else if session_prefers_chinese {
+                "reply in Chinese"
             } else {
                 "match user language"
             };
@@ -4746,16 +4771,32 @@ impl LlmInterface {
                     && (include_tools || keep_full_prompt));
             if pin_turn_ctx_before_user {
                 if let Some(ctx_msg) = turn_context_msg {
-                    if let Some(req_text) = task_message
-                        && let Some(u1_idx) = msgs[1..].iter().rposition(|m| {
+                    let matched_u1_idx = task_message.and_then(|req_text| {
+                        let req_trimmed = req_text.trim();
+                        msgs[1..].iter().rposition(|m| {
                             m.role == neomind_core::MessageRole::User
                                 && m.native_tool_role_name.is_none()
-                                && m.content.as_text() == req_text
+                                && (m.content.as_text() == req_text
+                                    || Self::message_text_without_image_markers(&m.content).trim()
+                                        == req_trimmed)
                         })
-                    {
+                    });
+                    if let Some(u1_idx) = matched_u1_idx {
                         msgs.insert(1 + u1_idx, ctx_msg);
                     } else if !drop_trailing_user {
                         msgs.push(ctx_msg);
+                    } else if let Some(fallback_u_idx) = msgs[1..].iter().rposition(|m| {
+                        m.role == neomind_core::MessageRole::User
+                            && m.native_tool_role_name.is_none()
+                            && !m
+                                .content
+                                .as_text()
+                                .trim_start()
+                                .starts_with("[Turn Context]")
+                    }) {
+                        msgs.insert(1 + fallback_u_idx, ctx_msg);
+                    } else {
+                        msgs.insert(1, ctx_msg);
                     }
                 }
                 if !drop_trailing_user {

@@ -14,9 +14,11 @@ import {
   CT_PROV_BLE_SCAN_MS,
   SCAN_NETWORKS_TIMEOUT_MS,
   formatProvUserMessage,
+  getStashedWebDevice,
   rediscoverBleDevice,
   retainActiveBleSession,
   scanCtDevicesWithWebStash,
+  setStashedWebDevice,
   softapFailureKind,
   softapHostForModel,
   stopBleScan,
@@ -272,7 +274,14 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       setConnecting(true)
       setError(null)
       try {
+        // Preserve the previously granted Web Bluetooth device across session
+        // disposal so `openCtGattChannel` reconnects directly via `gatt.connect()`
+        // instead of invoking `requestDevice()` after async awaits (`SecurityError`).
+        const preservedWebDevice = getStashedWebDevice()
         await disposeSession()
+        if (preservedWebDevice && preservedWebDevice.id === target.id) {
+          setStashedWebDevice(preservedWebDevice)
+        }
         if (gen !== opGenRef.current) {
           return { ok: false, gen, cancelled: true }
         }

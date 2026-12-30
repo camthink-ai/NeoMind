@@ -280,11 +280,22 @@ pub(super) fn run_no_tool_reply<'a>(
                     || !turn_budget.iteration_budget_left()
                     || !turn_budget.shared_continue_budget_left()
                     || turn_budget.foreshadow_continues >= turn_budget.max_foreshadow_continues;
+                let has_dedicated_stop_gate =
+                    super::super::stop_gate_sysone::has_active_dedicated_stop_gate(
+                        &rt.llm_interface,
+                    );
                 let budget_exhausted_after_tools = rt.tool_iteration_count > 0
                     && !has_long_post_mutation_summary
                     && budget_slot_exhausted;
-                let non_escalatable_nudge_finalize =
-                    rt.round_is_nudge && rt.tool_iteration_count > 0 && !has_long_post_mutation_summary;
+                // Avoid incurring an extra main-LLM GBNF classification round on
+                // non-System-One nudge replies that already contain a substantive
+                // answer (>= 120 chars) with no unrecovered tool failure.
+                let non_escalatable_nudge_finalize = rt.round_is_nudge
+                    && rt.tool_iteration_count > 0
+                    && !has_long_post_mutation_summary
+                    && (has_dedicated_stop_gate
+                        || trimmed_summary_chars < 120
+                        || rt.has_unrecovered_tool_failure);
                 let deterministic_recovery_will_fire = !rt.round_is_nudge
                     && !search_breaker_tripped
                     && !budget_slot_exhausted
@@ -319,10 +330,6 @@ pub(super) fn run_no_tool_reply<'a>(
                     && !rt.thinking_content.contains("<tool_calls>")
                     && !raw_response.contains("<tool_call>")
                     && !raw_response.contains("<tool_calls>");
-                let has_dedicated_stop_gate =
-                    super::super::stop_gate_sysone::has_active_dedicated_stop_gate(
-                        &rt.llm_interface,
-                    );
                 let is_unexecuted_action_stub = if can_trigger_stub_gate
                     && !skip_gate_for_phatic
                     && !skip_gate_for_long_post_mutation_report

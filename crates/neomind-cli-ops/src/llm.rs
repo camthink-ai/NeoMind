@@ -441,7 +441,14 @@ pub async fn decide(client: &ApiClient, args: DecideArgs) -> Result<CliResponse>
         if let Some(c) = args.concurrency {
             body["concurrency"] = json!(c);
         }
-        return match client.post("/llm/decision/batch", &body).await {
+        // Scale client timeout to batch size since the server executes up to 32
+        // items (default P2 concurrency = 1 on built-in `-np 1` runtimes).
+        let item_count = items.as_array().map_or(1, Vec::len) as u64;
+        let batch_timeout_secs = item_count.saturating_mul(12).clamp(30, 360);
+        return match client
+            .post_timeout("/llm/decision/batch", &body, batch_timeout_secs)
+            .await
+        {
             Ok(data) => Ok(CliResponse::success(data, "Batch decision completed")),
             Err(e) => Ok(map_decision_api_error(e)),
         };

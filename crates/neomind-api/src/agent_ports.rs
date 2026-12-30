@@ -2836,6 +2836,18 @@ impl NotifyPort for HostNotifyPort {
         body: &str,
         execution_id: &str,
     ) -> AgentResult<()> {
+        self.deliver_with_options(channel, subject, body, execution_id, false)
+            .await
+    }
+
+    async fn deliver_with_options(
+        &self,
+        channel: &str,
+        subject: &str,
+        body: &str,
+        execution_id: &str,
+        bypass_outreach_gate: bool,
+    ) -> AgentResult<()> {
         let is_security_alert = body.contains("[SECURITY ALERT")
             || body.contains("[SECURITY WARNING")
             || body.contains("injection_guard");
@@ -2868,8 +2880,9 @@ impl NotifyPort for HostNotifyPort {
             "dedup_key": dedup_key,
             "agent_name": agent_name,
             "notify_kind": kind,
-            // Explicit `on_complete` scheduled/manual briefs must always deliver as requested.
-            "bypass_outreach_gate": kind == "complete",
+            // Explicit `on_complete` briefs, `on_failure`, and `on_complete + on_alert`
+            // deduplicated alerts must always deliver without outreach suppression.
+            "bypass_outreach_gate": bypass_outreach_gate || kind == "complete" || kind == "failed",
             "security_alert": is_security_alert,
         }));
         let (_stored, report) = self

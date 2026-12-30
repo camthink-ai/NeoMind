@@ -47,19 +47,26 @@ fn metric_value_contains_image(value: &MetricValue) -> bool {
 struct DeviceDebounceState {
     raw_data: serde_json::Value,
     image_dirty: bool,
+    dirty: bool,
+    seq: u64,
 }
 
-/// Atomically snapshot `raw_data` and drain `image_dirty` under a single lock
-/// so a waking debounce worker never pairs a stale `raw_data` snapshot with a
-/// newer arriving image's dirty flag.
+/// Atomically snapshot `raw_data`, `image_dirty`, and monotonic `seq` under a
+/// single lock, clearing `dirty` so a racing second debounce task that wakes
+/// after another task already drained the same update returns `None` instead of
+/// executing transforms a second time.
 fn drain_debounce_state(
     state: &parking_lot::Mutex<HashMap<String, DeviceDebounceState>>,
     device_id: &str,
-) -> Option<(serde_json::Value, bool)> {
+) -> Option<(serde_json::Value, bool, u64)> {
     let mut map = state.lock();
     let entry = map.get_mut(device_id)?;
+    if !entry.dirty {
+        return None;
+    }
+    entry.dirty = false;
     let had_new_image = std::mem::take(&mut entry.image_dirty);
-    Some((entry.raw_data.clone(), had_new_image))
+    Some((entry.raw_data.clone(), had_new_image, entry.seq))
 }
 
 #[derive(Debug, Clone)]
@@ -67,11 +74,13 @@ struct PendingDeviceBatch {
     raw_data: serde_json::Value,
     device_type: Option<String>,
     had_new_image: bool,
+    seq: u64,
 }
 
 #[derive(Debug, Default)]
 struct DeviceInFlightSlot {
     pending: Option<PendingDeviceBatch>,
+    last_seq: u64,
 }
 
 /// Per-device latest-frame-wins coordinator.
@@ -79,7 +88,8 @@ struct DeviceInFlightSlot {
 /// Ensures at most one transform pipeline worker executes per device at a time.
 /// While a worker is busy (e.g., running a multi-step VLM pipeline), newer
 /// arrivals replace the single pending slot (dropping intermediate stale frames)
-/// while preserving `had_new_image = existing || incoming`.
+/// while preserving `had_new_image = existing || incoming`. Monotonic `seq`
+/// guards against a late-resuming task overwriting a newer pending batch.
 #[derive(Debug, Default)]
 struct DeviceInFlightCoordinator {
     state: parking_lot::Mutex<HashMap<String, DeviceInFlightSlot>>,
@@ -93,16 +103,34 @@ impl DeviceInFlightCoordinator {
     ) -> Option<PendingDeviceBatch> {
         let mut map = self.state.lock();
         if let Some(slot) = map.get_mut(device_id) {
+            if batch.seq < slot.last_seq {
+                // Late-resuming task carrying an older snapshot: preserve any
+                // image-dirty signal without overwriting newer `raw_data`.
+                if batch.had_new_image
+                    && let Some(ref mut existing) = slot.pending
+                {
+                    existing.had_new_image = true;
+                }
+                return None;
+            }
             let had_new_image =
                 slot.pending.as_ref().is_some_and(|p| p.had_new_image) || batch.had_new_image;
+            slot.last_seq = batch.seq;
             slot.pending = Some(PendingDeviceBatch {
                 raw_data: batch.raw_data,
                 device_type: batch.device_type,
                 had_new_image,
+                seq: batch.seq,
             });
             None
         } else {
-            map.insert(device_id.to_string(), DeviceInFlightSlot::default());
+            map.insert(
+                device_id.to_string(),
+                DeviceInFlightSlot {
+                    pending: None,
+                    last_seq: batch.seq,
+                },
+            );
             Some(batch)
         }
     }
@@ -324,8 +352,12 @@ impl TransformEventService {
                                         "values": {}
                                     }),
                                     image_dirty: false,
+                                    dirty: false,
+                                    seq: 0,
                                 }
                             });
+                            entry.dirty = true;
+                            entry.seq = entry.seq.wrapping_add(1);
                             if is_image {
                                 entry.image_dirty = true;
                             }
@@ -406,7 +438,7 @@ impl TransformEventService {
                             // `DeviceInFlightCoordinator` instead of aborting this worker.
                             drop(cleanup_guard);
 
-                            let Some((raw_data, had_new_image)) =
+                            let Some((raw_data, had_new_image, seq)) =
                                 drain_debounce_state(&debounce_state_clone, &device_id_clone)
                             else {
                                 return;
@@ -416,6 +448,7 @@ impl TransformEventService {
                                 raw_data,
                                 device_type: device_type_clone,
                                 had_new_image,
+                                seq,
                             };
 
                             let Some(mut batch) = coordinator_clone
@@ -657,6 +690,7 @@ mod tests {
             raw_data: serde_json::json!({ "seq": 1 }),
             device_type: Some("cam".into()),
             had_new_image: true,
+            seq: 1,
         };
         let first = coord.try_begin_or_enqueue("dev-1", b1);
         assert!(first.is_some());
@@ -666,11 +700,13 @@ mod tests {
             raw_data: serde_json::json!({ "seq": 2 }),
             device_type: Some("cam".into()),
             had_new_image: true,
+            seq: 2,
         };
         let b3 = PendingDeviceBatch {
             raw_data: serde_json::json!({ "seq": 3 }),
             device_type: Some("cam".into()),
             had_new_image: false,
+            seq: 3,
         };
         assert!(coord.try_begin_or_enqueue("dev-1", b2).is_none());
         assert!(coord.try_begin_or_enqueue("dev-1", b3).is_none());
@@ -747,6 +783,8 @@ mod tests {
             DeviceDebounceState {
                 raw_data: serde_json::json!({ "seq": 1, "image": "old" }),
                 image_dirty: false,
+                dirty: true,
+                seq: 1,
             },
         );
 
@@ -756,21 +794,71 @@ mod tests {
             let entry = map.get_mut("dev-cam").unwrap();
             entry.raw_data = serde_json::json!({ "seq": 2, "image": "new" });
             entry.image_dirty = true;
+            entry.dirty = true;
+            entry.seq = 2;
         }
 
-        // First drain sees the matching new raw_data and dirty flag together.
-        let (raw1, dirty1) = drain_debounce_state(&state, "dev-cam").unwrap();
+        // First drain sees the matching new raw_data, dirty flag, and seq together.
+        let (raw1, dirty1, seq1) = drain_debounce_state(&state, "dev-cam").unwrap();
         assert_eq!(raw1["seq"], 2);
         assert_eq!(raw1["image"], "new");
         assert!(dirty1);
+        assert_eq!(seq1, 2);
 
-        // Second drain sees clean flag and no duplicate dirty trigger.
-        let (raw2, dirty2) = drain_debounce_state(&state, "dev-cam").unwrap();
-        assert_eq!(raw2["seq"], 2);
+        // Second drain with no new arrival returns None (prevents duplicate execution race).
+        assert!(drain_debounce_state(&state, "dev-cam").is_none());
+
+        // Subsequent non-image heartbeat sets dirty again with clean image_dirty.
+        {
+            let mut map = state.lock();
+            let entry = map.get_mut("dev-cam").unwrap();
+            entry.raw_data = serde_json::json!({ "seq": 3, "battery": 95 });
+            entry.dirty = true;
+            entry.seq = 3;
+        }
+        let (raw2, dirty2, seq2) = drain_debounce_state(&state, "dev-cam").unwrap();
+        assert_eq!(raw2["seq"], 3);
         assert!(!dirty2);
+        assert_eq!(seq2, 3);
 
         // Evicted device returns None cleanly.
         assert!(drain_debounce_state(&state, "evicted").is_none());
+    }
+
+    #[test]
+    fn coordinator_ignores_out_of_order_stale_batch_overwrite() {
+        let coordinator = DeviceInFlightCoordinator::default();
+        let b1 = PendingDeviceBatch {
+            raw_data: serde_json::json!({ "seq": 1 }),
+            device_type: Some("cam".into()),
+            had_new_image: false,
+            seq: 1,
+        };
+        assert!(coordinator.try_begin_or_enqueue("dev-1", b1).is_some());
+
+        // Newer seq=3 arrives while worker is active.
+        let b3 = PendingDeviceBatch {
+            raw_data: serde_json::json!({ "seq": 3 }),
+            device_type: Some("cam".into()),
+            had_new_image: false,
+            seq: 3,
+        };
+        assert!(coordinator.try_begin_or_enqueue("dev-1", b3).is_none());
+
+        // Late-resuming task with stale seq=2 arrives AFTER seq=3: must NOT overwrite seq=3,
+        // while still preserving had_new_image=true if seq=2 carried an image.
+        let b2 = PendingDeviceBatch {
+            raw_data: serde_json::json!({ "seq": 2 }),
+            device_type: Some("cam".into()),
+            had_new_image: true,
+            seq: 2,
+        };
+        assert!(coordinator.try_begin_or_enqueue("dev-1", b2).is_none());
+
+        let next = coordinator.take_next_or_finish("dev-1").unwrap();
+        assert_eq!(next.seq, 3);
+        assert_eq!(next.raw_data["seq"], 3);
+        assert!(next.had_new_image);
     }
 
     struct TestDebounceEntryGuard {
@@ -834,6 +922,7 @@ mod tests {
                         raw_data: serde_json::json!({ "seq": seq }),
                         device_type: Some("cam".into()),
                         had_new_image,
+                        seq: seq as u64,
                     };
                     let Some(mut batch) = coordinator.try_begin_or_enqueue(&dev, initial) else {
                         return;

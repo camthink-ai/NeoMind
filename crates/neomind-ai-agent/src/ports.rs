@@ -200,6 +200,19 @@ pub trait NotifyPort: Send + Sync {
         body: &str,
         execution_id: &str,
     ) -> Result<()>;
+
+    /// Deliver with explicit outreach-gate bypass control (e.g. when `on_complete`
+    /// is enabled and deduplicated into `on_alert`, or for `on_failure`).
+    async fn deliver_with_options(
+        &self,
+        channel: &str,
+        subject: &str,
+        body: &str,
+        execution_id: &str,
+        _bypass_outreach_gate: bool,
+    ) -> Result<()> {
+        self.deliver(channel, subject, body, execution_id).await
+    }
 }
 
 /// What a successful controlled-action invoke actually proves.

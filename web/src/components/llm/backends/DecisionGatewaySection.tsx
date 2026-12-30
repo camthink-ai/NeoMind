@@ -62,7 +62,17 @@ export function DecisionGatewaySection({
       })
   }, [refreshKey])
 
-  if (!stats) return null
+  if (!stats) {
+    if (!error) return null
+    return (
+      <div
+        data-testid="decision-gateway-section-error"
+        className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+      >
+        {error}
+      </div>
+    )
+  }
 
   const hasCustomOverride = Object.keys(stats.gateway?.pillars_override ?? {}).length > 0
   const shouldShow =
@@ -112,18 +122,26 @@ export function DecisionGatewaySection({
     if (!draft) return
     const bounds = PILLAR_BOUNDS_BY_KEY[key] ?? { min: 0.01, max: 0.99 }
     const patch: { threshold?: number; timeout_ms?: number } = {}
+    const reportValidationError = (msg: string) => {
+      setError(msg)
+      toast({ title: msg, variant: 'destructive' })
+    }
 
     if (draft.threshold.trim() !== '') {
       const parsedThresh = Number(draft.threshold)
       if (!Number.isFinite(parsedThresh)) {
-        setError(`Invalid threshold for ${key}`)
+        reportValidationError(t('plugins:llm.decisionValidationInvalidThreshold', { key }))
         return
       }
       if (parsedThresh === 0) {
         patch.threshold = 0
       } else if (parsedThresh < bounds.min || parsedThresh > bounds.max) {
-        setError(
-          `Threshold for ${key} must be 0 (reset) or between ${bounds.min} and ${bounds.max}`,
+        reportValidationError(
+          t('plugins:llm.decisionValidationThresholdRange', {
+            key,
+            min: bounds.min,
+            max: bounds.max,
+          }),
         )
         return
       } else {
@@ -134,14 +152,14 @@ export function DecisionGatewaySection({
     if (draft.timeoutMs.trim() !== '') {
       const parsedTimeout = Number(draft.timeoutMs)
       if (!Number.isFinite(parsedTimeout)) {
-        setError(`Invalid timeout for ${key}`)
+        reportValidationError(t('plugins:llm.decisionValidationInvalidTimeout', { key }))
         return
       }
       const rounded = Math.round(parsedTimeout)
       if (rounded === 0) {
         patch.timeout_ms = 0
       } else if (rounded < 50 || rounded > 30_000) {
-        setError(`Timeout for ${key} must be 0 (reset) or between 50 and 30000 ms`)
+        reportValidationError(t('plugins:llm.decisionValidationTimeoutRange', { key }))
         return
       } else {
         patch.timeout_ms = rounded

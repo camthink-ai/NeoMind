@@ -102,7 +102,7 @@ pub(crate) fn user_requests_plan_only_or_no_exec(user_message: &str) -> bool {
 
 pub(crate) fn user_requests_howto_or_example(user_message: &str) -> bool {
     let lower = user_message.to_ascii_lowercase();
-    [
+    if [
         "怎么用",
         "如何使用",
         "怎么创建",
@@ -112,6 +112,7 @@ pub(crate) fn user_requests_howto_or_example(user_message: &str) -> bool {
         "怎么写",
         "如何写",
         "命令示例",
+        "命令模板",
         "给个示例",
         "给我示例",
         "举个例子",
@@ -123,9 +124,23 @@ pub(crate) fn user_requests_howto_or_example(user_message: &str) -> bool {
         "sample command",
         "command example",
         "for example",
+        "give me the cli command",
+        "give me a cli command",
+        "give me the command",
+        "give me a command",
+        "show me the command",
     ]
     .iter()
     .any(|kw| lower.contains(kw))
+    {
+        return true;
+    }
+    (user_message.contains("给我一条")
+        || user_message.contains("给一条")
+        || user_message.contains("提供一条")
+        || user_message.contains("给我一个")
+        || user_message.contains("写一条"))
+        && (user_message.contains("命令") || lower.contains("cli"))
 }
 
 pub(crate) fn normalize_tracked_path(raw: &str) -> String {
@@ -365,26 +380,67 @@ fn contains_cli_placeholder(cmd: &str) -> bool {
         }
         search = pos + 3;
     }
+    // `<placeholder>` (ASCII, CJK, or spaced, e.g. `<ID>`, `<设备ID>`, `<device id>`)
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<'
             && let Some(rel_end) = cmd[i + 1..].find('>')
         {
-            let inner = &cmd[i + 1..i + 1 + rel_end];
-            let is_ident_placeholder = inner
-                .as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_alphabetic())
+            let inner = cmd[i + 1..i + 1 + rel_end].trim();
+            let char_len = inner.chars().count();
+            let is_placeholder = !inner.is_empty()
+                && char_len <= 48
                 && !inner.contains("||")
+                && !inner.contains('\n')
+                && !inner.contains('=')
+                && !inner.contains(';')
+                && inner.chars().next().is_some_and(|c| c.is_alphabetic())
                 && inner
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'|'));
-            if is_ident_placeholder {
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '|' | ' '));
+            if is_placeholder {
                 return true;
             }
             i += 1 + rel_end;
         }
         i += 1;
+    }
+    // `{placeholder}` (non-JSON bare template token like `{id}` or `{设备ID}`) or `$VAR`/`${VAR}`
+    for token in cmd.split_whitespace() {
+        let stripped = token.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
+        if let Some(inner) = stripped.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            let inner = inner.trim();
+            if !inner.is_empty()
+                && inner.chars().count() <= 32
+                && !inner.contains(':')
+                && !inner.contains('"')
+                && inner.chars().next().is_some_and(|c| c.is_alphabetic())
+                && inner
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                return true;
+            }
+        }
+        if let Some(rest) = stripped
+            .strip_prefix("${")
+            .and_then(|s| s.strip_suffix('}'))
+        {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return true;
+            }
+        } else if let Some(rest) = stripped.strip_prefix('$')
+            && rest.len() >= 2
+            && rest
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_uppercase())
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return true;
+        }
     }
     false
 }
@@ -443,6 +499,14 @@ pub(crate) fn extract_unexecuted_mutating_neomind_command(
         .iter()
         .map(|c| normalize_cli_for_match(c))
         .collect();
+    // Structured `shell(command="neomind <domain> <verb>", params={...})` calls
+    // are recorded with a trailing ` [params]` suffix by `tool_commit.rs` so
+    // echoing the expanded CLI flags in a summary does not look unexecuted.
+    let executed_structured_prefixes: std::collections::HashSet<String> = executed_shell_commands
+        .iter()
+        .filter_map(|c| c.strip_suffix(" [params]"))
+        .map(normalize_cli_for_match)
+        .collect();
 
     let mut candidates: Vec<String> = Vec::new();
     let mut in_fence = false;
@@ -476,7 +540,13 @@ pub(crate) fn extract_unexecuted_mutating_neomind_command(
             continue;
         }
         let norm = normalize_cli_for_match(&cand);
-        if !executed_norm.contains(&norm) {
+        let covered_by_structured = executed_structured_prefixes.iter().any(|pref| {
+            norm == *pref
+                || norm
+                    .strip_prefix(pref.as_str())
+                    .is_some_and(|rest| rest.starts_with(' '))
+        });
+        if !executed_norm.contains(&norm) && !covered_by_structured {
             return Some(cand);
         }
     }
@@ -2325,6 +2395,36 @@ mod tests {
             ),
             "non-native-tools backend must still escalate soft stub without ToolChoice::Required, got {:?}",
             decision.action
+        );
+    }
+
+    #[test]
+    fn cli_placeholder_and_howto_and_structured_shell_guards() {
+        assert!(contains_cli_placeholder("neomind device delete <设备ID>"));
+        assert!(contains_cli_placeholder(
+            "neomind device delete <device id>"
+        ));
+        assert!(contains_cli_placeholder("neomind device delete {id}"));
+        assert!(contains_cli_placeholder("neomind device delete $DEVICE_ID"));
+        assert!(!contains_cli_placeholder("neomind device delete sensor-01"));
+
+        assert!(user_requests_howto_or_example(
+            "查看设备列表，顺便给我一条创建转换规则的命令"
+        ));
+        assert!(user_requests_howto_or_example(
+            "Check device list and give me the CLI command to create a transform"
+        ));
+
+        let reply = "已执行：\n```bash\nneomind transform create --name demo --scope global --code \"return 1;\"\n```";
+        assert_eq!(
+            extract_unexecuted_mutating_neomind_command(
+                reply,
+                &[
+                    "neomind transform create".to_string(),
+                    "neomind transform create [params]".to_string(),
+                ]
+            ),
+            None
         );
     }
 }

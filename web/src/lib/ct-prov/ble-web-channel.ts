@@ -94,6 +94,7 @@ export async function scanWebBluetooth(): Promise<CtScanDevice[]> {
     throw new Error('Web Bluetooth is not supported')
   }
   const selected = await navigator.bluetooth.requestDevice(ctProvWebBluetoothRequestOptions())
+  setStashedWebDevice(selected)
   return [{ id: selected.id, name: selected.name, hasCtService: true }]
 }
 

@@ -26,6 +26,7 @@ use super::types::SemanticType;
 pub const DEFAULT_DISCOVERY_THRESHOLD: f32 = 0.55;
 pub const DEFAULT_DISCOVERY_TIMEOUT_MS: u64 = 5000;
 pub const MAX_DISCOVERY_BATCH_FIELDS: usize = 16;
+pub const DISCOVERY_MAX_TOTAL_FIELDS: usize = 32;
 
 pub type DiscoverySysOneMode = DecisionPillarMode;
 
@@ -564,7 +565,7 @@ impl DiscoverySchemaMemo {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.retain(|_, (_, ts)| now.duration_since(*ts) < self.ttl);
-        for field in fields.iter().take(MAX_DISCOVERY_BATCH_FIELDS) {
+        for field in fields.iter().take(DISCOVERY_MAX_TOTAL_FIELDS) {
             let sem_opt = classified.get(&field.path).cloned();
             // Do not negatively cache fields that had empty samples or missing upstream answers.
             if sem_opt.is_none() && !answered_paths.contains(&field.path) {
@@ -751,7 +752,6 @@ pub async fn classify_unknown_fields_paced(
     // Chunk unknown fields into 8-field batches (up to 32 fields total) so large
     // PLC/Modbus devices aren't truncated at 16 or pushed past the 5s timeout.
     const DISCOVERY_CHUNK_FIELDS: usize = 8;
-    const DISCOVERY_MAX_TOTAL_FIELDS: usize = 32;
     let mut rescued = HashMap::new();
     let mut all_clean = true;
     let mut answered_paths = std::collections::HashSet::new();
@@ -1228,5 +1228,42 @@ mod tests {
         let k1 = DiscoverySchemaMemo::key("d1-2b", "dev-1", &f1, 0.55);
         let k2 = DiscoverySchemaMemo::key("d1-2b", "dev-1", &f2, 0.55);
         assert_ne!(k1, k2);
+    }
+
+    #[test]
+    fn discovery_memo_caches_all_32_unknown_fields_beyond_16() {
+        let memo = DiscoverySchemaMemo::new(Duration::from_secs(120), 512);
+        let fields: Vec<UnknownFieldInput> = (0..24)
+            .map(|idx| UnknownFieldInput {
+                field_name: format!("plc_reg_{idx}"),
+                path: format!("regs.plc_reg_{idx}"),
+                data_type: "float".into(),
+                samples_preview: format!("{idx}.5"),
+                range_hint: None,
+            })
+            .collect();
+        let mut classified = HashMap::new();
+        let mut answered = std::collections::HashSet::new();
+        for f in &fields {
+            answered.insert(f.path.clone());
+            classified.insert(
+                f.path.clone(),
+                FieldSemantic::new(
+                    SemanticType::Temperature,
+                    f.field_name.clone(),
+                    f.field_name.clone(),
+                )
+                .with_confidence(0.9)
+                .with_source(InferenceSource::AI),
+            );
+        }
+        memo.insert_batch("d1-2b", "plc-1", &fields, 0.55, &classified, &answered);
+        let (hits, misses) = memo.partition("d1-2b", "plc-1", &fields, 0.55);
+        assert_eq!(
+            hits.len(),
+            24,
+            "all 24 fields (17..24 included) must be cached"
+        );
+        assert!(misses.is_empty());
     }
 }

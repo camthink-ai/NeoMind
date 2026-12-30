@@ -77,4 +77,17 @@ impl Notifier {
             .deliver(channel, subject, body, execution_id)
             .await
     }
+
+    pub async fn deliver_with_options(
+        &self,
+        channel: &str,
+        subject: &str,
+        body: &str,
+        execution_id: &str,
+        bypass_outreach_gate: bool,
+    ) -> Result<()> {
+        self.port
+            .deliver_with_options(channel, subject, body, execution_id, bypass_outreach_gate)
+            .await
+    }
 }

@@ -776,8 +776,16 @@ pub(super) fn run_tool_commit<'a>(
                     if crate::tools::resolve_tool_name(&tc.name) == "shell"
                         && let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str())
                     {
+                        let has_structured_params = tc
+                            .arguments
+                            .get("params")
+                            .is_some_and(|v| !v.is_null());
                         rt.recently_executed_commands.push_back(cmd.to_string());
-                        if rt.recently_executed_commands.len() > 20 {
+                        if has_structured_params {
+                            rt.recently_executed_commands
+                                .push_back(format!("{cmd} [params]"));
+                        }
+                        while rt.recently_executed_commands.len() > 20 {
                             rt.recently_executed_commands.pop_front();
                         }
                     }

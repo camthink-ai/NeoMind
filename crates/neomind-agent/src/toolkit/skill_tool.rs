@@ -56,9 +56,33 @@ impl TurnLoadedSkills {
         }
     }
 
+    fn tool_call_failed(result: Option<&serde_json::Value>) -> bool {
+        let Some(val) = result else {
+            return false;
+        };
+        if let Some(obj) = val.as_object() {
+            if obj.get("success").and_then(|v| v.as_bool()) == Some(false) {
+                return true;
+            }
+            if obj
+                .get("error")
+                .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty()))
+            {
+                return true;
+            }
+        }
+        if let Some(s) = val.as_str() {
+            let lower = s.trim().to_ascii_lowercase();
+            if lower.starts_with("error") || lower.starts_with("tool execution failed") {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Return `true` if one of the last 3 prior user turns in `memory` asked to
-    /// author a skill and neither `skill(action="create")` nor a mutating `shell`
-    /// command has been executed since.
+    /// author a skill and neither a successful `skill(action="create")` nor a
+    /// mutating `neomind ...` shell command has been executed since.
     pub fn has_pending_skill_authoring_in_memory(
         memory: &[crate::agent::types::AgentMessage],
         current_user_message: &str,
@@ -81,13 +105,15 @@ impl TurnLoadedSkills {
                         if tc.name == "skill"
                             && tc.arguments.get("action").and_then(|v| v.as_str()) == Some("create")
                         {
-                            return true;
+                            return !Self::tool_call_failed(tc.result.as_ref());
                         }
                         if tc.name == "shell"
                             && let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str())
                         {
-                            return !crate::toolkit::shell::classify_shell_capability(cmd)
-                                .read_only;
+                            let trimmed = cmd.trim_start();
+                            return trimmed.starts_with("neomind ")
+                                && !crate::toolkit::shell::classify_shell_capability(trimmed)
+                                    .read_only;
                         }
                         false
                     })
@@ -2759,6 +2785,45 @@ Run `neomind extension invoke demo-sensor read`.
         assert!(!TurnLoadedSkills::has_pending_skill_authoring_in_memory(
             &mem_shell_settled,
             "继续"
+        ));
+
+        // 8. A FAILED prior skill(action="create") must NOT settle the window so Turn-2 retry succeeds
+        let mut assistant_failed_create =
+            crate::agent::types::AgentMessage::assistant("ID 格式无效，请更换");
+        assistant_failed_create.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "c3".to_string(),
+            name: "skill".to_string(),
+            arguments: serde_json::json!({ "action": "create", "content": "bad" }),
+            result: Some(serde_json::json!({ "success": false, "error": "invalid frontmatter" })),
+            round: None,
+        }]);
+        let mem_failed_create = vec![
+            crate::agent::types::AgentMessage::user("帮我创建一个排查传感器的技能"),
+            assistant_failed_create,
+            crate::agent::types::AgentMessage::user("ID 改成 sensor-diag，保存吧"),
+        ];
+        assert!(TurnLoadedSkills::has_pending_skill_authoring_in_memory(
+            &mem_failed_create,
+            "ID 改成 sensor-diag，保存吧"
+        ));
+
+        // 9. Ad-hoc host exploration shell commands (non-neomind) must NOT close the window
+        let mut assistant_probe = crate::agent::types::AgentMessage::assistant("已验证脚本");
+        assistant_probe.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "c4".to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({ "command": "python3 -c 'print(1)'" }),
+            result: Some(serde_json::json!({ "stdout": "1" })),
+            round: None,
+        }]);
+        let mem_host_probe = vec![
+            crate::agent::types::AgentMessage::user("帮我创建一个排查传感器的技能"),
+            assistant_probe,
+            crate::agent::types::AgentMessage::user("好的，现在保存吧"),
+        ];
+        assert!(TurnLoadedSkills::has_pending_skill_authoring_in_memory(
+            &mem_host_probe,
+            "好的，现在保存吧"
         ));
     }
 }

@@ -146,7 +146,7 @@ impl MessageManager {
 
         // Rebuild pending Pillar M digest queue from persisted messages tagged
         // `sysone:batch_digest` without `sysone:digest_flushed` (within 24h) so
-        // overnight quiet-hours deferrals survive restarts.
+        // overnight quiet-hours deferrals survive restarts without widening scope.
         let cutoff = chrono::Utc::now() - chrono::Duration::hours(24);
         let mut rebuilt: Vec<crate::im_outreach_sysone::DigestEntry> = messages
             .values()
@@ -155,14 +155,32 @@ impl MessageManager {
                     && m.tags.iter().any(|t| t == "sysone:batch_digest")
                     && !m.tags.iter().any(|t| t == "sysone:digest_flushed")
             })
-            .map(|m| crate::im_outreach_sysone::DigestEntry {
-                timestamp: m.timestamp,
-                severity: m.severity.as_str().to_string(),
-                source: m.source.clone(),
-                title: m.title.clone(),
-                summary: m.message.chars().take(160).collect(),
-                target_channels: m.target_channels.clone().unwrap_or_default(),
-                message_id: Some(m.id.to_string()),
+            .filter_map(|m| {
+                let pending_from_meta: Option<Vec<String>> = m
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.get("pending_digest_channels"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|s| s.as_str().map(ToOwned::to_owned))
+                            .collect()
+                    });
+                let target_channels = match pending_from_meta {
+                    // Explicit empty array means every pending channel was already flushed.
+                    Some(chs) if chs.is_empty() => return None,
+                    Some(chs) => chs,
+                    None => m.target_channels.clone().unwrap_or_default(),
+                };
+                Some(crate::im_outreach_sysone::DigestEntry {
+                    timestamp: m.timestamp,
+                    severity: m.severity.as_str().to_string(),
+                    source: m.source.clone(),
+                    title: m.title.clone(),
+                    summary: m.message.chars().take(160).collect(),
+                    target_channels,
+                    message_id: Some(m.id.to_string()),
+                })
             })
             .collect();
         rebuilt.sort_by_key(|e| e.timestamp);
@@ -295,6 +313,9 @@ impl MessageManager {
                 body,
                 "system:digest".to_string(),
             );
+            let flushed_channel = target_channels
+                .as_ref()
+                .and_then(|chs| (chs.len() == 1).then(|| chs[0].clone()));
             digest.target_channels = target_channels;
             digest.tags.push("sysone:digest_flush".to_string());
             let unique_dedup = format!(
@@ -312,7 +333,10 @@ impl MessageManager {
                     combined_report.attempted |= report.attempted;
                     combined_report.delivered_any |= report.delivered_any;
                     combined_report.failures.extend(report.failures);
-                    if report.attempted && !report.delivered_any {
+                    // Re-queue whenever nothing was actually delivered (including
+                    // temporarily disabled or filter-rejected channels where
+                    // `attempted == false`) so deferred messages are never dropped.
+                    if !report.delivered_any {
                         failed_entries.extend(group_entries);
                     } else {
                         for entry in &group_entries {
@@ -322,10 +346,24 @@ impl MessageManager {
                                 let flushed_msg = {
                                     let mut msgs = self.messages.write().await;
                                     if let Some(existing) = msgs.get_mut(&mid) {
-                                        if !existing
-                                            .tags
-                                            .iter()
-                                            .any(|t| t == "sysone:digest_flushed")
+                                        let mut all_channels_flushed = true;
+                                        if let Some(ref ch) = flushed_channel
+                                            && let Some(meta_obj) = existing
+                                                .metadata
+                                                .as_mut()
+                                                .and_then(|v| v.as_object_mut())
+                                            && let Some(arr) = meta_obj
+                                                .get_mut("pending_digest_channels")
+                                                .and_then(|v| v.as_array_mut())
+                                        {
+                                            arr.retain(|v| v.as_str() != Some(ch.as_str()));
+                                            all_channels_flushed = arr.is_empty();
+                                        }
+                                        if all_channels_flushed
+                                            && !existing
+                                                .tags
+                                                .iter()
+                                                .any(|t| t == "sysone:digest_flushed")
                                         {
                                             existing.tags.push("sysone:digest_flushed".to_string());
                                         }
@@ -835,13 +873,29 @@ impl MessageManager {
                             message_id: Some(id.to_string()),
                         });
                     }
-                    // Update tags in place so concurrent acknowledge/resolve/delete transitions
-                    // during the HTTP await are never clobbered.
+                    // Update tags & exact pending IM channel list in place so concurrent
+                    // acknowledge/resolve/delete transitions during the HTTP await are
+                    // never clobbered AND restarts never widen deferred IM entries to
+                    // unscoped broadcast (which would duplicate webhooks or leak across channels).
+                    let persist_channels = verdict.action
+                        == crate::im_outreach_sysone::OutreachAction::BatchDigest
+                        && !im_target_names.is_empty();
                     let updated_msg = {
                         let mut msgs = self.messages.write().await;
                         if let Some(existing) = msgs.get_mut(&id) {
                             if !existing.tags.contains(&tag) {
                                 existing.tags.push(tag);
+                            }
+                            if persist_channels {
+                                let meta = existing
+                                    .metadata
+                                    .get_or_insert_with(|| serde_json::json!({}));
+                                if let Some(obj) = meta.as_object_mut() {
+                                    obj.insert(
+                                        "pending_digest_channels".to_string(),
+                                        serde_json::json!(im_target_names),
+                                    );
+                                }
                             }
                             Some(existing.clone())
                         } else {

@@ -254,6 +254,16 @@ export function DecisionCompanionDialog({
       }
     >
       <div className="space-y-3">
+        {(globalDisabled || runtimeDetached) && (
+          <div
+            data-testid="decision-gateway-paused-hint"
+            className="rounded-lg border border-border bg-muted-20 px-3 py-2 text-xs text-muted-foreground"
+          >
+            {globalDisabled
+              ? t('plugins:llm.decisionCompanionBypassedHint')
+              : t('plugins:llm.decisionCompanionDetachedHint')}
+          </div>
+        )}
         <DecisionRuntimeCards
           showExternalCard={showExternalCard}
           showBuiltinCard={showBuiltinCard}

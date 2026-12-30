@@ -72,22 +72,6 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
     if !(lower.contains("skill") || trimmed.contains("技能")) {
         return false;
     }
-    const SKILL_NON_CREATE_EXCLUDED: &[&str] = &[
-        "列出技能",
-        "list skills",
-        "删除技能",
-        "delete skill",
-        "remove skill",
-        "查看技能",
-        "load skill",
-        "加载技能",
-    ];
-    if SKILL_NON_CREATE_EXCLUDED
-        .iter()
-        .any(|ex| lower.contains(ex) || trimmed.contains(ex))
-    {
-        return false;
-    }
 
     let has_transform_phrase = [
         "distill",
@@ -125,21 +109,71 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
                 '。' | '！' | '!' | '.' | '？' | '?' | '吧' | '呢' | '啊' | '呀'
             )
     });
-    let has_explicit_skill_object = [
+    let has_zh_create_skill_clause = [
+        "写一个",
+        "写个",
+        "编写一个",
+        "编写",
+        "创建一个",
+        "创建",
+        "新建一个",
+        "新建",
+        "做一个",
+    ]
+    .iter()
+    .any(|v| {
+        trimmed.match_indices(v).any(|(pos, _)| {
+            let after = &trimmed[pos + v.len()..];
+            let clause = after
+                .split(['，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n'])
+                .next()
+                .unwrap_or(after);
+            clause
+                .find("技能")
+                .is_some_and(|idx| clause[..idx].chars().count() <= 16)
+        })
+    });
+    let has_en_create_skill_clause = [
         "create a skill",
+        "create a custom skill",
+        "create a new skill",
         "write a skill",
+        "write a custom skill",
+        "write a new skill",
         "author a skill",
+        "author a custom skill",
         "new skill",
         "build a skill",
+        "build a custom skill",
         "draft a skill",
         "save a skill",
     ]
     .iter()
-    .any(|p| lower.contains(p))
+    .any(|p| lower.contains(p));
+    let has_explicit_skill_object = has_en_create_skill_clause
+        || has_zh_create_skill_clause
         || (["写一个", "写个", "编写一个", "创建一个", "新建一个", "新建"]
             .iter()
             .any(|v| trimmed.contains(v))
             && trimmed_end.ends_with("技能"));
+
+    const SKILL_NON_CREATE_EXCLUDED: &[&str] = &[
+        "列出技能",
+        "list skills",
+        "删除技能",
+        "delete skill",
+        "remove skill",
+        "查看技能",
+        "load skill",
+        "加载技能",
+    ];
+    if !has_explicit_skill_object
+        && SKILL_NON_CREATE_EXCLUDED
+            .iter()
+            .any(|ex| lower.contains(ex) || trimmed.contains(ex))
+    {
+        return false;
+    }
 
     const OTHER_RESOURCE_EXCLUDED: &[&str] = &[
         "install extension",
@@ -684,6 +718,17 @@ mod tests {
         assert!(is_skill_authoring_request("帮我写一个用于安装扩展的技能"));
         assert!(is_skill_authoring_request("帮我写一个用于安装扩展的技能。"));
         assert!(is_skill_authoring_request("帮我写一个用于安装扩展的技能吧"));
+        assert!(is_skill_authoring_request("帮我写一个技能，用来安装扩展"));
+        assert!(is_skill_authoring_request("新建一个技能用于定时代理调试"));
+        assert!(is_skill_authoring_request(
+            "create a custom skill to install extension"
+        ));
+        assert!(is_skill_authoring_request(
+            "先查看技能列表，再创建一个新技能"
+        ));
+        assert!(is_skill_authoring_request(
+            "删除技能 old-a，再新建一个技能 new-a"
+        ));
         assert!(is_skill_authoring_request(
             "write a skill for ai agent debugging"
         ));

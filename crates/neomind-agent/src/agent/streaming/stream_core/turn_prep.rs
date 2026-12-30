@@ -289,10 +289,16 @@ pub(in crate::agent::streaming) async fn prepare_turn_history_and_budget(
 
     if !album.is_empty() {
         let mut st = internal_state.write().await;
-        for entry in &album {
-            if entry.is_edited {
-                st.large_data_cache.store_latest_image_ref(&entry.path);
-            }
+        let last_edited_idx = album.iter().rposition(|e| e.is_edited);
+        let last_upload_idx = album.iter().rposition(|e| !e.is_edited);
+        // Only re-hydrate `edited_image` when the newest album entry is an
+        // edited/annotated image (newer than the latest user upload). Otherwise
+        // a newly uploaded Turn-2 photo would be shadowed by Turn 1's stale edit.
+        if let Some(edit_idx) = last_edited_idx
+            && last_upload_idx.is_none_or(|upload_idx| edit_idx > upload_idx)
+        {
+            st.large_data_cache
+                .store_latest_image_ref(&album[edit_idx].path);
         }
         if st.large_data_cache.original_source_image_ref().is_none()
             && let Some(orig) = album.iter().rfind(|e| !e.is_edited)

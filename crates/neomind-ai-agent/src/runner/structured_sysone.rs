@@ -96,11 +96,16 @@ fn looks_like_visual_ocr_task(text: &str) -> bool {
     ZH_TOKENS.iter().any(|tok| text.contains(tok))
 }
 
-fn evidence_has_vision(evidence: &EvidenceReport) -> bool {
-    evidence.items.iter().any(|i| {
+fn evidence_has_vision(spec: &AgentSpec, evidence: &EvidenceReport) -> bool {
+    if evidence.items.iter().any(|i| {
         matches!(i.detail, Some(EvidenceDetail::Vision { .. }))
             || matches!(i.result_type, crate::model::InputModality::Image)
-    })
+    }) {
+        return true;
+    }
+    let (_, extracted_images) =
+        super::prompt_builder::build_evidence_prompt_with_media(&spec.user_prompt, evidence);
+    !extracted_images.is_empty()
 }
 
 fn field_is_decision_eligible(field: &OutputField) -> bool {
@@ -230,7 +235,7 @@ pub fn is_structured_sysone_eligible(
         return false;
     }
     // Anti-OCR gate: visual meter/dial/display reading must stay on VLM/OCR.
-    if evidence_has_vision(evidence)
+    if evidence_has_vision(spec, evidence)
         && spec.output.fields.iter().any(|f| {
             matches!(f.field_type, Some(OutputFieldType::BoundedInt(_)))
                 && (looks_like_visual_ocr_task(&f.name)
@@ -648,9 +653,11 @@ fn parse_structured_response(
         .or_insert_with(|| serde_json::json!(rounded_conf));
     let structured_val = serde_json::Value::Object(map);
 
-    let alert = if let Some(explicit) = alert_from_structured_result(&structured_val) {
-        explicit
-    } else if added_internal_alert {
+    // When `added_internal_alert` is true, the schema has NO explicit boolean alert
+    // field (`alert`/`is_anomaly`/etc.). Honor `__sysone_alert` BEFORE falling back
+    // to enum heuristics (`status: "warning"`), which would otherwise override an
+    // instruction like "Alert ONLY when critical".
+    let alert = if added_internal_alert {
         let ans = resp.answers.get(INTERNAL_ALERT_KEY)?;
         let alert_cert = ans.certainty();
         if !alert_cert.is_finite() || alert_cert < MIN_FASTPATH_CERTAINTY {
@@ -661,7 +668,7 @@ fn parse_structured_response(
             _ => return None,
         }
     } else {
-        false
+        alert_from_structured_result(&structured_val).unwrap_or(false)
     };
 
     let brief = format!(
@@ -1274,5 +1281,79 @@ mod tests {
         }]);
         count_spec.user_prompt = "Count total workers visible in the workshop bay.".into();
         assert!(is_structured_sysone_eligible(&count_spec, &vision_ev, &[]));
+
+        // WholeDevice Structured payload containing an embedded base64 data URL must
+        // ALSO trigger the anti-OCR guard instead of bypassing to d1-2b.
+        let jpeg_data_url = format!("data:image/jpeg;base64,/9j/{}", "A".repeat(256));
+        let whole_device_vision_ev = EvidenceReport {
+            items: vec![EvidenceItem {
+                key: "cam".into(),
+                source_id: "device:cam-1".into(),
+                result_type: InputModality::StructuredJson,
+                observed_at: Some(1000),
+                valid_window: None,
+                fetched_at: 1000,
+                quality: EvidenceQuality::Fresh,
+                detail: Some(EvidenceDetail::Structured {
+                    value: serde_json::json!({
+                        "image": jpeg_data_url
+                    }),
+                }),
+                binding_proof: "ok".into(),
+            }],
+            missing_keys: vec![],
+            skip_reason: None,
+        };
+        assert!(!is_structured_sysone_eligible(
+            &ocr_spec,
+            &whole_device_vision_ev,
+            &[]
+        ));
+
+        // Enum `status: "warning"` must NOT override `__sysone_alert = false` when
+        // the schema has no explicit boolean alert field.
+        let mut status_spec = base_spec(vec![OutputField {
+            name: "status".into(),
+            depends_on: vec!["temp".into()],
+            description: Some("Operational status".into()),
+            field_type: Some(OutputFieldType::Enum(vec![
+                "normal".into(),
+                "warning".into(),
+                "critical".into(),
+            ])),
+            write_targets: vec![],
+        }]);
+        status_spec.user_prompt = "Alert ONLY when critical.".into();
+        let mut answers = IndexMap::new();
+        answers.insert(
+            "status".into(),
+            DecisionAnswer::Choice {
+                choice: "warning".into(),
+                choices: None,
+                probabilities: IndexMap::from([
+                    ("normal".into(), 0.05),
+                    ("warning".into(), 0.90),
+                    ("critical".into(), 0.05),
+                ]),
+                confidence: Some(0.90),
+            },
+        );
+        answers.insert(
+            INTERNAL_ALERT_KEY.into(),
+            DecisionAnswer::Noul { noul: 0.05 },
+        );
+        let resp = DecisionResponse {
+            id: Some("req-1".into()),
+            model: "d1-2b".into(),
+            answers,
+            latency_ms: 15,
+            usage: Default::default(),
+        };
+        let (outcome, _) = parse_structured_response(&status_spec, &resp, true, "d1-2b")
+            .expect("should parse cleanly");
+        assert!(
+            !outcome.alert_criteria_met,
+            "__sysone_alert=false must take precedence over enum status=warning"
+        );
     }
 }

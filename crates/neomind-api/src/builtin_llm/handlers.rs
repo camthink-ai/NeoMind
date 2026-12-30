@@ -3993,11 +3993,10 @@ async fn spawn_decision_companion_server(
 
     const DECISION_HEADROOM_MB: u64 = 512;
     let need_mb = if installed.manifest.is_rknn3() {
-        rknn3_companion_need_mb(
-            installed.manifest.device_id.as_deref(),
-            installed.min_ram_mb,
-            1280,
-        )
+        // Default omitted `device_id` to `"native"` matching the launch args below
+        // so host-RAM floor guards cannot be bypassed by locally imported packages.
+        let effective_device_id = installed.manifest.device_id.as_deref().or(Some("native"));
+        rknn3_companion_need_mb(effective_device_id, installed.min_ram_mb, 1280)
     } else {
         let mmproj_mb = installed
             .manifest
@@ -4054,6 +4053,12 @@ async fn spawn_decision_companion_server(
                 return Err(CompanionSkip::NotInstalled);
             };
             let has_vision = rk.vision.as_ref().is_some_and(|p| p.exists());
+            let effective_device_id = rk.device_id.clone().or_else(|| Some("native".to_string()));
+            let keep_vision = should_keep_rknn3_decision_vision(
+                has_vision,
+                effective_device_id.as_deref(),
+                available_mb,
+            );
             (
                 rk.model.clone(),
                 None,
@@ -4069,18 +4074,14 @@ async fn spawn_decision_companion_server(
                     vision: rk.vision,
                     vision_weight: rk.vision_weight,
                     audio: rk.audio,
-                    device_id: rk.device_id.clone().or_else(|| Some("native".to_string())),
+                    device_id: effective_device_id,
                     model_alias: installed.display_name.clone(),
                     thinking: false,
                     mode: Some("decision".to_string()),
                     // Keep vision resident on RK1828 coprocessors and on native RK3572
                     // hosts with >= 1800 MB available RAM (`shared_io=yes` lowers peak RSS
                     // and cuts cold vision encode by 3.3x); fall back to on-demand when tight.
-                    keep_vision: should_keep_rknn3_decision_vision(
-                        has_vision,
-                        rk.device_id.as_deref(),
-                        available_mb,
-                    ),
+                    keep_vision,
                     decision_temp: installed.temperature,
                 }),
             )

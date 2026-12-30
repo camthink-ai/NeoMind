@@ -269,7 +269,7 @@ impl ActiveGatewayRegistry {
             .cloned()
     }
 
-    fn insert(&mut self, key: String, gw: Arc<DecisionGateway>) {
+    fn insert(&mut self, key: String, gw: Arc<DecisionGateway>, mark_primary: bool) {
         if self.entries.contains_key(&key) {
             self.entries.shift_remove(&key);
         } else {
@@ -282,7 +282,30 @@ impl ActiveGatewayRegistry {
             }
         }
         self.entries.insert(key.clone(), gw);
-        self.primary_key = Some(key);
+        if mark_primary || self.primary_key.is_none() {
+            self.primary_key = Some(key);
+        }
+    }
+
+    fn set_primary_if_present(&mut self, key: &str) {
+        if self.entries.contains_key(key) {
+            self.primary_key = Some(key.to_string());
+        }
+    }
+
+    fn remove_by_prefix(&mut self, prefix: &str) {
+        self.entries.retain(|k, _| !k.starts_with(prefix));
+        if self
+            .primary_key
+            .as_deref()
+            .is_some_and(|pk| pk.starts_with(prefix))
+        {
+            self.primary_key = self.entries.keys().last().cloned();
+        }
+    }
+
+    fn clear_instances(&mut self) {
+        self.remove_by_prefix("inst|");
     }
 }
 
@@ -650,7 +673,11 @@ impl ResponseCache {
 pub struct DecisionGateway {
     inner: Arc<dyn DecisionRuntime>,
     cfg: GatewayConfig,
+    /// Total permit ceiling including 1 dedicated safety lane for `P0Safety`.
     total_sem: Arc<Semaphore>,
+    /// Shared permit ceiling for `P1Interactive` + `P2Background` so slow P1
+    /// REST calls can never exhaust the dedicated `P0Safety` lane.
+    non_p0_sem: Arc<Semaphore>,
     p2_sem: Arc<Semaphore>,
     in_flight_total: AtomicUsize,
     in_flight_p2: AtomicUsize,
@@ -668,11 +695,15 @@ impl DecisionGateway {
     /// Construct an isolated gateway instance (does not touch global policy flags).
     pub fn new(inner: Arc<dyn DecisionRuntime>, cfg: GatewayConfig) -> Self {
         let p2_slots = cfg.p2_max_slots();
-        let total_slots = cfg.total_slots.max(1);
+        let non_p0_slots = cfg.total_slots.max(1);
+        // Reserve 1 dedicated lane for P0Safety above the P1+P2 bulkhead so
+        // wedged P1 REST requests never starve injection_guard / confirm_intent.
+        let total_slots = non_p0_slots.saturating_add(1);
         Self {
             inner,
             cfg,
             total_sem: Arc::new(Semaphore::new(total_slots)),
+            non_p0_sem: Arc::new(Semaphore::new(non_p0_slots)),
             p2_sem: Arc::new(Semaphore::new(p2_slots)),
             in_flight_total: AtomicUsize::new(0),
             in_flight_p2: AtomicUsize::new(0),
@@ -1039,6 +1070,65 @@ impl DecisionRuntime for DecisionGateway {
             None
         };
 
+        let _non_p0_permit = if priority == DecisionPriority::P2Background {
+            let rem_wait_ms =
+                p2_wait_budget_ms.saturating_sub(wait_started.elapsed().as_millis() as u64);
+            if rem_wait_ms == 0 {
+                self.load_shed_total.fetch_add(1, Ordering::Relaxed);
+                record_decision_skip(pillar, "load_shed");
+                return Err(DecisionError::Unavailable("gateway_load_shed_p2".into()));
+            }
+            match tokio::time::timeout(
+                Duration::from_millis(rem_wait_ms),
+                self.non_p0_sem.clone().acquire_owned(),
+            )
+            .await
+            {
+                Ok(Ok(p)) => Some(p),
+                Ok(Err(_)) => return Err(DecisionError::Unavailable("gateway_closed".into())),
+                Err(_) => {
+                    self.load_shed_total.fetch_add(1, Ordering::Relaxed);
+                    record_decision_skip(pillar, "load_shed");
+                    return Err(DecisionError::Unavailable("gateway_load_shed_p2".into()));
+                }
+            }
+        } else if priority == DecisionPriority::P1Interactive {
+            if let Some(t) = orig_timeout_ms {
+                let rem_ms = t.saturating_sub(call_started.elapsed().as_millis() as u64);
+                if rem_ms == 0 {
+                    let err = DecisionError::Timeout(t);
+                    self.record_circuit_outcome(is_probe, call_epoch, Some(&err));
+                    outcome_guard.disarm();
+                    return Err(err);
+                }
+                match tokio::time::timeout(
+                    Duration::from_millis(rem_ms),
+                    self.non_p0_sem.clone().acquire_owned(),
+                )
+                .await
+                {
+                    Ok(Ok(p)) => Some(p),
+                    Ok(Err(_)) => return Err(DecisionError::Unavailable("gateway_closed".into())),
+                    Err(_) => {
+                        let err = DecisionError::Timeout(t);
+                        self.record_circuit_outcome(is_probe, call_epoch, Some(&err));
+                        outcome_guard.disarm();
+                        return Err(err);
+                    }
+                }
+            } else {
+                Some(
+                    self.non_p0_sem
+                        .clone()
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| DecisionError::Unavailable("gateway_closed".into()))?,
+                )
+            }
+        } else {
+            None
+        };
+
         let _total_permit = if priority == DecisionPriority::P2Background {
             let rem_wait_ms =
                 p2_wait_budget_ms.saturating_sub(wait_started.elapsed().as_millis() as u64);
@@ -1064,7 +1154,10 @@ impl DecisionRuntime for DecisionGateway {
         } else if let Some(t) = orig_timeout_ms {
             let rem_ms = t.saturating_sub(call_started.elapsed().as_millis() as u64);
             if rem_ms == 0 {
-                return Err(DecisionError::Timeout(t));
+                let err = DecisionError::Timeout(t);
+                self.record_circuit_outcome(is_probe, call_epoch, Some(&err));
+                outcome_guard.disarm();
+                return Err(err);
             }
             match tokio::time::timeout(
                 Duration::from_millis(rem_ms),
@@ -1074,7 +1167,12 @@ impl DecisionRuntime for DecisionGateway {
             {
                 Ok(Ok(p)) => p,
                 Ok(Err(_)) => return Err(DecisionError::Unavailable("gateway_closed".into())),
-                Err(_) => return Err(DecisionError::Timeout(t)),
+                Err(_) => {
+                    let err = DecisionError::Timeout(t);
+                    self.record_circuit_outcome(is_probe, call_epoch, Some(&err));
+                    outcome_guard.disarm();
+                    return Err(err);
+                }
             }
         } else {
             self.total_sem
@@ -1152,19 +1250,70 @@ pub fn wrap_with_shared_gateway(
     cache_key: &str,
     inner: Arc<dyn DecisionRuntime>,
 ) -> Arc<dyn DecisionRuntime> {
+    wrap_with_shared_gateway_role(cache_key, inner, true)
+}
+
+/// Variant of [`wrap_with_shared_gateway`] that controls whether this backend
+/// becomes the primary gateway reported by [`global_gateway_stats`]. Secondary
+/// ad-hoc `backend_id` requests pass `mark_primary = false` so they cannot hijack
+/// `/api/stats/systemone` telemetry away from the active primary decision model.
+pub fn wrap_with_shared_gateway_role(
+    cache_key: &str,
+    inner: Arc<dyn DecisionRuntime>,
+    mark_primary: bool,
+) -> Arc<dyn DecisionRuntime> {
     {
         let guard = active_gateway_slot().read();
         if let Some(gw) = guard.get(cache_key) {
-            return gw;
+            let needs_promote = mark_primary && guard.primary_key.as_deref() != Some(cache_key);
+            if !needs_promote {
+                return gw;
+            }
         }
     }
     let mut guard = active_gateway_slot().write();
     if let Some(gw) = guard.get(cache_key) {
+        if mark_primary {
+            guard.set_primary_if_present(cache_key);
+        }
         return gw;
     }
     let gw = Arc::new(DecisionGateway::new(inner, GatewayConfig::from_env()).with_global_policy());
-    guard.insert(cache_key.to_string(), gw.clone());
+    guard.insert(cache_key.to_string(), gw.clone(), mark_primary);
     gw
+}
+
+/// Promote an already-registered gateway matching `prefix` (e.g. `inst|<id>|`)
+/// back to primary when a cached primary instance is reused.
+pub fn promote_shared_gateway_by_prefix(prefix: &str) {
+    let mut guard = active_gateway_slot().write();
+    if guard
+        .primary_key
+        .as_deref()
+        .is_some_and(|pk| pk.starts_with(prefix))
+    {
+        return;
+    }
+    if let Some(key) = guard
+        .entries
+        .keys()
+        .rev()
+        .find(|k| k.starts_with(prefix))
+        .cloned()
+    {
+        guard.primary_key = Some(key);
+    }
+}
+
+/// Remove any shared gateway entries belonging to a deleted/updated backend instance.
+pub fn remove_shared_gateways_for_instance(instance_id: &str) {
+    let prefix = format!("inst|{instance_id}|");
+    active_gateway_slot().write().remove_by_prefix(&prefix);
+}
+
+/// Remove all instance-backed shared gateway entries (e.g. full cache invalidation).
+pub fn clear_instance_shared_gateways() {
+    active_gateway_slot().write().clear_instances();
 }
 
 /// Return the effective P2 background concurrency slots on the active shared gateway.
@@ -1793,5 +1942,88 @@ mod tests {
         assert_eq!(snap.circuit_state, CircuitState::Closed);
         assert_eq!(snap.consecutive_failures, 0);
         assert_eq!(snap.trip_count, 0);
+    }
+
+    #[tokio::test]
+    async fn p0_safety_lane_not_starved_by_slow_p1_calls() {
+        let mock = Arc::new(FlakyMock {
+            model: "d1-2b".into(),
+            delay_ms: 150,
+            fail_remaining: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+        });
+        let gw = Arc::new(DecisionGateway::new(
+            mock,
+            GatewayConfig {
+                total_slots: 2,
+                reserved_high_prio_slots: 1,
+                cache_ttl_ms: 0,
+                ..Default::default()
+            },
+        ));
+
+        // Saturate both non-P0 slots with slow P1 interactive requests.
+        let mut p1_handles = Vec::new();
+        for i in 0..2 {
+            let g = gw.clone();
+            p1_handles.push(tokio::spawn(async move {
+                g.decide(mk_req(
+                    "check",
+                    &format!("slow-p1-{i}"),
+                    super::super::DecisionRequestMeta::p1("api_decision"),
+                ))
+                .await
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // P0Safety must still dispatch immediately on its dedicated safety lane.
+        let t0 = Instant::now();
+        let mut p0_req = mk_req(
+            "prompt_injection",
+            "delete check",
+            super::super::DecisionRequestMeta::p0("injection_guard", true),
+        );
+        p0_req.timeout_ms = Some(400);
+        assert!(gw.decide(p0_req).await.is_ok());
+        assert!(
+            t0.elapsed() < Duration::from_millis(260),
+            "P0Safety should not wait behind slow P1 calls"
+        );
+        for h in p1_handles {
+            assert!(h.await.unwrap().is_ok());
+        }
+    }
+
+    #[test]
+    fn secondary_gateway_lookup_does_not_hijack_primary_and_removal_cleans_up() {
+        let primary_mock = Arc::new(FlakyMock {
+            model: "primary-d1-2b".into(),
+            delay_ms: 0,
+            fail_remaining: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+        });
+        let secondary_mock = Arc::new(FlakyMock {
+            model: "secondary-d1-0.8b".into(),
+            delay_ms: 0,
+            fail_remaining: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+        });
+        let p_key = "inst|test-primary-gw|http://127.0.0.1:29395|d1-2b";
+        let s_key = "inst|test-secondary-gw|http://127.0.0.1:29396|d1-0.8b";
+
+        let _p = wrap_with_shared_gateway_role(p_key, primary_mock, true);
+        let _s = wrap_with_shared_gateway_role(s_key, secondary_mock, false);
+        assert_eq!(
+            active_gateway_slot().read().primary_key.as_deref(),
+            Some(p_key)
+        );
+
+        remove_shared_gateways_for_instance("test-primary-gw");
+        assert_ne!(
+            active_gateway_slot().read().primary_key.as_deref(),
+            Some(p_key)
+        );
+        remove_shared_gateways_for_instance("test-secondary-gw");
     }
 }

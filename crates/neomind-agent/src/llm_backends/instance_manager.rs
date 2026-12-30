@@ -1102,6 +1102,7 @@ impl LlmBackendInstanceManager {
         // Clear runtime cache when switching
         self.runtime_cache.clear();
         self.decision_runtime_cache.clear();
+        neomind_core::decision::clear_instance_shared_gateways();
 
         // Update storage
         self.storage
@@ -1125,6 +1126,7 @@ impl LlmBackendInstanceManager {
         // Clear runtime cache when switching
         self.runtime_cache.clear();
         self.decision_runtime_cache.clear();
+        neomind_core::decision::clear_instance_shared_gateways();
 
         // Update storage
         self.storage
@@ -1172,6 +1174,7 @@ impl LlmBackendInstanceManager {
         // Clear runtime and health caches for this instance so config edits are reflected immediately
         self.runtime_cache.remove(&id);
         self.decision_runtime_cache.remove(&id);
+        neomind_core::decision::remove_shared_gateways_for_instance(&id);
         self.health_cache.remove(&id);
 
         Ok(())
@@ -1202,6 +1205,7 @@ impl LlmBackendInstanceManager {
         // Clear runtime cache
         self.runtime_cache.remove(id);
         self.decision_runtime_cache.remove(id);
+        neomind_core::decision::remove_shared_gateways_for_instance(id);
 
         // Clear health cache
         self.health_cache.remove(id);
@@ -1313,6 +1317,7 @@ impl LlmBackendInstanceManager {
                 .or_else(|| all.iter().find(|i| i.capabilities.supports_decision()))?
                 .clone()
         };
+        let is_primary_lookup = preferred_id.is_none_or(|s| s.trim().is_empty());
         let endpoint = inst
             .endpoint
             .as_deref()
@@ -1320,6 +1325,12 @@ impl LlmBackendInstanceManager {
             .filter(|e| !e.is_empty())?
             .to_string();
         if let Some(cached) = self.decision_runtime_cache.get(&inst.id) {
+            if is_primary_lookup {
+                neomind_core::decision::promote_shared_gateway_by_prefix(&format!(
+                    "inst|{}|",
+                    inst.id
+                ));
+            }
             return Some(cached.value().clone());
         }
         let caps = inst
@@ -1354,7 +1365,11 @@ impl LlmBackendInstanceManager {
         let raw = super::backends::systemone::SystemOneClient::new(cfg)
             .ok()
             .map(|c| Arc::new(c) as Arc<dyn neomind_core::decision::DecisionRuntime>)?;
-        let client = neomind_core::decision::wrap_with_shared_gateway(&cache_key, raw);
+        let client = neomind_core::decision::wrap_with_shared_gateway_role(
+            &cache_key,
+            raw,
+            is_primary_lookup,
+        );
         self.decision_runtime_cache
             .insert(inst.id.clone(), client.clone());
         Some(client)
@@ -2010,6 +2025,7 @@ impl LlmBackendInstanceManager {
     pub fn clear_cache(&self) {
         self.runtime_cache.clear();
         self.decision_runtime_cache.clear();
+        neomind_core::decision::clear_instance_shared_gateways();
     }
 
     /// Record a health observation for a configured instance.
@@ -2252,6 +2268,7 @@ impl LlmBackendInstanceManager {
             // and the running session would see stale vision capability.
             self.runtime_cache.clear();
             self.decision_runtime_cache.clear();
+            neomind_core::decision::clear_instance_shared_gateways();
             // Also clear health cache to force re-evaluation.
             self.health_cache.clear();
         }

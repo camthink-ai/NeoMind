@@ -151,19 +151,28 @@ impl DataSourceFilter {
                 }
                 return source_id.starts_with(prefix);
             }
-            // Bare resource ID without namespace prefix (e.g. `--sources cold-b2`):
-            // match exact `device:cold-b2:...` (plus extension/transform/ai/system) without
+            // Bare namespace (e.g. `"device"`, `"extension"`) — preserve v1.5.4
+            // compatibility by matching every source under that namespace.
+            // Otherwise treat bare resource ID without namespace prefix (e.g.
+            // `--sources cold-b2`) as matching exact `<ns>:<id>:...` without
             // accidentally matching sibling IDs like `cold-b20`.
             if !p.contains(':') {
                 if source_id == p {
                     return true;
                 }
+                let as_ns = format!("{p}:");
+                if NAMESPACES.contains(&as_ns.as_str()) {
+                    return source_id.starts_with(&as_ns);
+                }
                 return NAMESPACES
                     .iter()
                     .any(|ns| source_id.starts_with(&format!("{ns}{p}:")));
             }
+            // Namespaced pattern: match exact, colon/dot prefix (e.g.
+            // `"device:sensor1:"` or `"device:cam01:virtual.ocr."`), or
+            // colon-delimited sub-fields (`"device:cold-b2"` -> `"device:cold-b2:temp"`).
             source_id == p
-                || (p.ends_with(':') && source_id.starts_with(p))
+                || ((p.ends_with(':') || p.ends_with('.')) && source_id.starts_with(p))
                 || (!p.ends_with(':') && source_id.starts_with(&format!("{p}:")))
         })
     }
@@ -293,5 +302,29 @@ mod tests {
             only_changes: false,
         };
         assert!(all.matches("anything"));
+    }
+
+    #[test]
+    fn test_data_source_filter_bare_namespace_and_dot_prefix_compat() {
+        let ns_filter = DataSourceFilter {
+            source_patterns: vec!["device".to_string()],
+            only_changes: false,
+        };
+        assert!(ns_filter.matches("device:cam01:temperature"));
+        assert!(!ns_filter.matches("extension:weather:temp"));
+
+        let dot_filter = DataSourceFilter {
+            source_patterns: vec!["device:cam01:virtual.ocr.".to_string()],
+            only_changes: false,
+        };
+        assert!(dot_filter.matches("device:cam01:virtual.ocr.text"));
+        assert!(!dot_filter.matches("device:cam01:temperature"));
+
+        let bare_id_filter = DataSourceFilter {
+            source_patterns: vec!["cold-b2".to_string()],
+            only_changes: false,
+        };
+        assert!(bare_id_filter.matches("device:cold-b2:temp"));
+        assert!(!bare_id_filter.matches("device:cold-b20:temp"));
     }
 }

@@ -388,8 +388,8 @@ pub async fn evaluate_memory_extract_gate(
     user_message: &str,
     assistant_reply: &str,
 ) -> MemoryGateOutcome {
-    let cfg = MemoryGateConfig::from_env();
     let rt = crate::llm_backends::resolve_shared_decision_runtime();
+    let cfg = MemoryGateConfig::from_env_for_model(rt.as_ref().map(|r| r.model_name()));
     evaluate_memory_extract_gate_with_runtime(user_message, assistant_reply, rt, &cfg).await
 }
 

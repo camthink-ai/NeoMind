@@ -875,7 +875,7 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
         return None;
     }
 
-    use neomind_core::llm::backend::{GenerationParams, LlmInput};
+    use neomind_core::llm::backend::{GenerationParams, LlmInput, ThinkingEffort};
     use neomind_core::message::{Content, ContentPart, Message, MessageRole};
 
     let images_dir = neomind_core::paths::images_dir();
@@ -916,30 +916,55 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
         let mut captions = Vec::with_capacity(encoded_images.len());
         let mut all_ok = true;
         for (data, mime) in &encoded_images {
-            let msg = Message::new(
-                MessageRole::User,
-                Content::Parts(vec![
-                    ContentPart::text(
-                        "Describe this image factually and concisely: objects, people, visible text, colors, and the overall scene. Describe only what is visible — do not speculate. Keep under 120 Chinese characters or ~60 English words.",
-                    ),
-                    ContentPart::image_base64(data, mime),
-                ]),
-            );
-            let input = LlmInput {
-                messages: vec![msg],
-                params: GenerationParams {
-                    max_tokens: Some(200),
-                    cache_prompt: Some(false),
-                    ..Default::default()
-                },
-                model: None,
-                stream: false,
-                tools: None,
-                tool_choice: None,
+            let build_caption_input = |max_tokens: usize| {
+                let msg = Message::new(
+                    MessageRole::User,
+                    Content::Parts(vec![
+                        ContentPart::text(
+                            "Describe this image factually and concisely: objects, people, visible text, colors, and the overall scene. Describe only what is visible — do not speculate. Keep under 120 Chinese characters or ~60 English words.",
+                        ),
+                        ContentPart::image_base64(data, mime),
+                    ]),
+                );
+                LlmInput {
+                    messages: vec![msg],
+                    params: GenerationParams {
+                        max_tokens: Some(max_tokens),
+                        cache_prompt: Some(false),
+                        // Companion captioning is a short factual summary: disable thinking so
+                        // reasoning-by-default VLMs (e.g. MiniCPM-V-4.7-1B) do not exhaust
+                        // max_tokens inside <think> and emit an empty caption.
+                        thinking_enabled: Some(false),
+                        thinking_effort: Some(ThinkingEffort::None),
+                        ..Default::default()
+                    },
+                    model: None,
+                    stream: false,
+                    tools: None,
+                    tool_choice: None,
+                }
             };
-            match tokio::time::timeout(std::time::Duration::from_secs(120), runtime.generate(input))
-                .await
-            {
+            let first = tokio::time::timeout(
+                std::time::Duration::from_secs(120),
+                runtime.generate(build_caption_input(384)),
+            )
+            .await;
+            let resolved = match first {
+                Ok(Ok(out)) if !out.text.trim().is_empty() => Ok(Ok(out)),
+                Ok(Ok(_)) => {
+                    tracing::warn!(
+                        companion = %companion.id,
+                        "session: vision companion returned empty caption, retrying once with larger max_tokens"
+                    );
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(120),
+                        runtime.generate(build_caption_input(1024)),
+                    )
+                    .await
+                }
+                other => other,
+            };
+            match resolved {
                 Ok(Ok(out)) if !out.text.trim().is_empty() => {
                     // Soft-clip caption for album/prompt budget.
                     let clipped: String = out.text.trim().chars().take(160).collect();
@@ -948,7 +973,7 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
                 Ok(Ok(_)) => {
                     tracing::warn!(
                         companion = %companion.id,
-                        "session: vision companion returned empty caption, trying next"
+                        "session: vision companion returned empty caption after retry, trying next"
                     );
                     all_ok = false;
                     break;
@@ -6794,6 +6819,116 @@ mod companion_delegation_tests {
         assert_eq!(
             pick_builtin.as_deref(),
             Some("builtin-vlm-minicpm-v-4.7-1b")
+        );
+    }
+
+    #[cfg(feature = "llamacpp")]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn companion_delegation_disables_thinking_and_retries_empty_caption() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured_srv = captured.clone();
+        let _h = tokio::spawn(async move {
+            let mut chat_attempt = 0usize;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut content_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse::<usize>().ok();
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_len.unwrap_or(0)
+                    {
+                        break;
+                    }
+                }
+                let req_line = header_end
+                    .and_then(|end| {
+                        String::from_utf8_lossy(&raw[..end])
+                            .lines()
+                            .next()
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                let body = if req_line.contains("/v1/chat/completions") {
+                    if let Some(end) = header_end
+                        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw[end..])
+                    {
+                        captured_srv.lock().await.push(val);
+                    }
+                    chat_attempt += 1;
+                    if chat_attempt == 1 {
+                        r#"{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"still thinking..."},"finish_reason":"length"}],"usage":{"prompt_tokens":10,"completion_tokens":384,"total_tokens":394},"created":0,"model":"fake-vlm","id":"x1","object":"chat.completion"}"#
+                    } else {
+                        r#"{"choices":[{"message":{"role":"assistant","content":"an orange tabby cat"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18},"created":0,"model":"fake-vlm","id":"x2","object":"chat.completion"}"#
+                    }
+                } else {
+                    r#"{"status":"ok","modalities":{"vision":true},"default_generation_settings":{"n_ctx":8192}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("retry-thinking")));
+        let mut inst = LlmBackendInstance::new(
+            "builtin-vlm-thinking".into(),
+            "ThinkingVLM".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.endpoint = Some(format!("http://127.0.0.1:{}", addr.port()));
+        inst.capabilities.supports_multimodal = true;
+        inst.capabilities.multimodal_source = Some("runtime_api".to_string());
+        manager.upsert_instance(inst).await.unwrap();
+        set_instance_manager(manager);
+
+        let delegated = delegate_images_to_companion("box the cat", &[data_url()])
+            .await
+            .expect("empty thinking-truncated caption must retry and succeed");
+        assert!(delegated.prompt.contains("an orange tabby cat"));
+
+        let reqs = captured.lock().await;
+        assert_eq!(reqs.len(), 2, "must retry once on empty caption");
+        assert_eq!(
+            reqs[0]["chat_template_kwargs"]["enable_thinking"],
+            serde_json::json!(false),
+            "companion caption request must disable thinking: {}",
+            reqs[0]
+        );
+        assert!(
+            reqs[1]["max_tokens"].as_u64().unwrap_or(0) >= 1024,
+            "retry must expand max_tokens to >= 1024: {}",
+            reqs[1]
         );
     }
 }

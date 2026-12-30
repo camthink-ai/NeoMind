@@ -54,13 +54,25 @@ where
 impl ChannelFilter {
     /// Check if a message matches this filter.
     pub fn matches(&self, message: &Message) -> bool {
+        // Consolidated Pillar M digest messages only target channels whose original
+        // deferred messages already passed this channel's filter at deferral time.
+        // Exempt them from source_type/category filtering so agent/device-scoped
+        // channels do not reject `Message::rule(...)` digests.
+        let is_digest_flush = message.tags.iter().any(|t| t == "sysone:digest_flush");
+
         // Filter by source_types
-        if !self.source_types.is_empty() && !self.source_types.contains(&message.source_type) {
+        if !is_digest_flush
+            && !self.source_types.is_empty()
+            && !self.source_types.contains(&message.source_type)
+        {
             return false;
         }
 
         // Filter by categories
-        if !self.categories.is_empty() && !self.categories.contains(&message.category) {
+        if !is_digest_flush
+            && !self.categories.is_empty()
+            && !self.categories.contains(&message.category)
+        {
             return false;
         }
 
@@ -96,6 +108,23 @@ mod tests {
         let filter = ChannelFilter::default();
         let msg = make_test_message("device", MessageSeverity::Critical);
         assert!(filter.matches(&msg));
+    }
+
+    #[test]
+    fn test_digest_flush_exempt_from_source_type_and_category_filter() {
+        let filter = ChannelFilter {
+            source_types: vec!["agent".to_string()],
+            categories: vec!["agent".to_string()],
+            min_severity: Some(MessageSeverity::Warning),
+        };
+        let mut digest = Message::rule(
+            MessageSeverity::Warning,
+            "[Digest] 2 alerts".to_string(),
+            "Summary".to_string(),
+            "system:digest".to_string(),
+        );
+        digest.tags.push("sysone:digest_flush".to_string());
+        assert!(filter.matches(&digest));
     }
 
     #[test]

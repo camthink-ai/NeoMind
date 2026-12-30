@@ -98,52 +98,64 @@ impl AgentRunner for SinglePassRunner {
 
         // Pre-LLM patrol gate: skip main LLM inference when an alert-only agent's
         // fresh non-vision telemetry evidence is confidently nominal.
-        let model_hint = self
-            .decision_resolver
-            .as_ref()
-            .and_then(|r| r())
-            .map(|rt| rt.model_name().to_string());
-        let gate_cfg =
-            super::patrol_gate::PatrolGateConfig::from_env_for_model(model_hint.as_deref());
-        if let super::patrol_gate::PatrolGateOutcome::SkipLlmNominal {
-            p_anomaly,
-            latency_ms,
-            model,
-        } = super::patrol_gate::evaluate_patrol_gate(
-            spec,
-            evidence,
-            self.decision_resolver.as_ref(),
-            &gate_cfg,
-        )
-        .await
-        {
-            let msg = format!(
-                "Nominal patrol check (skipped main LLM via {model} in {latency_ms}ms, p_anomaly={p_anomaly:.3})."
-            );
-            return Ok(RunOutcome {
-                brief_text: Some(msg.clone()),
-                conclusion: Some(msg),
-                structured_result: None,
-                alert_criteria_met: false,
-                status_hint: Some(crate::model::ExecutionStatus::Skipped),
-                tool_calls: Vec::new(),
-            });
+        // Bypass on dry-run / recovery probes so `/test` and error probes actually
+        // exercise the configured main LLM backend.
+        if !dry_run {
+            let model_hint = self
+                .decision_resolver
+                .as_ref()
+                .and_then(|r| r())
+                .map(|rt| rt.model_name().to_string());
+            let gate_cfg =
+                super::patrol_gate::PatrolGateConfig::from_env_for_model(model_hint.as_deref());
+            if let super::patrol_gate::PatrolGateOutcome::SkipLlmNominal {
+                p_anomaly,
+                latency_ms,
+                model,
+            } = super::patrol_gate::evaluate_patrol_gate_with_history(
+                spec,
+                evidence,
+                prior_turns,
+                self.decision_resolver.as_ref(),
+                &gate_cfg,
+            )
+            .await
+            {
+                let msg = format!(
+                    "Nominal patrol check (skipped main LLM via {model} in {latency_ms}ms, p_anomaly={p_anomaly:.3})."
+                );
+                return Ok(RunOutcome {
+                    brief_text: Some(msg.clone()),
+                    conclusion: Some(msg),
+                    structured_result: None,
+                    alert_criteria_met: false,
+                    status_hint: Some(crate::model::ExecutionStatus::Skipped),
+                    tool_calls: Vec::new(),
+                });
+            }
         }
 
         let alert_enabled = spec.notify.on_alert || !spec.controlled_actions.is_empty();
         let managed_notify_enabled =
             !spec.notify.channels.is_empty() && (spec.notify.on_complete || spec.notify.on_alert);
 
-        // Optional System One structured fast-path for pure enum/boolean schemas:
-        // silently returns None (0 LLM overhead) when no decision model is installed.
-        if let Some(outcome) = super::structured_sysone::try_structured_sysone(
-            spec,
-            evidence,
-            prior_turns,
-            self.decision_resolver.as_ref(),
-            alert_enabled,
-        )
-        .await
+        // Optional System One structured fast-path for pure enum/boolean/score/bounded_int
+        // schemas: silently returns None (0 LLM overhead) when no decision model is installed.
+        // Bypass on dry-run / recovery probes and when an agent pins an explicit LLM backend.
+        if !dry_run
+            && spec
+                .llm_backend_id
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            && let Some(outcome) = super::structured_sysone::try_structured_sysone(
+                spec,
+                evidence,
+                prior_turns,
+                self.decision_resolver.as_ref(),
+                alert_enabled,
+            )
+            .await
         {
             return Ok(outcome);
         }

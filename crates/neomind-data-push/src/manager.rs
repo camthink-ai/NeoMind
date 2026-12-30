@@ -461,58 +461,89 @@ async fn query_latest_for_pattern(
     telemetry: &TimeSeriesStorage,
     pattern: &str,
 ) -> Result<Option<TemplateContext>> {
-    let Some((source_id, metric)) = parse_bound_source_pattern(pattern) else {
+    let candidates = parse_bound_source_patterns(pattern);
+    if candidates.is_empty() {
         return Ok(None);
-    };
-
-    if let Some(metric) = metric {
-        return latest_context_for_metric(telemetry, &source_id, &metric).await;
     }
 
-    let metrics = telemetry.list_metrics(&source_id).await?;
     let mut best: Option<TemplateContext> = None;
-
-    for metric in metrics {
-        // Skip non-business metrics when auto-selecting a sample: `_raw` is the
-        // whole-payload dump and `ts` is the device clock (a timestamp, not a
-        // reading). `virtual.*` (extension/transform outputs) ARE valid business
-        // data — keep them. Explicitly binding any field as an exact metric is
-        // unaffected either way (that path above never filtered).
-        if metric == "_raw" || metric == "ts" {
+    for (source_id, metric) in candidates {
+        if let Some(metric) = metric {
+            if let Some(candidate) =
+                latest_context_for_metric(telemetry, &source_id, &metric).await?
+                && best.as_ref().is_none_or(|current| {
+                    (
+                        neomind_storage::timestamp_sort_key(candidate.timestamp),
+                        candidate.timestamp,
+                    ) > (
+                        neomind_storage::timestamp_sort_key(current.timestamp),
+                        current.timestamp,
+                    )
+                })
+            {
+                best = Some(candidate);
+            }
             continue;
         }
-        let Some(candidate) = latest_context_for_metric(telemetry, &source_id, &metric).await?
-        else {
-            continue;
-        };
 
-        if best.as_ref().is_none_or(|current| {
-            (
-                neomind_storage::timestamp_sort_key(candidate.timestamp),
-                candidate.timestamp,
-            ) > (
-                neomind_storage::timestamp_sort_key(current.timestamp),
-                current.timestamp,
-            )
-        }) {
-            best = Some(candidate);
+        let metrics = telemetry.list_metrics(&source_id).await?;
+        for metric in metrics {
+            // Skip non-business metrics when auto-selecting a sample: `_raw` is the
+            // whole-payload dump and `ts` is the device clock (a timestamp, not a
+            // reading). `virtual.*` (extension/transform outputs) ARE valid business
+            // data — keep them. Explicitly binding any field as an exact metric is
+            // unaffected either way (that path above never filtered).
+            if metric == "_raw" || metric == "ts" {
+                continue;
+            }
+            let Some(candidate) = latest_context_for_metric(telemetry, &source_id, &metric).await?
+            else {
+                continue;
+            };
+
+            if best.as_ref().is_none_or(|current| {
+                (
+                    neomind_storage::timestamp_sort_key(candidate.timestamp),
+                    candidate.timestamp,
+                ) > (
+                    neomind_storage::timestamp_sort_key(current.timestamp),
+                    current.timestamp,
+                )
+            }) {
+                best = Some(candidate);
+            }
         }
     }
 
     Ok(best)
 }
 
-fn parse_bound_source_pattern(pattern: &str) -> Option<(String, Option<String>)> {
+fn parse_bound_source_patterns(pattern: &str) -> Vec<(String, Option<String>)> {
     let normalized = pattern.trim().trim_end_matches('*').trim_end_matches(':');
     if normalized.is_empty() || normalized == "*" {
-        return None;
+        return Vec::new();
+    }
+
+    if !normalized.contains(':') {
+        const KNOWN_NS: &[&str] = &["device", "extension", "transform", "ai", "system"];
+        if KNOWN_NS.contains(&normalized) {
+            return Vec::new();
+        }
+        return KNOWN_NS
+            .iter()
+            .map(|ns| (format!("{ns}:{normalized}"), None))
+            .collect();
     }
 
     let mut parts = normalized.splitn(3, ':');
-    let source_type = parts.next()?;
-    let source_name = parts.next()?;
+    let Some(source_type) = parts.next() else {
+        return Vec::new();
+    };
+    let Some(source_name) = parts.next() else {
+        return Vec::new();
+    };
     if source_type.is_empty() || source_name.is_empty() {
-        return None;
+        return Vec::new();
     }
 
     let source_id = format!("{}:{}", source_type, source_name);
@@ -521,7 +552,7 @@ fn parse_bound_source_pattern(pattern: &str) -> Option<(String, Option<String>)>
         .filter(|metric| !metric.is_empty())
         .map(ToOwned::to_owned);
 
-    Some((source_id, metric))
+    vec![(source_id, metric)]
 }
 
 async fn latest_context_for_metric(

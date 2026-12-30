@@ -3,6 +3,7 @@
  * disconnect serialization guard so scans/connects always wait for teardown.
  */
 
+import type { BleConnection } from '@mnlphlp/plugin-blec'
 import { CT_PROV_UUID_SETS, type CtUuidSet } from './constants'
 import { parseMeta, type CtMetaInfo } from './discovery'
 import type { CtGattChannel } from './ble-channel'
@@ -26,15 +27,21 @@ export class TauriCtGattChannel implements CtGattChannel {
   private subscribed = false
   private disconnectPromise: Promise<void> | null = null
   private deviceId: string | null = null
+  private conn: BleConnection | null = null
   private wrappedOnDisconnect: (() => void) | null = null
   private reconnecting = false
   private closed = false
   private cancelReconnectWait: (() => void) | null = null
   private activeUuids: CtUuidSet = CT_PROV_UUID_SETS[0]!
   private readonly stopActiveScan: () => Promise<void>
+  private readonly rediscoverTracked: (deviceId: string, timeoutMs?: number) => Promise<boolean>
 
-  constructor(stopActiveScan: () => Promise<void>) {
+  constructor(
+    stopActiveScan: () => Promise<void>,
+    rediscoverTracked: (deviceId: string, timeoutMs?: number) => Promise<boolean>,
+  ) {
     this.stopActiveScan = stopActiveScan
+    this.rediscoverTracked = rediscoverTracked
   }
 
   private orderedUuidSets(): CtUuidSet[] {
@@ -62,57 +69,12 @@ export class TauriCtGattChannel implements CtGattChannel {
     })
   }
 
-  private async rediscoverDevice(deviceId: string, timeoutMs = 5_000): Promise<boolean> {
-    if (this.closed) return false
-    const { startScan, stopScan } = await import('@mnlphlp/plugin-blec')
-    if (this.closed) return false
-
-    let foundTarget = false
-    let resolveWait!: () => void
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const wake = () => {
-      if (timer != null) {
-        clearTimeout(timer)
-        timer = null
-      }
-      resolveWait?.()
-    }
-    const waitPromise = new Promise<void>((resolve) => {
-      resolveWait = resolve
-      timer = setTimeout(() => {
-        timer = null
-        resolve()
-      }, timeoutMs)
-    })
-    this.cancelReconnectWait = wake
-
-    try {
-      await startScan((found) => {
-        if (this.closed) {
-          wake()
-          return
-        }
-        if (found.some((d) => d.address === deviceId)) {
-          foundTarget = true
-          wake()
-        }
-      }, timeoutMs)
-      if (!foundTarget && !this.closed) {
-        await waitPromise
-      }
-    } catch {
-      return false
-    } finally {
-      if (timer != null) {
-        clearTimeout(timer)
-        timer = null
-      }
-      if (this.cancelReconnectWait === wake) {
-        this.cancelReconnectWait = null
-      }
-      await stopScan().catch(() => {})
-    }
-    return foundTarget && !this.closed
+  private async ensureConn(): Promise<BleConnection> {
+    if (this.conn) return this.conn
+    if (!this.deviceId) throw new Error('No device connected')
+    const { connection } = await import('@mnlphlp/plugin-blec')
+    this.conn = connection(this.deviceId)
+    return this.conn
   }
 
   async connect(deviceId: string, onDisconnect?: () => void): Promise<void> {
@@ -128,15 +90,16 @@ export class TauriCtGattChannel implements CtGattChannel {
         }
       : null
     const { connect } = await import('@mnlphlp/plugin-blec')
-    await connect(deviceId, this.wrappedOnDisconnect)
+    this.conn = await connect(deviceId, this.wrappedOnDisconnect)
     // blec does not expose negotiated MTU; 23 is always safe for slicing.
     this.mtu = 23
   }
 
   async writeC2d(frame: Uint8Array): Promise<void> {
-    const { send } = await import('@mnlphlp/plugin-blec')
+    const conn = await this.ensureConn()
     await writeWithSecurityRetry(
-      () => send(this.activeUuids.c2d, Array.from(frame), 'withResponse', this.activeUuids.service),
+      () =>
+        conn.send(this.activeUuids.c2d, Array.from(frame), 'withResponse', this.activeUuids.service),
       () => this.closed,
       (ms) => this.waitMs(ms),
     )
@@ -144,12 +107,13 @@ export class TauriCtGattChannel implements CtGattChannel {
 
   async subscribeD2c(handler: (frame: Uint8Array) => void): Promise<void> {
     this.d2cHandler = handler
-    const { subscribe, connect, disconnect } = await import('@mnlphlp/plugin-blec')
+    const { connect } = await import('@mnlphlp/plugin-blec')
     const trySubscribeAnySpelling = async () => {
+      const conn = await this.ensureConn()
       let firstCharErr: unknown = null
       for (const set of this.orderedUuidSets()) {
         try {
-          await subscribe(set.d2c, set.service, (data) => {
+          await conn.subscribe(set.d2c, set.service, (data) => {
             this.d2cHandler?.(new Uint8Array(data))
           })
           this.activeUuids = set
@@ -171,29 +135,30 @@ export class TauriCtGattChannel implements CtGattChannel {
         throw err
       }
       // Work around tauri-plugin-blec 5s timeout-retry leaving characs empty on macOS.
-      // Re-scan before reconnecting because btleplug removes disconnected peripherals
-      // from its CoreBluetooth map; calling connect() on the stale entry deadlocks is_connected().
+      // Re-scan via the shared tracked `rediscoverBleDevice` so cancel/rescan stops it cleanly.
       console.warn(
         '[ct-prov] D2C characteristic unavailable after connect; attempting one clean reconnect',
         err,
       )
       this.reconnecting = true
       try {
-        await disconnect(this.deviceId).catch(() => {})
+        const currentConn = this.conn
+        await currentConn?.disconnect().catch(() => {})
         await this.waitMs(300)
         if (this.closed) {
           throw new Error('Disconnected while reconnecting')
         }
-        const rediscovered = await this.rediscoverDevice(this.deviceId, 5_000)
+        const rediscovered = await this.rediscoverTracked(this.deviceId, 5_000)
         if (this.closed) {
           throw new Error('Disconnected while reconnecting')
         }
         if (!rediscovered) {
           throw err
         }
-        await connect(this.deviceId, this.wrappedOnDisconnect)
+        this.conn = await connect(this.deviceId, this.wrappedOnDisconnect)
         if (this.closed) {
-          await disconnect(this.deviceId).catch(() => {})
+          await this.conn.disconnect().catch(() => {})
+          this.conn = null
           throw new Error('Disconnected while reconnecting')
         }
       } finally {
@@ -204,10 +169,10 @@ export class TauriCtGattChannel implements CtGattChannel {
   }
 
   async readMeta(): Promise<CtMetaInfo | null> {
-    const { read } = await import('@mnlphlp/plugin-blec')
+    const conn = await this.ensureConn()
     for (const set of this.orderedUuidSets()) {
       try {
-        const bytes = await read(set.meta, set.service)
+        const bytes = await conn.read(set.meta, set.service)
         this.activeUuids = set
         return parseMeta(bytes)
       } catch (err) {
@@ -226,6 +191,9 @@ export class TauriCtGattChannel implements CtGattChannel {
     this.d2cHandler = null
     const wasSubscribed = this.subscribed
     this.subscribed = false
+    const conn = this.conn
+    this.conn = null
+    const deviceId = this.deviceId
 
     const prev = pendingTauriDisconnect
     const task = (async () => {
@@ -237,18 +205,26 @@ export class TauriCtGattChannel implements CtGattChannel {
         }
       }
       try {
-        const { unsubscribe, disconnect } = await import('@mnlphlp/plugin-blec')
-        if (wasSubscribed) {
+        if (conn) {
+          if (wasSubscribed) {
+            try {
+              await conn.unsubscribe(this.activeUuids.d2c, this.activeUuids.service)
+            } catch {
+              /* ignore */
+            }
+          }
           try {
-            await unsubscribe(this.activeUuids.d2c, this.activeUuids.service)
+            await conn.disconnect()
           } catch {
             /* ignore */
           }
-        }
-        try {
-          await disconnect(this.deviceId ?? undefined)
-        } catch {
-          /* ignore */
+        } else if (deviceId) {
+          const { disconnect } = await import('@mnlphlp/plugin-blec')
+          try {
+            await disconnect(deviceId)
+          } catch {
+            /* ignore */
+          }
         }
       } catch {
         /* ignore */

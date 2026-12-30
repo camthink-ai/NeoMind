@@ -31,6 +31,7 @@ import { Switch } from '@/components/ui/switch'
 import type { UseCtProvisionReturn } from '@/hooks/useCtProvision'
 import {
   cellularSectionFromFields,
+  fieldDeclared,
   formatProvUserMessage,
   isFriendlyFirmwareName,
   modelToDeviceType,
@@ -1284,7 +1285,8 @@ export function CtProvisionWizard({
                   {needsWifi && (
                     <Switch
                       id="ct-cell-enable"
-                      checked={cellEnable}
+                      checked={cellularActive}
+                      disabled={commType === 'cellular'}
                       onCheckedChange={(v) => {
                         setCellEnable(v)
                         setCellFormError(null)
@@ -1298,7 +1300,7 @@ export function CtProvisionWizard({
                     ? t('devices:ctProv.cellularHintOptional')
                     : t('devices:ctProv.cellularHintRequired')}
                 </p>
-                {cellularFields.includes('apn') && (
+                {fieldDeclared(cellularFields, 'apn') && (
                   <Field>
                     <FieldLabel htmlFor="ct-cell-apn">
                       {t('devices:ctProv.cellularApn')}
@@ -1323,9 +1325,10 @@ export function CtProvisionWizard({
                     />
                   </Field>
                 )}
-                {(cellularFields.includes('username') || cellularFields.includes('password')) && (
+                {(fieldDeclared(cellularFields, 'username') ||
+                  fieldDeclared(cellularFields, 'password')) && (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {cellularFields.includes('username') && (
+                    {fieldDeclared(cellularFields, 'username') && (
                       <Field>
                         <FieldLabel htmlFor="ct-cell-user">
                           {t('devices:ble.username')}
@@ -1339,7 +1342,7 @@ export function CtProvisionWizard({
                         />
                       </Field>
                     )}
-                    {cellularFields.includes('password') && (
+                    {fieldDeclared(cellularFields, 'password') && (
                       <Field>
                         <FieldLabel htmlFor="ct-cell-pass">
                           {t('devices:ble.password')}
@@ -1355,7 +1358,7 @@ export function CtProvisionWizard({
                     )}
                   </div>
                 )}
-                {cellularFields.includes('pin') && (
+                {fieldDeclared(cellularFields, 'pin') && (
                   <Field>
                     <FieldLabel htmlFor="ct-cell-pin">{t('devices:ctProv.cellularPin')}</FieldLabel>
                     <Input
@@ -1375,7 +1378,7 @@ export function CtProvisionWizard({
                     </p>
                   </Field>
                 )}
-                {cellularFields.includes('auth') && (
+                {fieldDeclared(cellularFields, 'auth') && (
                   <Field>
                     <FieldLabel>{t('devices:ctProv.cellularAuth')}</FieldLabel>
                     <Select
@@ -1397,7 +1400,7 @@ export function CtProvisionWizard({
                     </Select>
                   </Field>
                 )}
-                {cellularFields.includes('roaming') && (
+                {fieldDeclared(cellularFields, 'roaming') && (
                   <div className="flex items-center justify-between gap-3 py-1">
                     <FieldLabel htmlFor="ct-cell-roaming" className="mb-0">
                       {t('devices:ctProv.cellularRoaming')}
@@ -1663,7 +1666,7 @@ export function CtProvisionWizard({
                       </p>
                     </div>
                   </div>
-                  {webhookFields.includes('enable') && (
+                  {fieldDeclared(webhookFields, 'enable') && (
                     <Switch
                       id="ct-webhook-enable"
                       checked={webhookEnable}
@@ -1677,9 +1680,9 @@ export function CtProvisionWizard({
                     />
                   )}
                 </div>
-                {(!webhookFields.includes('enable') || webhookEnable) && (
+                {(!fieldDeclared(webhookFields, 'enable') || webhookEnable) && (
                   <div className="space-y-3 border-t border-border pt-3">
-                    {webhookFields.includes('url') && (
+                    {fieldDeclared(webhookFields, 'url') && (
                       <Field>
                         <div className="flex items-center justify-between gap-2">
                           <FieldLabel htmlFor="ct-webhook-url" className="mb-0">
@@ -1721,7 +1724,7 @@ export function CtProvisionWizard({
                         </p>
                       </Field>
                     )}
-                    {webhookFields.includes('secret') && (
+                    {fieldDeclared(webhookFields, 'secret') && (
                       <Field>
                         <FieldLabel htmlFor="ct-webhook-secret">
                           {t('devices:ctProv.webhookSecret')}
@@ -1734,7 +1737,7 @@ export function CtProvisionWizard({
                         />
                       </Field>
                     )}
-                    {webhookFields.includes('header') && (
+                    {fieldDeclared(webhookFields, 'header') && (
                       <Field>
                         <FieldLabel htmlFor="ct-webhook-header">
                           {t('devices:ctProv.webhookHeader')}
@@ -1810,10 +1813,10 @@ export function CtProvisionWizard({
                 disabled={
                   (wifiRequired && !wifiSsid) ||
                   (cellularActive &&
-                    cellularFields.includes('apn') &&
+                    fieldDeclared(cellularFields, 'apn') &&
                     !cellApn.trim()) ||
                   (webhookEnable &&
-                    webhookFields.includes('url') &&
+                    fieldDeclared(webhookFields, 'url') &&
                     !webhookUrl.trim()) ||
                   ct.provisioning ||
                   (brokerSource === 'custom' && customEnable && !customHost.trim())

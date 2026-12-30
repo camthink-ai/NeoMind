@@ -91,30 +91,39 @@ fn body_str(
 
 fn extract_transform_scope_from_body(
     body: &Option<serde_json::Map<String, serde_json::Value>>,
-) -> Option<String> {
-    let obj = body.as_ref()?;
-    let val = obj.get("scope")?;
+) -> anyhow::Result<Option<String>> {
+    let Some(obj) = body.as_ref() else {
+        return Ok(None);
+    };
+    let Some(val) = obj.get("scope") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
     if let Some(s) = val.as_str() {
         let trimmed = s.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+            return Ok(Some(trimmed.to_string()));
         }
     }
     if let Some(so) = val.as_object() {
         if let Some(d) = so.get("device").and_then(|v| v.as_str()) {
             let d = d.trim();
             if !d.is_empty() {
-                return Some(format!("device:{d}"));
+                return Ok(Some(format!("device:{d}")));
             }
         }
         if let Some(dt) = so.get("device_type").and_then(|v| v.as_str()) {
             let dt = dt.trim();
             if !dt.is_empty() {
-                return Some(format!("device_type:{dt}"));
+                return Ok(Some(format!("device_type:{dt}")));
             }
         }
     }
-    None
+    anyhow::bail!(
+        "invalid `scope` in --body ({val}): expected \"global\", \"device:<id>\", \"device_type:<type>\", or {{\"device\":\"<id>\"}} / {{\"device_type\":\"<type>\"}}"
+    )
 }
 
 fn ensure_non_empty_transform_code(text: String, source_label: &str) -> Result<String> {
@@ -1263,9 +1272,11 @@ pub async fn run_transform_cmd_with_context(
                         "transform name is required: pass --name <NAME> or include \"name\" in --body / shell `params`"
                     )
                 })?;
-            let resolved_scope = scope
-                .or_else(|| extract_transform_scope_from_body(&body_obj))
-                .unwrap_or_else(|| "global".to_string());
+            let resolved_scope = match scope {
+                Some(s) => s,
+                None => extract_transform_scope_from_body(&body_obj)?
+                    .unwrap_or_else(|| "global".to_string()),
+            };
             let resolved_code = resolve_transform_code(
                 code.as_deref(),
                 code_file.as_deref(),
@@ -1334,7 +1345,10 @@ pub async fn run_transform_cmd_with_context(
                 code_base64.as_deref(),
                 &body_obj,
             )?;
-            let resolved_scope = scope.or_else(|| extract_transform_scope_from_body(&body_obj));
+            let resolved_scope = match scope {
+                Some(s) => Some(s),
+                None => extract_transform_scope_from_body(&body_obj)?,
+            };
             let resolved_prefix =
                 output_prefix.or_else(|| body_str(&body_obj, &["output_prefix", "outputPrefix"]));
             let resolved_desc = description.or_else(|| body_str(&body_obj, &["description"]));

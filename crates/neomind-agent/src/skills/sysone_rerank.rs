@@ -496,14 +496,17 @@ pub async fn rerank_skills_if_needed(
     top2_score: Option<f32>,
     num_hits: usize,
 ) -> SkillRerankOutcome {
-    let cfg = SkillRerankConfig::from_env();
-    rerank_skills_with_config(
+    let base_cfg = SkillRerankConfig::from_env();
+    let rt = resolve_skill_rerank_runtime(&base_cfg);
+    let cfg = SkillRerankConfig::from_env_for_model(rt.as_ref().map(|r| r.model_name()));
+    rerank_skills_with_runtime(
         query,
         candidates,
         top1_exact_id_or_alias,
         top1_score,
         top2_score,
         num_hits,
+        rt,
         &cfg,
     )
     .await
@@ -518,6 +521,31 @@ pub async fn rerank_skills_with_config(
     num_hits: usize,
     cfg: &SkillRerankConfig,
 ) -> SkillRerankOutcome {
+    let rt = resolve_skill_rerank_runtime(cfg);
+    rerank_skills_with_runtime(
+        query,
+        candidates,
+        top1_exact_id_or_alias,
+        top1_score,
+        top2_score,
+        num_hits,
+        rt,
+        cfg,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn rerank_skills_with_runtime(
+    query: &str,
+    candidates: &[SkillCandidate],
+    top1_exact_id_or_alias: bool,
+    top1_score: f32,
+    top2_score: Option<f32>,
+    num_hits: usize,
+    runtime: Option<Arc<dyn DecisionRuntime>>,
+    cfg: &SkillRerankConfig,
+) -> SkillRerankOutcome {
     if matches!(cfg.mode, SkillRerankMode::Off) {
         neomind_core::decision::record_decision_skip("skill_routing", "mode_off");
         return SkillRerankOutcome::default();
@@ -526,11 +554,15 @@ pub async fn rerank_skills_with_config(
         neomind_core::decision::record_decision_skip("skill_routing", "stage1_decisive");
         return SkillRerankOutcome::default();
     }
-    let Some(rt) = resolve_skill_rerank_runtime(cfg) else {
+    let Some(rt) = runtime else {
         neomind_core::decision::record_decision_skip("skill_routing", "no_runtime");
         return SkillRerankOutcome::default();
     };
     let multi_choice = is_d1_capable_runtime(rt.as_ref());
+    if !multi_choice && matches!(cfg.mode, SkillRerankMode::Auto) {
+        neomind_core::decision::record_decision_skip("skill_routing", "unsupported_model_auto");
+        return SkillRerankOutcome::default();
+    }
     let Some(req) = build_skill_rerank_request(query, candidates, multi_choice, cfg.timeout_ms)
     else {
         neomind_core::decision::record_decision_skip("skill_routing", "no_candidates");
@@ -601,7 +633,10 @@ pub async fn rerank_skills_with_config(
         }
     };
 
-    let apply = !matches!(cfg.mode, SkillRerankMode::Shadow);
+    // On non-d1 (Noul-only) runtimes in Active mode, never let an all-below-threshold
+    // response wipe out non-empty Stage-1 lexical/BM25 hits.
+    let apply = !matches!(cfg.mode, SkillRerankMode::Shadow)
+        && (multi_choice || !hits.is_empty() || num_hits == 0);
     let action = if !apply {
         "shadow"
     } else if hits.is_empty() {

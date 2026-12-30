@@ -838,43 +838,105 @@ impl TransformAutomation {
 }
 
 /// Returns `true` when JS code contains `__imageData` as a standalone
-/// identifier outside `//` line comments and `/* ... */` block comments.
-/// String literals are preserved during comment scanning so `http://...`
-/// does not swallow the rest of the line.
+/// identifier outside comments, single/double-quoted strings, JS regex literals,
+/// and static template-literal text (while still inspecting `${...}` expressions).
 fn js_references_image_data(code: &str) -> bool {
     let bytes = code.as_bytes();
     let mut stripped = Vec::with_capacity(bytes.len());
     let mut i = 0;
+
+    // Track nested template-literal `${ ... }` brace depths so static template
+    // text (e.g. `` `no __imageData` ``) is ignored while interpolated code
+    // (e.g. `` `${__imageData}` ``) is preserved.
+    let mut template_expr_depths: Vec<usize> = Vec::new();
+    let mut in_template_text = false;
     let mut in_quote: Option<u8> = None;
+    let mut last_sig_byte: Option<u8> = None;
+    let mut last_ident = String::new();
+
+    let is_ident_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+    let can_start_regex = |sig: Option<u8>, ident: &str| -> bool {
+        match sig {
+            None => true,
+            Some(
+                b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b'}' | b';'
+                | b'\n' | b'+' | b'-' | b'*' | b'%' | b'^' | b'~' | b'<' | b'>',
+            ) => true,
+            Some(_) => matches!(
+                ident,
+                "return"
+                    | "case"
+                    | "throw"
+                    | "in"
+                    | "of"
+                    | "typeof"
+                    | "void"
+                    | "delete"
+                    | "new"
+                    | "else"
+                    | "do"
+                    | "yield"
+                    | "await"
+            ),
+        }
+    };
 
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = in_quote {
-            let preserve_body = q == b'`';
             if b == b'\\' && i + 1 < bytes.len() {
-                if preserve_body {
-                    stripped.push(b);
-                    stripped.push(bytes[i + 1]);
-                } else {
-                    stripped.push(b' ');
-                }
+                stripped.push(b' ');
                 i += 2;
                 continue;
             }
             if b == q {
                 in_quote = None;
-                stripped.push(b);
-            } else if preserve_body {
-                stripped.push(b);
+                stripped.push(b' ');
+                last_sig_byte = Some(q);
+                last_ident.clear();
             } else {
                 stripped.push(b' ');
             }
             i += 1;
             continue;
         }
-        if matches!(b, b'\'' | b'"' | b'`') {
+        if in_template_text {
+            if b == b'\\' && i + 1 < bytes.len() {
+                stripped.push(b' ');
+                i += 2;
+                continue;
+            }
+            if b == b'`' {
+                in_template_text = false;
+                stripped.push(b' ');
+                last_sig_byte = Some(b'`');
+                last_ident.clear();
+                i += 1;
+                continue;
+            }
+            if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                in_template_text = false;
+                template_expr_depths.push(1);
+                stripped.push(b' ');
+                last_sig_byte = Some(b'{');
+                last_ident.clear();
+                i += 2;
+                continue;
+            }
+            stripped.push(b' ');
+            i += 1;
+            continue;
+        }
+
+        if matches!(b, b'\'' | b'"') {
             in_quote = Some(b);
-            stripped.push(b);
+            stripped.push(b' ');
+            i += 1;
+            continue;
+        }
+        if b == b'`' {
+            in_template_text = true;
+            stripped.push(b' ');
             i += 1;
             continue;
         }
@@ -895,18 +957,77 @@ fn js_references_image_data(code: &str) -> bool {
             stripped.push(b' ');
             continue;
         }
+        // Skip JS regex literal `/pattern/flags` so quotes inside regex (e.g. `/'/g`)
+        // do not toggle string-literal mode and swallow subsequent `__imageData`.
+        if b == b'/' && can_start_regex(last_sig_byte, &last_ident) {
+            i += 1;
+            let mut in_char_class = false;
+            while i < bytes.len() {
+                let rb = bytes[i];
+                if rb == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if rb == b'[' {
+                    in_char_class = true;
+                } else if rb == b']' {
+                    in_char_class = false;
+                } else if rb == b'/' && !in_char_class {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    break;
+                } else if rb == b'\n' {
+                    break;
+                }
+                i += 1;
+            }
+            stripped.push(b' ');
+            last_sig_byte = Some(b')');
+            last_ident.clear();
+            continue;
+        }
+
+        if let Some(depth) = template_expr_depths.last_mut() {
+            if b == b'{' {
+                *depth += 1;
+            } else if b == b'}' {
+                *depth -= 1;
+                if *depth == 0 {
+                    template_expr_depths.pop();
+                    in_template_text = true;
+                    stripped.push(b' ');
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
+        if is_ident_char(b) {
+            if !last_sig_byte.is_some_and(is_ident_char) {
+                last_ident.clear();
+            }
+            last_ident.push(b as char);
+            last_sig_byte = Some(b);
+        } else if !b.is_ascii_whitespace() {
+            last_ident.clear();
+            last_sig_byte = Some(b);
+        } else if b == b'\n' && matches!(last_sig_byte, Some(b';') | None) {
+            last_sig_byte = Some(b'\n');
+        }
+
         stripped.push(b);
         i += 1;
     }
 
     const NEEDLE: &[u8] = b"__imageData";
-    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
     let mut pos = 0;
     while pos + NEEDLE.len() <= stripped.len() {
         if &stripped[pos..pos + NEEDLE.len()] == NEEDLE {
-            let before_ok = pos == 0 || !is_ident(stripped[pos - 1]);
+            let before_ok = pos == 0 || !is_ident_char(stripped[pos - 1]);
             let after_pos = pos + NEEDLE.len();
-            let after_ok = after_pos >= stripped.len() || !is_ident(stripped[after_pos]);
+            let after_ok = after_pos >= stripped.len() || !is_ident_char(stripped[after_pos]);
             if before_ok && after_ok {
                 return true;
             }
@@ -1097,5 +1218,21 @@ mod tests {
         let transform =
             TransformAutomation::new("test", "Test", TransformScope::Global).with_complexity(2);
         assert_eq!(transform.complexity_score(), 2);
+    }
+
+    #[test]
+    fn test_js_references_image_data_handles_regex_and_template_literals() {
+        assert!(!js_references_image_data(
+            "const msg = `no __imageData here`; return 1;"
+        ));
+        assert!(js_references_image_data(
+            "const img = `${__imageData}`; return img;"
+        ));
+        assert!(js_references_image_data(
+            "const clean = s.replace(/'/g, ''); return analyze(__imageData);"
+        ));
+        assert!(!js_references_image_data(
+            "const re = /__imageData/g; return re.test(input.text);"
+        ));
     }
 }

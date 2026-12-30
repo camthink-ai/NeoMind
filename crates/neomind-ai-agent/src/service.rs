@@ -442,6 +442,8 @@ impl AgentApplicationService {
         // Run-local prompt only — never mutate the stored AgentSpec.
         let run_spec = build_run_spec(&spec, &options);
 
+        // Recovery probes must bypass System One patrol/structured shortcuts (and
+        // refrain from mutating tools) so they genuinely verify main LLM recovery.
         let run_result = self
             .runner
             .run_with_history(
@@ -449,7 +451,7 @@ impl AgentApplicationService {
                 &evidence,
                 &execution_id,
                 &options.memory_context.prior_turns,
-                dry_run,
+                dry_run || is_probe,
                 cancel.clone(),
             )
             .await;
@@ -563,7 +565,12 @@ impl AgentApplicationService {
                     }
                 }
             } else if is_skipped {
-                // Keep existing runtime status/error intact on a benign skip.
+                // Keep existing runtime status/error intact on a benign skip,
+                // but push `next_probe_at` forward if an Error recovery probe
+                // somehow returned Skipped so the scheduler never spins every 60s.
+                if is_probe && rt.status == AgentStatus::Error {
+                    rt.next_probe_at = Some(self.clock.now_ms().saturating_add(300_000));
+                }
             } else if keep_operator_halt {
                 rt.error_message = None;
                 rt.next_probe_at = None;

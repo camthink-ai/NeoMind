@@ -183,8 +183,18 @@ pub async fn create_message_handler(
         msg.source_type = source_type;
     }
 
-    if let Some(metadata) = req.metadata {
+    if let Some(mut metadata) = req.metadata {
+        // Explicit `POST /api/messages` (including `neomind message send`) must
+        // deliver directly unless the caller explicitly opted into outreach gating.
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.entry("bypass_outreach_gate".to_string())
+                .or_insert_with(|| serde_json::Value::Bool(true));
+        }
         msg.metadata = Some(metadata);
+    } else {
+        msg.metadata = Some(serde_json::json!({
+            "bypass_outreach_gate": true,
+        }));
     }
 
     if let Some(tags) = req.tags {

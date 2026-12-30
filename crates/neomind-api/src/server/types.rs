@@ -3840,15 +3840,18 @@ impl ServerState {
                     let guard = clean_slate.read().await;
                     let rt = guard.as_ref()?;
                     let agents = rt.list();
-                    // Prefer an Active agent; fall back to Completed (e.g. a V2
-                    // Manual agent that completed its last run) so IM routing
-                    // doesn't fail when only Manual agents exist.
+                    // Prefer an Active or currently Executing agent; fall back to Completed
+                    // (e.g. a V2 Manual agent that completed its last run) so IM routing
+                    // doesn't fail while an active agent is mid-execution or when only Manual agents exist.
                     agents
                         .iter()
                         .find_map(|(spec, _)| {
                             matches!(
                                 rt.runtime_status(&spec.id),
-                                Some(neomind_ai_agent::AgentStatus::Active)
+                                Some(
+                                    neomind_ai_agent::AgentStatus::Active
+                                        | neomind_ai_agent::AgentStatus::Executing
+                                )
                             )
                             .then(|| spec.id.clone())
                         })
@@ -3905,6 +3908,7 @@ impl ServerState {
                                 rt.runtime_status(&spec.id),
                                 Some(
                                     neomind_ai_agent::AgentStatus::Active
+                                        | neomind_ai_agent::AgentStatus::Executing
                                         | neomind_ai_agent::AgentStatus::Completed
                                 )
                             )

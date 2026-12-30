@@ -10,13 +10,14 @@ pub use gateway::{
     CANONICAL_SYSONE_PILLARS, CircuitState, DecisionGateway, DecisionPriority, GatewayConfig,
     GatewayStatsSnapshot, PillarRuntimeOverride, PolicyRegistryPatch, PolicyRegistrySnapshot,
     apply_global_policy_patch, calibrated_threshold_for_model, calibration_profile_for_model,
-    classify_decision_request, clear_global_gateway_cache, effective_pillar_mode,
-    effective_pillar_threshold, effective_pillar_timeout_ms, global_gateway_p2_slots,
-    global_gateway_stats, has_explicit_pillar_threshold, is_decision_runtime_detached,
-    is_systemone_globally_enabled, pillar_policy_override, record_fused_request,
+    classify_decision_request, clear_global_gateway_cache, clear_instance_shared_gateways,
+    effective_pillar_mode, effective_pillar_threshold, effective_pillar_timeout_ms,
+    global_gateway_p2_slots, global_gateway_stats, has_explicit_pillar_threshold,
+    is_decision_runtime_detached, is_systemone_globally_enabled, pillar_policy_override,
+    promote_shared_gateway_by_prefix, record_fused_request, remove_shared_gateways_for_instance,
     reset_global_circuit_breaker, restore_global_policy, restore_global_policy_from_storage,
     restore_global_policy_with_env_override, snapshot_global_policy, validate_policy_patch,
-    wrap_with_shared_gateway,
+    wrap_with_shared_gateway, wrap_with_shared_gateway_role,
 };
 pub use indexmap::IndexMap;
 pub use telemetry::{

@@ -77,6 +77,7 @@ export function useLocalLlmDialogState({
     supports_tools: true,
     max_context: isOllama ? 8192 : 4096,
   })
+  const [capabilitiesProbed, setCapabilitiesProbed] = useState(false)
   const [overrideState, setOverrideState] = useState<MultimodalOverrideState>({
     override: null,
     effective: false,
@@ -112,6 +113,7 @@ export function useLocalLlmDialogState({
           selectedModelRef.current = currentName
           const match = list.find((m) => m.name === currentName)
           if (match) {
+            setCapabilitiesProbed(true)
             setDetectedCapabilities((prev) => ({
               ...prev,
               supports_multimodal: match.supports_multimodal,
@@ -125,6 +127,7 @@ export function useLocalLlmDialogState({
           const first = list[0]
           setSelectedModel(first.name)
           selectedModelRef.current = first.name
+          setCapabilitiesProbed(true)
           setDetectedCapabilities((prev) => ({
             ...prev,
             supports_multimodal: first.supports_multimodal,
@@ -165,6 +168,7 @@ export function useLocalLlmDialogState({
         if (reqId !== fetchSeqRef.current) return
         setLlamacppServerInfo(response)
         if (response.status === 'ok') {
+          setCapabilitiesProbed(true)
           setDetectedCapabilities((prev) => ({
             ...prev,
             supports_multimodal: response.capabilities.supports_multimodal,
@@ -238,6 +242,7 @@ export function useLocalLlmDialogState({
 
       const caps = (editingInstance as { capabilities?: Record<string, unknown> }).capabilities
       if (caps) {
+        setCapabilitiesProbed(true)
         setDetectedCapabilities({
           supports_multimodal: Boolean(caps.supports_multimodal),
           supports_thinking: Boolean(caps.supports_thinking),
@@ -283,6 +288,7 @@ export function useLocalLlmDialogState({
       setTemperature('0.7')
       setTopP('0.9')
       setTopK('20')
+      setCapabilitiesProbed(false)
       setDetectedCapabilities({
         supports_multimodal: false,
         supports_thinking: true,
@@ -306,6 +312,7 @@ export function useLocalLlmDialogState({
     }
     const found = ollamaModels.find((m) => m.name === modelName)
     if (found) {
+      setCapabilitiesProbed(true)
       setDetectedCapabilities({
         supports_multimodal: found.supports_multimodal,
         supports_thinking: found.supports_thinking,
@@ -399,7 +406,10 @@ export function useLocalLlmDialogState({
         temperature: tempVal,
         top_p: topPVal,
         top_k: topKVal,
-        capabilities: detectedCapabilities,
+        // Only send capabilities when editing an existing instance or after a live
+        // server probe succeeded; omitting it on unprobed/offline creates lets the
+        // backend run model-name capability inference (e.g. qwen2.5-vl / llava).
+        ...(isEditing || capabilitiesProbed ? { capabilities: detectedCapabilities } : {}),
         ...(resolvedModel ? { model: resolvedModel } : {}),
         ...(!isOllama && keyProvided ? { api_key: keyProvided } : {}),
       }

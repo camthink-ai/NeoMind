@@ -27,7 +27,12 @@ import {
   setStashedWebDevice,
 } from './ble-web-channel'
 
-export { CT_PROV_WEB_BLE_NAME_PREFIXES, ctProvWebBluetoothRequestOptions }
+export {
+  CT_PROV_WEB_BLE_NAME_PREFIXES,
+  ctProvWebBluetoothRequestOptions,
+  getStashedWebDevice,
+  setStashedWebDevice,
+}
 
 export interface CtScanDevice {
   id: string
@@ -398,7 +403,7 @@ export async function scanCtDevicesWithWebStash(opts?: {
 
 export async function openCtGattChannel(deviceId: string, onDisconnect?: () => void): Promise<CtGattChannel> {
   if (isTauriEnv()) {
-    const ch = new TauriCtGattChannel(stopBleScan)
+    const ch = new TauriCtGattChannel(stopBleScan, rediscoverBleDevice)
     await ch.connect(deviceId, onDisconnect)
     return ch
   }

@@ -833,47 +833,16 @@ export function ActionsOutputSection({
                     </div>
                   )}
                   {field.field_type?.type === 'bounded_int' && (
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <Input
-                        type="number"
-                        step={1}
-                        value={field.field_type.values[0]}
-                        onChange={(e) => {
-                          const lo = Number.parseInt(e.target.value, 10)
-                          if (!Number.isFinite(lo)) return
-                          const hi =
-                            field.field_type?.type === 'bounded_int'
-                              ? field.field_type.values[1]
-                              : 20
-                          updateOutputField(index, {
-                            field_type: { type: 'bounded_int', values: [lo, hi] },
-                          })
-                        }}
-                        placeholder={t('editorV2.output.rangeMin')}
-                        aria-label={t('editorV2.output.rangeMin')}
-                        className="h-8 w-24 font-mono text-xs"
-                      />
-                      <span className="text-xs text-muted-foreground">–</span>
-                      <Input
-                        type="number"
-                        step={1}
-                        value={field.field_type.values[1]}
-                        onChange={(e) => {
-                          const hi = Number.parseInt(e.target.value, 10)
-                          if (!Number.isFinite(hi)) return
-                          const lo =
-                            field.field_type?.type === 'bounded_int'
-                              ? field.field_type.values[0]
-                              : 0
-                          updateOutputField(index, {
-                            field_type: { type: 'bounded_int', values: [lo, hi] },
-                          })
-                        }}
-                        placeholder={t('editorV2.output.rangeMax')}
-                        aria-label={t('editorV2.output.rangeMax')}
-                        className="h-8 w-24 font-mono text-xs"
-                      />
-                    </div>
+                    <BoundedIntRangeInputs
+                      values={field.field_type.values}
+                      minPlaceholder={t('editorV2.output.rangeMin')}
+                      maxPlaceholder={t('editorV2.output.rangeMax')}
+                      onChange={(values) =>
+                        updateOutputField(index, {
+                          field_type: { type: 'bounded_int', values },
+                        })
+                      }
+                    />
                   )}
                   {(openFieldTargets[index] || (field.write_targets?.length ?? 0) > 0) && (
                     <div className="space-y-2 rounded-md bg-muted-20 px-2.5 py-2">
@@ -973,6 +942,80 @@ export function ActionsOutputSection({
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+function BoundedIntRangeInputs({
+  values,
+  minPlaceholder,
+  maxPlaceholder,
+  onChange,
+}: {
+  values: [number, number]
+  minPlaceholder: string
+  maxPlaceholder: string
+  onChange: (next: [number, number]) => void
+}) {
+  const [minText, setMinText] = useState(String(values[0]))
+  const [maxText, setMaxText] = useState(String(values[1]))
+
+  useEffect(() => {
+    setMinText((prev) => (Number.parseInt(prev, 10) === values[0] ? prev : String(values[0])))
+  }, [values[0]])
+
+  useEffect(() => {
+    setMaxText((prev) => (Number.parseInt(prev, 10) === values[1] ? prev : String(values[1])))
+  }, [values[1]])
+
+  const commitBound = (idx: 0 | 1, raw: string) => {
+    const parsed = Number.parseInt(raw, 10)
+    if (!Number.isFinite(parsed)) {
+      if (idx === 0) setMinText(String(values[0]))
+      else setMaxText(String(values[1]))
+      return
+    }
+    const next: [number, number] = idx === 0 ? [parsed, values[1]] : [values[0], parsed]
+    onChange(next)
+  }
+
+  return (
+    <div className="flex items-center gap-2 pt-0.5">
+      <Input
+        type="number"
+        step={1}
+        value={minText}
+        onChange={(e) => {
+          const raw = e.target.value
+          setMinText(raw)
+          const parsed = Number.parseInt(raw, 10)
+          if (Number.isFinite(parsed)) {
+            onChange([parsed, values[1]])
+          }
+        }}
+        onBlur={() => commitBound(0, minText)}
+        placeholder={minPlaceholder}
+        aria-label={minPlaceholder}
+        className="h-8 w-24 font-mono text-xs"
+      />
+      <span className="text-xs text-muted-foreground">–</span>
+      <Input
+        type="number"
+        step={1}
+        value={maxText}
+        onChange={(e) => {
+          const raw = e.target.value
+          setMaxText(raw)
+          const parsed = Number.parseInt(raw, 10)
+          if (Number.isFinite(parsed)) {
+            onChange([values[0], parsed])
+          }
+        }}
+        onBlur={() => commitBound(1, maxText)}
+        placeholder={maxPlaceholder}
+        aria-label={maxPlaceholder}
+        className="h-8 w-24 font-mono text-xs"
+      />
     </div>
   )
 }

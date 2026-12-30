@@ -6,16 +6,30 @@ import {
   CT_PROV_UUID_SETS,
 } from '../constants'
 
-const blecMock = vi.hoisted(() => ({
-  startScan: vi.fn(),
-  stopScan: vi.fn(),
-  connect: vi.fn(),
-  disconnect: vi.fn(),
-  subscribe: vi.fn(),
-  unsubscribe: vi.fn(),
-  send: vi.fn(),
-  read: vi.fn(),
-}))
+const blecMock = vi.hoisted(() => {
+  const mocks = {
+    startScan: vi.fn(),
+    stopScan: vi.fn(),
+    connect: vi.fn(),
+    connection: vi.fn(),
+    disconnect: vi.fn(),
+    subscribe: vi.fn(),
+    unsubscribe: vi.fn(),
+    send: vi.fn(),
+    read: vi.fn(),
+    makeConn(address: string) {
+      return {
+        address,
+        send: (...args: unknown[]) => mocks.send(...args),
+        read: (...args: unknown[]) => mocks.read(...args),
+        subscribe: (...args: unknown[]) => mocks.subscribe(...args),
+        unsubscribe: (...args: unknown[]) => mocks.unsubscribe(...args),
+        disconnect: () => mocks.disconnect(address),
+      }
+    },
+  }
+  return mocks
+})
 
 vi.mock('@mnlphlp/plugin-blec', () => blecMock)
 
@@ -34,7 +48,8 @@ describe('Tauri BLE channel lifecycle coordination', () => {
     }
     blecMock.startScan.mockResolvedValue(undefined)
     blecMock.stopScan.mockResolvedValue(undefined)
-    blecMock.connect.mockResolvedValue(undefined)
+    blecMock.connection.mockImplementation((addr: string) => blecMock.makeConn(addr))
+    blecMock.connect.mockImplementation(async (addr: string) => blecMock.makeConn(addr))
     blecMock.disconnect.mockResolvedValue(undefined)
     blecMock.subscribe.mockResolvedValue(undefined)
     blecMock.unsubscribe.mockResolvedValue(undefined)
@@ -68,8 +83,9 @@ describe('Tauri BLE channel lifecycle coordination', () => {
     blecMock.stopScan.mockImplementation(async () => {
       events.push('stopScan')
     })
-    blecMock.connect.mockImplementation(async () => {
+    blecMock.connect.mockImplementation(async (addr: string) => {
       events.push('connect')
+      return blecMock.makeConn(addr)
     })
 
     const onDevices = vi.fn()
@@ -98,8 +114,9 @@ describe('Tauri BLE channel lifecycle coordination', () => {
       markDisconnectStarted = r
     })
 
-    blecMock.connect.mockImplementation(async () => {
+    blecMock.connect.mockImplementation(async (addr: string) => {
       events.push('connect')
+      return blecMock.makeConn(addr)
     })
     blecMock.subscribe.mockImplementation(async () => {
       events.push('subscribe')
@@ -169,9 +186,10 @@ describe('Tauri BLE channel lifecycle coordination', () => {
     let capturedOnDisconnect: (() => void) | null = null
     const callerOnDisconnect = vi.fn()
 
-    blecMock.connect.mockImplementation(async (_id: string, onDisconnect: (() => void) | null) => {
+    blecMock.connect.mockImplementation(async (id: string, onDisconnect: (() => void) | null) => {
       events.push('connect')
       capturedOnDisconnect = onDisconnect
+      return blecMock.makeConn(id)
     })
     blecMock.disconnect.mockImplementation(async () => {
       events.push('disconnect')
@@ -409,5 +427,39 @@ describe('Tauri BLE channel lifecycle coordination', () => {
     const found = await rediscoverPromise
     expect(found).toBe(false)
     expect(blecMock.stopScan).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses address-bound BleConnection returned by connect() rather than address-less module calls', async () => {
+    const connSend = vi.fn().mockResolvedValue(undefined)
+    const connSubscribe = vi.fn().mockResolvedValue(undefined)
+    const connRead = vi.fn().mockResolvedValue([])
+    const connUnsubscribe = vi.fn().mockResolvedValue(undefined)
+    const connDisconnect = vi.fn().mockResolvedValue(undefined)
+    blecMock.connect.mockResolvedValueOnce({
+      address: 'DEV-BOUND',
+      send: connSend,
+      subscribe: connSubscribe,
+      read: connRead,
+      unsubscribe: connUnsubscribe,
+      disconnect: connDisconnect,
+    })
+
+    const ch = await openCtGattChannel('DEV-BOUND')
+    await ch.subscribeD2c(() => {})
+    await ch.writeC2d(new Uint8Array([1, 2, 3]))
+    await ch.readMeta()
+    await ch.disconnect()
+
+    expect(connSubscribe).toHaveBeenCalledTimes(1)
+    expect(connSend).toHaveBeenCalledTimes(1)
+    expect(connRead).toHaveBeenCalledTimes(1)
+    expect(connUnsubscribe).toHaveBeenCalledTimes(1)
+    expect(connDisconnect).toHaveBeenCalledTimes(1)
+    // Module-level address-less helpers must NOT be called (prevents blec 0.20 MultipleDevicesConnected).
+    expect(blecMock.send).not.toHaveBeenCalled()
+    expect(blecMock.subscribe).not.toHaveBeenCalled()
+    expect(blecMock.read).not.toHaveBeenCalled()
+    expect(blecMock.unsubscribe).not.toHaveBeenCalled()
+    expect(blecMock.disconnect).not.toHaveBeenCalled()
   })
 })

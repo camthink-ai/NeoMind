@@ -80,6 +80,7 @@ impl SideEffectBoundary {
                     &complete_body,
                     vec![],
                     true,
+                    true,
                 )
                 .await?
             {
@@ -103,6 +104,9 @@ impl SideEffectBoundary {
             } else {
                 alert_body.clone()
             };
+            // When `on_complete` is also enabled, an alert run must never be
+            // MORE suppressible than a nominal `on_complete` brief.
+            let bypass_alert_outreach = spec.notify.on_complete || dedup_complete_into_alert;
             if self
                 .settle_notify_channels(
                     spec,
@@ -113,6 +117,7 @@ impl SideEffectBoundary {
                     &effective_alert_body,
                     deps,
                     true,
+                    bypass_alert_outreach,
                 )
                 .await?
             {
@@ -129,7 +134,17 @@ impl SideEffectBoundary {
             let fp = format!("on_failure:{}", exec.id);
             let subject = format!("Agent {} failed", spec.name);
             if self
-                .settle_notify_channels(spec, &mut exec, cancel, &fp, &subject, &body, vec![], true)
+                .settle_notify_channels(
+                    spec,
+                    &mut exec,
+                    cancel,
+                    &fp,
+                    &subject,
+                    &body,
+                    vec![],
+                    true,
+                    true,
+                )
                 .await?
             {
                 return Ok(exec);
@@ -312,6 +327,7 @@ impl SideEffectBoundary {
         body: &str,
         depends_on: Vec<String>,
         idempotent: bool,
+        bypass_outreach_gate: bool,
     ) -> Result<bool> {
         if cancel.is_cancelled() || self.store.get_spec(&spec.id).is_err() {
             return Ok(true);
@@ -347,11 +363,10 @@ impl SideEffectBoundary {
         }
 
         let exec_id = exec.id.clone();
-        let results = futures::future::join_all(
-            claimed_channels
-                .iter()
-                .map(|ch| self.notifier.deliver(ch, subject, body, &exec_id)),
-        )
+        let results = futures::future::join_all(claimed_channels.iter().map(|ch| {
+            self.notifier
+                .deliver_with_options(ch, subject, body, &exec_id, bypass_outreach_gate)
+        }))
         .await;
 
         for (ch, res) in claimed_channels.into_iter().zip(results) {
