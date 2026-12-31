@@ -1,8 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useContext, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
-import type { Components } from 'react-markdown'
+import type { Components, Options as ReactMarkdownOptions } from 'react-markdown'
 import { useTranslation } from 'react-i18next'
 import { WrapText, ChevronDown } from 'lucide-react'
 import { cn } from "@/lib/utils"
@@ -12,6 +11,13 @@ import { textCode, textNano } from "@/design-system/tokens/typography"
 import { Copy, Check } from "@/design-system/icons"
 import { copyToClipboard } from '@/lib/clipboard'
 import { resolveImageSrc } from '@/lib/imageUtils'
+import { SHARED_REMARK_PLUGINS, normalizeCjkMarkdown } from '@/lib/markdown'
+
+const CodeBlockContext = React.createContext(false)
+
+const MARKDOWN_REHYPE_PLUGINS: NonNullable<ReactMarkdownOptions['rehypePlugins']> = [
+  [rehypeHighlight, { detect: false, ignoreMissing: true }],
+]
 
 interface MarkdownMessageProps {
   content: string
@@ -110,7 +116,9 @@ function CodeBlock({ children, className: _className, ...props }: React.Componen
         )}
         {...props}
       >
-        {children}
+        <CodeBlockContext.Provider value={true}>
+          {children}
+        </CodeBlockContext.Provider>
       </pre>
       {isLong && (
         <button
@@ -130,6 +138,36 @@ function CodeBlock({ children, className: _className, ...props }: React.Componen
   )
 }
 
+function MarkdownCode({
+  node: _node,
+  className,
+  children,
+  ...props
+}: React.ComponentProps<'code'> & { node?: unknown }) {
+  const isInsideCodeBlock = useContext(CodeBlockContext)
+  const isBlock = isInsideCodeBlock || Boolean(className)
+  if (!isBlock) {
+    return (
+      <code
+        className={cn(
+          "rounded bg-[var(--inline-code-bg)] px-1 py-0.5",
+          textCode,
+          "font-mono text-foreground",
+          className
+        )}
+        {...props}
+      >
+        {children}
+      </code>
+    )
+  }
+  return (
+    <code className={cn("text-foreground", className)} {...props}>
+      {children}
+    </code>
+  )
+}
+
 // Static component overrides — hoisted to module scope to avoid re-allocating
 // a new object (and new closure functions) on every render / streaming chunk.
 const MARKDOWN_COMPONENTS: Components = {
@@ -138,29 +176,7 @@ const MARKDOWN_COMPONENTS: Components = {
       {children}
     </CodeBlock>
   ),
-  code: ({ node: _node, className, children, ...props }) => {
-    const isBlock = !!className
-    if (!isBlock) {
-      return (
-        <code
-          className={cn(
-            "rounded bg-[var(--inline-code-bg)] px-1 py-0.5",
-            textCode,
-            "font-mono text-foreground",
-            className
-          )}
-          {...props}
-        >
-          {children}
-        </code>
-      )
-    }
-    return (
-      <code className={cn("text-foreground", className)} {...props}>
-        {children}
-      </code>
-    )
-  },
+  code: MarkdownCode,
   a: ({ node: _node, className, children, href, ...props }) => (
     <a
       // Inherit color from the surrounding text so links stay readable on
@@ -216,7 +232,7 @@ const MARKDOWN_COMPONENTS: Components = {
  */
 export const MarkdownMessage = React.memo<MarkdownMessageProps>(
   ({ content, className, variant = 'assistant', isStreaming = false }) => {
-  const displayContent = content
+  const displayContent = normalizeCjkMarkdown(content)
 
   return (
     <div className={cn("relative", className)}>
@@ -264,8 +280,8 @@ export const MarkdownMessage = React.memo<MarkdownMessageProps>(
       >
         <ErrorBoundary resetKey={displayContent}>
           <ReactMarkdown
-            remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-            rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
+            remarkPlugins={SHARED_REMARK_PLUGINS}
+            rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
             components={MARKDOWN_COMPONENTS}
           >
             {displayContent}

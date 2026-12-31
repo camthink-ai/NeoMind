@@ -5,13 +5,13 @@
  * Uses the same renderer as the chat component for consistency.
  */
 
-import { memo, useMemo } from 'react'
+import { createContext, memo, useContext, useMemo, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { Components } from 'react-markdown'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { SHARED_REMARK_PLUGINS, normalizeCjkMarkdown } from '@/lib/markdown'
 import { useDataSource } from '@/hooks/useDataSource'
 import { indicatorColors } from '@/design-system/tokens/indicator'
 import { ZoomableImage } from '@/components/shared/ZoomableImage'
@@ -36,31 +36,42 @@ export interface MarkdownDisplayProps {
   className?: string
 }
 
+const DisplayCodeBlockContext = createContext(false)
+
+function MarkdownDisplayCode({
+  node: _node,
+  className,
+  children,
+  ...props
+}: ComponentProps<'code'> & { node?: unknown }) {
+  const isInsideCodeBlock = useContext(DisplayCodeBlockContext)
+  const isBlock = isInsideCodeBlock || Boolean(className)
+  if (!isBlock) {
+    return (
+      <code className={cn("bg-muted px-1 py-0.5 rounded text-xs font-mono text-foreground", className)} {...props}>
+        {children}
+      </code>
+    )
+  }
+  return (
+    <code className={cn("text-xs font-mono text-foreground", className)} {...props}>
+      {children}
+    </code>
+  )
+}
+
 // Custom components for react-markdown
 const markdownComponents: Components = {
   // Custom code block rendering
   pre: ({ node: _node, className, children, ...props }) => (
     <pre className={cn("overflow-x-auto bg-muted p-2.5 rounded-lg my-2", className)} {...props}>
-      {children}
+      <DisplayCodeBlockContext.Provider value={true}>
+        {children}
+      </DisplayCodeBlockContext.Provider>
     </pre>
   ),
-  // Custom inline code
-  code: ({ node: _node, className, children, ...props }) => {
-    // In react-markdown v9+, inline code has no className while block code inside <pre> has "language-xxx"
-    const isBlock = !!className
-    if (!isBlock) {
-      return (
-        <code className={cn("bg-muted px-1 py-0.5 rounded text-xs font-mono text-foreground", className)} {...props}>
-          {children}
-        </code>
-      )
-    }
-    return (
-      <code className={cn("text-xs font-mono text-foreground", className)} {...props}>
-        {children}
-      </code>
-    )
-  },
+  // Custom inline / block code
+  code: MarkdownDisplayCode,
   // Responsive horizontally-scrollable GFM tables
   table: ({ node: _node, className, children, ...props }) => (
     <div className="my-2 w-full overflow-x-auto">
@@ -135,8 +146,8 @@ const MarkdownContent = memo(({
       maxLines && LINE_CLAMP_CLASS[maxLines],
       className
     )}>
-      <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} components={markdownComponents}>
-        {content}
+      <ReactMarkdown remarkPlugins={SHARED_REMARK_PLUGINS} components={markdownComponents}>
+        {normalizeCjkMarkdown(content)}
       </ReactMarkdown>
     </div>
   )

@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils"
 import { textMini, textNano } from "@/design-system/tokens/typography"
 import { api } from "@/lib/api"
 import ReactMarkdown from "react-markdown"
-import remarkGfm from "remark-gfm"
+import { SHARED_REMARK_PLUGINS, normalizeCjkMarkdown } from "@/lib/markdown"
 import { useStore } from "@/store"
 import { useIsMobile } from "@/hooks/useMobile"
 import { categoryIcon } from "./categoryIcon"
@@ -831,7 +831,7 @@ function ExtensionDetailView({
             </h3>
             <div className="prose prose-sm dark:prose-invert max-w-none">
               <ReactMarkdown
-                remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+                remarkPlugins={SHARED_REMARK_PLUGINS}
                 components={{
                   img: ({ node: _node, ...props }) => {
                     const safeSrc = resolveReadmeUrl(props.src, "image")
@@ -855,7 +855,7 @@ function ExtensionDetailView({
                   },
                 }}
               >
-                {readme}
+                {normalizeCjkMarkdown(readme)}
               </ReactMarkdown>
             </div>
           </section>

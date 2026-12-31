@@ -9,6 +9,7 @@
 import { useState, useEffect, useCallback, forwardRef, useImperativeHandle } from "react"
 import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
+import { SHARED_REMARK_PLUGINS, normalizeCjkMarkdown } from "@/lib/markdown"
 import CodeMirror from "@uiw/react-codemirror"
 import {
   Eye,
@@ -620,7 +621,9 @@ export const MemoryPanel = forwardRef<MemoryPanelRef, MemoryPanelProps>(function
           ) : (
             <div className="prose prose-sm dark:prose-invert max-w-none p-6 overflow-auto h-full w-full">
               {content ? (
-                <ReactMarkdown>{content}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={SHARED_REMARK_PLUGINS}>
+                  {normalizeCjkMarkdown(content)}
+                </ReactMarkdown>
               ) : (
                 <p className="text-muted-foreground italic">
                   {t("systemMemory.noContent", "No content yet")}

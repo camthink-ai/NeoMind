@@ -9,10 +9,10 @@
  */
 
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { Components } from 'react-markdown'
 import { cn } from '@/lib/utils'
 import { resolveImageSrc } from '@/lib/imageUtils'
+import { SHARED_REMARK_PLUGINS, normalizeCjkMarkdown } from '@/lib/markdown'
 
 interface ConclusionContentProps {
   content: string
@@ -66,7 +66,7 @@ export function ConclusionContent({ content, className }: ConclusionContentProps
 
   return (
     <div className={cn('prose prose-sm dark:prose-invert max-w-none break-words prose-code:break-all prose-p:my-1', className)}>
-      <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} components={MARKDOWN_COMPONENTS}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={SHARED_REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>{normalizeCjkMarkdown(content)}</ReactMarkdown>
     </div>
   )
 }

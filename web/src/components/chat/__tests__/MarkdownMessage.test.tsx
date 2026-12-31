@@ -80,4 +80,49 @@ describe('MarkdownMessage', () => {
     expect(dels[0]?.textContent).toBe('旧阈值')
     expect(container.textContent).toContain('温度 28~33.9 区间、湿度 48~59、土壤活动 5~55、电导率 3.2~3.38')
   })
+
+  it('renders unlabeled fenced code blocks as plain text blocks without auto-detect mis-highlighting or inline pill styling', () => {
+    const { container } = render(
+      <MarkdownMessage
+        content={'```\n温度: 28.5\n状态: normal\n时间: 09:49:17\n```'}
+      />
+    )
+    expect(screen.getByText('text')).toBeTruthy()
+    expect(screen.queryByText(/makefile/i)).toBeNull()
+    const code = container.querySelector('pre code')
+    expect(code).not.toBeNull()
+    expect(code?.className).not.toContain('language-makefile')
+    expect(code?.className).not.toContain('bg-[var(--inline-code-bg)]')
+    expect(code?.className).not.toContain('px-1')
+  })
+
+  it('still syntax-highlights explicitly labeled code blocks', () => {
+    const { container } = render(
+      <MarkdownMessage content={'```ts\nconst x = 1\n```'} />
+    )
+    const code = container.querySelector('pre code')
+    expect(code?.className).toContain('language-ts')
+    expect(code?.className).toContain('hljs')
+    expect(code?.className).not.toContain('bg-[var(--inline-code-bg)]')
+  })
+
+  it('renders real chat CJK autolinks and CJK punctuation-flanked bold cleanly', () => {
+    const { container } = render(
+      <MarkdownMessage
+        content={[
+          '- **传输连接：**仅 1 台 sn202500001',
+          '- 适配器：Webhook（http://192.168.31.25:9375/api/devices/test_curr_001/webhook）',
+        ].join('\n')}
+      />
+    )
+    expect(container.querySelector('strong')?.textContent).toBe('传输连接：')
+    const link = container.querySelector('a')
+    expect(link?.getAttribute('href')).toBe(
+      'http://192.168.31.25:9375/api/devices/test_curr_001/webhook'
+    )
+    expect(container.textContent).toContain(
+      '适配器：Webhook（http://192.168.31.25:9375/api/devices/test_curr_001/webhook）'
+    )
+    expect(container.innerHTML).not.toContain('\uFDD0')
+  })
 })

@@ -4,13 +4,13 @@
  * UpdateDialog lazy-loads this on first render.
  */
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { Components } from 'react-markdown'
+import { SHARED_REMARK_PLUGINS, normalizeCjkMarkdown } from '@/lib/markdown'
 
 export function ReleaseNotes({ body, components }: { body: string; components?: Components }) {
   return (
-    <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} components={components}>
-      {body}
+    <ReactMarkdown remarkPlugins={SHARED_REMARK_PLUGINS} components={components}>
+      {normalizeCjkMarkdown(body)}
     </ReactMarkdown>
   )
 }
