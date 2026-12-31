@@ -830,6 +830,7 @@ pub fn installed_model_ids(mdir: &Path) -> Vec<String> {
     // Without these, restart?model=<catalog-id> 400s "not downloaded" even
     // though the files are on disk and the spawn path handles them fine.
     if let Ok(rd) = std::fs::read_dir(mdir) {
+        let mut extra_ids: Vec<String> = Vec::new();
         for entry in rd.flatten() {
             let id = entry.file_name().to_string_lossy().into_owned();
             if ids.iter().any(|v| v == &id) || id.starts_with('.') {
@@ -840,9 +841,11 @@ pub fn installed_model_ids(mdir: &Path) -> Vec<String> {
                 .flatten()
                 .is_some_and(|m| m.all_required_files_exist(mdir));
             if is_installed {
-                ids.push(id);
+                extra_ids.push(id);
             }
         }
+        extra_ids.sort();
+        ids.extend(extra_ids);
     }
     ids
 }
@@ -1679,10 +1682,7 @@ async fn import_rknn3_from_dir(
     } else if is_decision_companion {
         let prev_active_decision = read_active_decision_pointer(&mdir);
         write_active_decision(&mdir, &id);
-        if super::server::health_check(cfg.decision_port).await {
-            kill_process_on_port(cfg.decision_port);
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        }
+        stop_single_port(cfg.decision_port).await;
         match get_instance_manager() {
             Ok(manager) => match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
                 Ok(endpoint) => {
@@ -2107,10 +2107,7 @@ async fn import_gguf_from_path(
             );
             None
         } else {
-            if super::server::health_check(cfg.decision_port).await {
-                kill_process_on_port(cfg.decision_port);
-                tokio::time::sleep(Duration::from_millis(300)).await;
-            }
+            stop_single_port(cfg.decision_port).await;
             match get_instance_manager() {
                 Ok(manager) => {
                     match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
@@ -2407,6 +2404,7 @@ pub async fn status_handler(
             "installed": false,
             "model_id": serde_json::Value::Null,
             "server_state": "not_configured",
+            "deliberately_stopped": cfg.stopped,
             "companion": companion,
             "decision": decision_companion,
             "installed_decision_models": installed_decision_models,
@@ -2974,13 +2972,18 @@ pub async fn download_handler(
         if is_vlm || is_decision {
             let switching_decision =
                 is_decision && read_active_decision(&mdir).as_deref() != Some(def.id.as_str());
+            let prev_active_decision = if is_decision {
+                Some(read_active_decision_pointer(&mdir))
+            } else {
+                None
+            };
             if is_decision {
                 write_active_decision(&mdir, &def.id);
             }
             if !cfg.stopped {
                 if let Ok(manager) = get_instance_manager() {
                     if is_decision {
-                        if switching_decision && health_check(cfg.decision_port).await {
+                        if switching_decision {
                             stop_single_port(cfg.decision_port).await;
                         }
                         match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
@@ -2988,7 +2991,21 @@ pub async fn download_handler(
                                 tracing::info!(endpoint = %ep, "builtin llm: decision companion running after install request")
                             }
                             Err(skip) => {
-                                tracing::warn!(reason = %skip, "builtin llm: decision companion not running")
+                                tracing::warn!(reason = %skip, "builtin llm: decision companion switch/start failed — rolling back");
+                                if let Some(prev) = prev_active_decision {
+                                    restore_active_decision_pointer(&mdir, &prev);
+                                    if prev != ActiveDecisionPointer::Disabled {
+                                        let _ = ensure_decision_companion(
+                                            &state.data_dir,
+                                            &cfg,
+                                            &manager,
+                                        )
+                                        .await;
+                                    }
+                                }
+                                return Err(ErrorResponse::internal(format!(
+                                    "decision companion failed to start ({skip})"
+                                )));
                             }
                         }
                     } else {
@@ -3409,11 +3426,8 @@ async fn run_builtin_download(
                     "builtin llm: engine deliberately stopped — model kept on disk, not started");
             } else if let Ok(manager) = get_instance_manager() {
                 if companion_role.as_deref() == Some("decision") {
-                    if prev_decision.as_deref() != Some(model_id)
-                        && health_check(cfg.decision_port).await
-                    {
-                        kill_process_on_port(cfg.decision_port);
-                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    if prev_decision.as_deref() != Some(model_id) {
+                        stop_single_port(cfg.decision_port).await;
                     }
                     match ensure_decision_companion(&state.data_dir, cfg, &manager).await {
                         Ok(endpoint) => {
@@ -4317,18 +4331,44 @@ async fn spawn_decision_companion_server(
     Ok(endpoint)
 }
 
+/// Remove all persisted `builtin-decision-*` (and optionally `builtin-vlm-*`)
+/// companion instances from `LlmBackendInstanceManager`, clearing cached
+/// runtimes and shared `DecisionGateway` entries so stopped/disabled engines
+/// never leave ghost instances behind.
+pub(crate) async fn prune_builtin_companion_instances(
+    manager: &LlmBackendInstanceManager,
+    include_vlm: bool,
+) {
+    let stale_ids: Vec<String> = manager
+        .list_instances()
+        .into_iter()
+        .filter(|i| {
+            is_decision_instance_id(&i.id) || (include_vlm && is_companion_instance_id(&i.id))
+        })
+        .map(|i| i.id)
+        .collect();
+    for stale_id in stale_ids {
+        tracing::info!(instance = %stale_id, "builtin llm: pruning inactive/stopped companion instance");
+        let _ = manager.force_remove_instance(&stale_id).await;
+    }
+}
+
 /// Idempotent decision companion bring-up (mirrors `ensure_companion`).
 pub(crate) async fn ensure_decision_companion(
     data_dir: &Path,
     cfg: &BuiltinConfig,
     manager: &LlmBackendInstanceManager,
 ) -> Result<String, CompanionSkip> {
-    if !cfg.decision_enabled {
-        return Err(CompanionSkip::Disabled);
-    }
     let mdir = models_dir(data_dir);
-    let chosen = installed_decision_companion(&mdir).map(|m| m.manifest.id.clone());
+    let chosen = if cfg.decision_enabled && !cfg.stopped {
+        installed_decision_companion(&mdir).map(|m| m.manifest.id.clone())
+    } else {
+        None
+    };
 
+    // Always prune stale `builtin-decision-*` entries BEFORE returning
+    // Disabled/NotInstalled so disabling via env, stopping, or deleting files
+    // never leaves orphaned dead instances registered in the manager.
     for inst in manager.list_instances() {
         if !is_decision_instance_id(&inst.id) {
             continue;
@@ -4343,6 +4383,13 @@ pub(crate) async fn ensure_decision_companion(
             tracing::info!(instance = %inst.id, "builtin llm: removing stale decision instance");
             let _ = manager.force_remove_instance(&inst.id).await;
         }
+    }
+
+    if !cfg.decision_enabled || cfg.stopped {
+        return Err(CompanionSkip::Disabled);
+    }
+    if chosen.is_none() {
+        return Err(CompanionSkip::NotInstalled);
     }
 
     if health_check(cfg.decision_port).await {
@@ -4742,7 +4789,10 @@ pub async fn delete_model_handler(
 
     if is_installed_decision(&mdir, &model_id) {
         let is_active_dec = is_active_decision_model(&mdir, &model_id);
-        if is_active_dec && health_check(cfg.decision_port).await {
+        if is_active_dec {
+            // Stop unconditionally (not gated on health_check) so a still-loading
+            // or wedged child bound for cfg.decision_port cannot survive delete
+            // as a zombie that causes PortBusy on subsequent hot-replug.
             tracing::info!(
                 port = cfg.decision_port,
                 model = %model_id,
@@ -5327,6 +5377,44 @@ pub async fn restart_handler(
         }));
     }
 
+    // Companion-only deployment (cloud/Ollama chat LLM + local decision/VLM
+    // companion, no main builtin model installed): bounce only the companions
+    // instead of killing :29395 and failing 404 on missing main manifest.
+    let has_main_model = cfg.model_path.is_some() || installed_model_any(&mdir_switch).is_some();
+    if !has_main_model {
+        let has_vlm = installed_companion(&mdir_switch).is_some();
+        let has_decision = installed_decision_companion(&mdir_switch).is_some();
+        if has_vlm || has_decision {
+            stop_and_wait_ports(&[cfg.vlm_port, cfg.decision_port]).await;
+            let manager = get_manager()?;
+            let mut companion_ep: Option<String> = None;
+            let mut decision_ep: Option<String> = None;
+            if has_vlm {
+                match ensure_companion(&state.data_dir, &cfg, &manager).await {
+                    Ok(ep) => companion_ep = Some(ep),
+                    Err(skip) => {
+                        tracing::info!(reason = %skip, "builtin llm: vision companion not restored on restart")
+                    }
+                }
+            }
+            if has_decision {
+                match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
+                    Ok(ep) => decision_ep = Some(ep),
+                    Err(skip) => {
+                        tracing::info!(reason = %skip, "builtin llm: decision companion not restored on restart")
+                    }
+                }
+            }
+            return ok(json!({
+                "restarted": true,
+                "already_running": false,
+                "companion_only_deployment": true,
+                "companion_endpoint": companion_ep,
+                "decision_endpoint": decision_ep,
+            }));
+        }
+    }
+
     // Free a possibly-wedged port, then spawn fresh. Kill BOTH ways: the
     // in-process registry catches servers still LOADING (not yet bound, so
     // a port-only kill misses them — they then hang in CUDA init while the
@@ -5402,10 +5490,14 @@ pub async fn restart_handler(
 // Stop (deliberate, reversible)
 // ---------------------------------------------------------------------------
 
-/// Ports managed by `stop_handler`: always includes the main port, plus
-/// companion ports only when their respective feature flags are enabled.
+/// Ports managed by `stop_handler`: includes each port only when its
+/// respective feature flag is enabled so a foreign listener on a disabled
+/// main/companion port does not block stopping an active companion.
 pub(crate) fn stop_managed_ports(cfg: &BuiltinConfig) -> Vec<u16> {
-    let mut ports = vec![cfg.port];
+    let mut ports = Vec::new();
+    if cfg.enabled {
+        ports.push(cfg.port);
+    }
     if cfg.vlm_enabled {
         ports.push(cfg.vlm_port);
     }
@@ -5437,9 +5529,9 @@ pub async fn stop_handler(
     require_admin(user.as_deref())?;
     let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
     let cfg = BuiltinConfig::from_env();
-    if !cfg.enabled {
+    if !cfg.enabled && !cfg.vlm_enabled && !cfg.decision_enabled {
         return Err(ErrorResponse::conflict(
-            "builtin engine disabled via NEOMIND_BUILTIN_LLM=off — nothing to stop",
+            "builtin engine and companions are disabled via environment — nothing to stop",
         ));
     }
     // A download owns the spawn flow (it spawns on completion); stopping
@@ -5494,6 +5586,15 @@ pub async fn stop_handler(
     overrides
         .save(&overrides_path)
         .map_err(|e| ErrorResponse::internal(format!("persist engine overrides: {e}")))?;
+
+    // Unregister managed companion instances (`builtin-decision-*`,
+    // `builtin-vlm-*`) so stopped companion ports are never reported as
+    // `available: true` / `runtime.active: true`, never shadow external
+    // `NEOMIND_SYSTEMONE_ENDPOINT`, and never receive dead-port pillar traffic.
+    // Restart deterministically re-registers them when started again.
+    if let Ok(manager) = get_instance_manager() {
+        prune_builtin_companion_instances(&manager, true).await;
+    }
 
     tracing::info!(
         port = cfg.port,

@@ -156,8 +156,10 @@ pub async fn bootstrap(
     }
     if cfg.stopped {
         // Deliberate API stop — the user turned the engine off; respawning
-        // here (boot or watchdog) would silently undo that decision.
+        // here (boot or watchdog) would silently undo that decision. Also prune
+        // persisted companion instances so stopped ports never appear active.
         tracing::info!("builtin llm deliberately stopped — skipping spawn");
+        super::handlers::prune_builtin_companion_instances(manager, true).await;
         return BootstrapOutcome::Disabled;
     }
 

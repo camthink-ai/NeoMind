@@ -1519,6 +1519,15 @@ async fn resolve_llm_backend_id(
             "Pass a backend ID from `neomind llm list`, or omit --llm-backend to use the active default.",
         ));
     }
+    if trimmed.starts_with("builtin-decision-") {
+        return Err(CliResponse::error_with_suggestion(
+            format!(
+                "Backend '{trimmed}' is a System One decision companion (/v1/systemone) and cannot be used as an AI-Agent chat/VLM backend"
+            ),
+            "INVALID_LLM_BACKEND",
+            "Pass a chat or VLM backend ID from `neomind llm list`, or omit --llm-backend to use the active default (System One fast-path activates automatically).",
+        ));
+    }
     if trimmed.eq_ignore_ascii_case("local") || trimmed.eq_ignore_ascii_case("local-brief") {
         return Ok(trimmed.to_string());
     }

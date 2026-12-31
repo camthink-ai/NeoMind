@@ -1161,12 +1161,19 @@ pub async fn run_with_shutdown(
                                             "builtin llm bootstrap: vision companion spawn skipped/failed"
                                         );
                                     }
-                                    if !cfg.stopped
-                                        && cfg.decision_enabled
-                                        && crate::builtin_llm::handlers::installed_decision_companion(&mdir)
-                                            .is_some()
-                                        && !crate::builtin_llm::server::health_check(cfg.decision_port)
-                                            .await
+                                    if cfg.stopped
+                                        || !cfg.decision_enabled
+                                        || crate::builtin_llm::handlers::installed_decision_companion(&mdir)
+                                            .is_none()
+                                    {
+                                        // Always prune stale persisted `builtin-decision-*`
+                                        // instances when disabled, stopped, or absent on disk.
+                                        crate::builtin_llm::handlers::prune_builtin_companion_instances(
+                                            &manager, false,
+                                        )
+                                        .await;
+                                    } else if !crate::builtin_llm::server::health_check(cfg.decision_port)
+                                        .await
                                         && let Err(reason) =
                                             crate::builtin_llm::handlers::ensure_decision_companion(
                                                 &data_dir, &cfg, &manager,

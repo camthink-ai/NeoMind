@@ -3285,7 +3285,17 @@ impl LlmCompleteCapabilityProvider {
         .map_err(|_| {
             CapabilityError::ProviderError(format!("llm_decision timed out after {timeout_secs}s"))
         })?
-        .map_err(|e| CapabilityError::ProviderError(format!("llm_decision failed: {e}")))?;
+        .map_err(|e| {
+            tracing::warn!(
+                backend_id = ?backend_id,
+                error = %e,
+                "llm_decision capability upstream failure"
+            );
+            CapabilityError::ProviderError(format!(
+                "llm_decision failed: {}",
+                crate::handlers::llm_backends::summarize_decision_error(&e)
+            ))
+        })?;
 
         Ok(format_decision_capability_response_with_model(
             resp,

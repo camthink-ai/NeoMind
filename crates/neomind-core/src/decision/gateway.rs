@@ -1265,6 +1265,17 @@ impl DecisionRuntime for DecisionGateway {
     fn model_name(&self) -> &str {
         self.inner.model_name()
     }
+
+    fn is_circuit_open(&self) -> bool {
+        let cb = self.circuit.lock();
+        match cb.state {
+            CircuitState::Open => cb
+                .opened_at
+                .is_none_or(|t| t.elapsed() < Duration::from_millis(self.cfg.cb_cooldown_ms)),
+            CircuitState::HalfOpen => cb.probe_in_flight,
+            CircuitState::Closed => false,
+        }
+    }
 }
 
 /// Wrap an underlying `DecisionRuntime` in a bounded map of shared [`DecisionGateway`]s,
@@ -1380,6 +1391,11 @@ pub fn global_gateway_p2_slots() -> usize {
         return gw.effective_p2_slots();
     }
     GatewayConfig::from_env().p2_max_slots().max(1)
+}
+
+/// True when at least one shared [`DecisionGateway`] is currently registered.
+pub(crate) fn has_registered_gateway() -> bool {
+    active_gateway_slot().read().primary().is_some()
 }
 
 /// Snapshot global gateway health (works even when no runtime is attached).

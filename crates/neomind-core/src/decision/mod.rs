@@ -845,6 +845,12 @@ pub trait DecisionRuntime: Send + Sync {
     async fn decide(&self, req: DecisionRequest) -> Result<DecisionResponse, DecisionError>;
     fn capabilities(&self) -> DecisionCapabilities;
     fn model_name(&self) -> &str;
+    /// True when the runtime's upstream circuit breaker is actively open
+    /// (cooling down after consecutive upstream failures). Callers can use
+    /// this to avoid expanding System-One-only fastpaths onto dead backends.
+    fn is_circuit_open(&self) -> bool {
+        false
+    }
 }
 
 /// Detect whether a backend-reported decision `model` string is a local filesystem path

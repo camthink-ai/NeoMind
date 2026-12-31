@@ -110,7 +110,7 @@ pub async fn collect_active_targets(router: &ImRouter) -> Result<Vec<ImOutboundT
         let slot = merged
             .entry((platform, chat_id.to_string()))
             .or_insert(None);
-        *slot = Some(record.bound_agent_id);
+        *slot = (!record.bound_agent_id.trim().is_empty()).then_some(record.bound_agent_id);
     }
 
     let mut targets = Vec::new();
@@ -223,7 +223,11 @@ impl MessageChannel for ImChannel {
                 if has_exact_match {
                     candidates.retain(|c| c.bound_agent_id.as_deref() == Some(target_agent));
                 } else {
-                    candidates.retain(|c| c.bound_agent_id.is_none());
+                    candidates.retain(|c| {
+                        c.bound_agent_id
+                            .as_deref()
+                            .is_none_or(|s| s.trim().is_empty())
+                    });
                 }
             }
         }
@@ -643,6 +647,43 @@ mod tests {
                 .map(|(c, _)| c.as_str())
                 .collect::<Vec<_>>(),
             vec!["222", "111"]
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_scoped_push_falls_back_to_general_chat_with_empty_bound_agent_id() {
+        // Without System One (or on general_default fallback), inbound chats
+        // persist `bound_agent_id = ""`. Proactive agent_id-scoped pushes must
+        // still fall back to those general-chat sessions rather than silently
+        // dropping all targets.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        store
+            .get_or_create(
+                &SessionKey {
+                    platform: "telegram".into(),
+                    chat_id: "333".into(),
+                },
+                "s-general",
+                "",
+            )
+            .unwrap();
+
+        let router = Arc::new(make_router(store));
+        let bridge = MockBridge::new(ImPlatform::Telegram);
+        router.registry.register(bridge.clone()).await;
+        let ch = ImChannel::new(router);
+
+        let mut msg = notification();
+        msg.metadata = Some(serde_json::json!({ "agent_id": "agent-coldroom" }));
+        ch.send(&msg).await.unwrap();
+        assert_eq!(
+            bridge
+                .replies_snapshot()
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            vec!["333"]
         );
     }
 

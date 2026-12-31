@@ -414,12 +414,21 @@ async fn classify_unknown_fields_inner(
                 "runtime_error",
                 latency_ms,
             );
-            tracing::warn!(
-                device_id,
-                error = %e,
-                latency_ms,
-                "System One device discovery failed — keeping heuristic Unknown"
-            );
+            if e.is_gateway_bypass() {
+                tracing::debug!(
+                    device_id,
+                    error = %e,
+                    latency_ms,
+                    "System One device discovery bypassed by gateway — keeping heuristic Unknown"
+                );
+            } else {
+                tracing::warn!(
+                    device_id,
+                    error = %e,
+                    latency_ms,
+                    "System One device discovery failed — keeping heuristic Unknown"
+                );
+            }
             (HashMap::new(), false, std::collections::HashSet::new())
         }
         Err(_) => {
@@ -761,11 +770,14 @@ pub async fn classify_unknown_fields_paced(
         .collect::<Vec<_>>()
         .chunks(DISCOVERY_CHUNK_FIELDS)
     {
-        let (chunk_rescued, _clean_200, chunk_answered) =
+        let (chunk_rescued, clean_200, chunk_answered) =
             classify_unknown_fields_inner(device_id, chunk, sample_preview, Some(rt.clone()), cfg)
                 .await;
         rescued.extend(chunk_rescued);
         answered_paths.extend(chunk_answered);
+        if !clean_200 {
+            break;
+        }
     }
     if !rescued.is_empty() || !answered_paths.is_empty() {
         memo.insert_batch(

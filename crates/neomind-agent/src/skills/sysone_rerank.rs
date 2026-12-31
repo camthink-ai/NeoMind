@@ -582,12 +582,21 @@ async fn rerank_skills_with_runtime(
                 "runtime_error",
                 latency_ms,
             );
-            tracing::warn!(
-                target: "neomind::skills",
-                error = %e,
-                latency_ms,
-                "System One skill rerank failed — keeping Stage-1 ranking"
-            );
+            if e.is_gateway_bypass() {
+                tracing::debug!(
+                    target: "neomind::skills",
+                    error = %e,
+                    latency_ms,
+                    "System One skill rerank bypassed by gateway — keeping Stage-1 ranking"
+                );
+            } else {
+                tracing::warn!(
+                    target: "neomind::skills",
+                    error = %e,
+                    latency_ms,
+                    "System One skill rerank failed — keeping Stage-1 ranking"
+                );
+            }
             return SkillRerankOutcome {
                 invoked: true,
                 latency_ms,

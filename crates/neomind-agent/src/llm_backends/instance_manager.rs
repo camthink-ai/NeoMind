@@ -121,7 +121,10 @@ async fn probe_local_endpoint(inst: &LlmBackendInstance) -> bool {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("http://127.0.0.1:8080")
                 .trim_end_matches('/');
-            let base = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+            let base = trimmed
+                .strip_suffix("/v1/systemone")
+                .or_else(|| trimmed.strip_suffix("/v1"))
+                .unwrap_or(trimmed);
             let url = format!("{base}/health");
             let mut req = client.get(&url);
             if let Some(ref key) = inst.api_key

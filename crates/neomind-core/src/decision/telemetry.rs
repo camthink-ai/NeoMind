@@ -154,6 +154,13 @@ pub fn record_decision(
 
 /// Record a skipped System One decision (mode off, unsupported model, fast-path, etc.).
 pub fn record_decision_skip(pillar: &str, reason: &str) {
+    // On zero-model deployments where no decision gateway is registered, do not
+    // continuously inflate skip telemetry on every turn/event.
+    if matches!(reason, "no_runtime" | "structured_no_runtime")
+        && !super::gateway::has_registered_gateway()
+    {
+        return;
+    }
     let mut state = telemetry().lock().unwrap_or_else(|e| e.into_inner());
     let acc = state.by_pillar.entry(pillar.to_string()).or_default();
     acc.skipped += 1;

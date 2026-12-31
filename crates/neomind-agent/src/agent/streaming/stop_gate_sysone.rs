@@ -126,6 +126,9 @@ pub(crate) fn has_active_dedicated_stop_gate(llm_interface: &crate::llm::LlmInte
     let Some(rt) = resolve_stop_gate_runtime(llm_interface, &cfg) else {
         return false;
     };
+    if rt.is_circuit_open() {
+        return false;
+    }
     match cfg.mode {
         SystemOneStopGateMode::Active => true,
         SystemOneStopGateMode::Auto => is_d1_capable_runtime(rt.as_ref()),
@@ -777,14 +780,22 @@ async fn evaluate_semantic_stop_gate_inner(
                         "fallback_gbnf",
                         elapsed_ms,
                     );
+                    tracing::warn!(
+                        round,
+                        engine = "systemone",
+                        error = %err,
+                        elapsed_ms,
+                        "System One stop gate failed — falling back to main LLM GBNF classifier"
+                    );
+                } else {
+                    tracing::debug!(
+                        round,
+                        engine = "systemone",
+                        error = %err,
+                        elapsed_ms,
+                        "System One stop gate bypassed by gateway — falling back to main LLM GBNF classifier"
+                    );
                 }
-                tracing::warn!(
-                    round,
-                    engine = "systemone",
-                    error = %err,
-                    elapsed_ms,
-                    "System One stop gate failed — falling back to main LLM GBNF classifier"
-                );
                 run_gbnf_stop_gate(llm_interface, &gate_input, round)
                     .await
                     .0
@@ -792,59 +803,72 @@ async fn evaluate_semantic_stop_gate_inner(
         };
     }
     if matches!(cfg.mode, SystemOneStopGateMode::Shadow) {
-        let ((gbnf_is_stub, gbnf_ms), sys1_res) = tokio::join!(
-            run_gbnf_stop_gate(llm_interface, &gate_input, round),
-            run_sys1_stop_gate(rt, sys1_req, cfg)
-        );
-        match sys1_res {
-            Ok(res) => {
-                neomind_core::decision::record_decision(
-                    "stop_gate",
-                    &res.model,
-                    if res.is_stub {
-                        "shadow_stub"
-                    } else {
-                        "shadow_done"
-                    },
-                    false,
-                    res.elapsed_ms,
-                    Some(res.certainty),
-                );
-                tracing::info!(
-                    round,
-                    mode = "shadow",
-                    model = %res.model,
-                    gbnf_verdict = if gbnf_is_stub { "STUB" } else { "DONE" },
-                    sys1_verdict = if res.is_stub { "STUB" } else { "DONE" },
-                    agree = gbnf_is_stub == res.is_stub,
-                    p_stub = res.p_stub,
-                    p_followup = ?res.p_followup,
-                    certainty = res.certainty,
-                    threshold = cfg.threshold,
-                    gbnf_ms,
-                    sys1_ms = res.elapsed_ms,
-                    "Semantic stop gate shadow comparison"
-                );
-            }
-            Err((err, is_bypass, elapsed_ms)) => {
-                if !is_bypass {
-                    neomind_core::decision::record_decision_error(
+        // Keep Shadow mode completely off the foreground chat critical path:
+        // await only the authoritative GBNF classifier, then evaluate System
+        // One asynchronously in the background for shadow telemetry.
+        let (gbnf_is_stub, gbnf_ms) = run_gbnf_stop_gate(llm_interface, &gate_input, round).await;
+        let shadow_cfg = cfg.clone();
+        tokio::spawn(async move {
+            match run_sys1_stop_gate(rt, sys1_req, &shadow_cfg).await {
+                Ok(res) => {
+                    neomind_core::decision::record_decision(
                         "stop_gate",
-                        "shadow_error",
-                        elapsed_ms,
+                        &res.model,
+                        if res.is_stub {
+                            "shadow_stub"
+                        } else {
+                            "shadow_done"
+                        },
+                        false,
+                        res.elapsed_ms,
+                        Some(res.certainty),
+                    );
+                    tracing::info!(
+                        round,
+                        mode = "shadow",
+                        model = %res.model,
+                        gbnf_verdict = if gbnf_is_stub { "STUB" } else { "DONE" },
+                        sys1_verdict = if res.is_stub { "STUB" } else { "DONE" },
+                        agree = gbnf_is_stub == res.is_stub,
+                        p_stub = res.p_stub,
+                        p_followup = ?res.p_followup,
+                        certainty = res.certainty,
+                        threshold = shadow_cfg.threshold,
+                        gbnf_ms,
+                        sys1_ms = res.elapsed_ms,
+                        "Semantic stop gate shadow comparison"
                     );
                 }
-                tracing::warn!(
-                    round,
-                    mode = "shadow",
-                    error = %err,
-                    elapsed_ms,
-                    gbnf_verdict = if gbnf_is_stub { "STUB" } else { "DONE" },
-                    gbnf_ms,
-                    "Semantic stop gate shadow System One call failed"
-                );
+                Err((err, is_bypass, elapsed_ms)) => {
+                    if !is_bypass {
+                        neomind_core::decision::record_decision_error(
+                            "stop_gate",
+                            "shadow_error",
+                            elapsed_ms,
+                        );
+                        tracing::warn!(
+                            round,
+                            mode = "shadow",
+                            error = %err,
+                            elapsed_ms,
+                            gbnf_verdict = if gbnf_is_stub { "STUB" } else { "DONE" },
+                            gbnf_ms,
+                            "Semantic stop gate shadow System One call failed"
+                        );
+                    } else {
+                        tracing::debug!(
+                            round,
+                            mode = "shadow",
+                            error = %err,
+                            elapsed_ms,
+                            gbnf_verdict = if gbnf_is_stub { "STUB" } else { "DONE" },
+                            gbnf_ms,
+                            "Semantic stop gate shadow System One call bypassed by gateway"
+                        );
+                    }
+                }
             }
-        }
+        });
         return gbnf_is_stub;
     }
 

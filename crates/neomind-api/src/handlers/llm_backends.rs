@@ -916,6 +916,18 @@ pub async fn delete_backend_handler(
 ) -> HandlerResult<serde_json::Value> {
     let manager = get_manager()?;
 
+    // Built-in managed instances (main engine, vision companion, decision
+    // companion) own local processes and `.active-*` pointers — removing only
+    // the instance-manager record would leave zombie processes and cause silent
+    // resurrection on restart. Direct callers to DELETE /api/builtin-llm/model.
+    if crate::builtin_llm::handlers::is_any_companion_instance_id(&id)
+        || manager.get_instance(&id).is_some_and(|inst| inst.is_builtin)
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "{id} is managed by the built-in LLM engine — remove it via DELETE /api/builtin-llm/model instead"
+        )));
+    }
+
     manager
         .remove_instance(&id)
         .await
@@ -2781,7 +2793,7 @@ fn global_decision_batch_semaphore() -> &'static tokio::sync::Semaphore {
     SEM.get_or_init(|| tokio::sync::Semaphore::new(4))
 }
 
-fn summarize_decision_error(err: &neomind_core::decision::DecisionError) -> String {
+pub(crate) fn summarize_decision_error(err: &neomind_core::decision::DecisionError) -> String {
     match err {
         neomind_core::decision::DecisionError::InvalidRequest(msg) => msg.clone(),
         neomind_core::decision::DecisionError::UnsupportedModel(msg) => {

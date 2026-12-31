@@ -2173,6 +2173,29 @@ fn populate_missing_event_inputs_for_patch(patch: &mut AgentSpecPatch, existing_
     }
 }
 
+/// Reject decision-only (`/v1/systemone`) companion backends when configured
+/// as an AI-Agent's `llm_backend_id`, since `get_runtime()` refuses them and
+/// every execution would deterministically fail.
+fn reject_decision_only_llm_backend(backend_id: Option<&str>) -> Result<(), ErrorResponse> {
+    let Some(raw) = backend_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    if crate::builtin_llm::handlers::is_decision_instance_id(raw) {
+        return Err(ErrorResponse::bad_request(format!(
+            "Backend '{raw}' is a System One decision companion (/v1/systemone) and cannot be used as an AI-Agent chat/VLM backend"
+        )));
+    }
+    if let Ok(manager) = get_instance_manager()
+        && let Some(inst) = manager.get_instance(raw)
+        && inst.capabilities.is_decision_only()
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "Backend '{raw}' is a decision-only (/v1/systemone) backend and cannot be used as an AI-Agent chat/VLM backend"
+        )));
+    }
+    Ok(())
+}
+
 /// Create a new AI Agent.
 #[utoipa::path(
     post,
@@ -2187,6 +2210,7 @@ pub async fn create_agent(
     State(state): State<ServerState>,
     Json(mut draft): Json<AgentSpecDraft>,
 ) -> HandlerResult<AgentSpecResponse> {
+    reject_decision_only_llm_backend(draft.llm_backend_id.as_deref())?;
     let rt = state.require_clean_slate().await?;
     populate_missing_event_inputs(&mut draft);
     let autoselect_note = maybe_autoselect_vlm_backend(&state, &mut draft).await;
@@ -2222,6 +2246,9 @@ pub async fn update_agent(
     Path(id): Path<String>,
     Json(mut patch): Json<AgentSpecPatch>,
 ) -> HandlerResult<AgentSpecResponse> {
+    if let Some(Some(ref backend_id)) = patch.llm_backend_id {
+        reject_decision_only_llm_backend(Some(backend_id.as_str()))?;
+    }
     let rt = state.require_clean_slate().await?;
     if patch.trigger.is_some() {
         let existing_has_inputs = rt
@@ -2746,6 +2773,7 @@ pub async fn test_agent_preview(
         }
     };
 
+    reject_decision_only_llm_backend(draft.llm_backend_id.as_deref())?;
     let rt = state.require_clean_slate().await?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let preview_id = format!(
@@ -3731,11 +3759,27 @@ pub async fn validate_llm_backend(
         active.id.clone()
     };
 
+    // Reject decision-only companions upfront: test_connection() probes
+    // /v1/systemone and returns success, but get_runtime() refuses them for
+    // chat/agent execution.
+    if crate::builtin_llm::handlers::is_decision_instance_id(&backend_id)
+        || manager
+            .get_instance(&backend_id)
+            .is_some_and(|inst| inst.capabilities.is_decision_only())
+    {
+        return ok(json!({
+            "valid": false,
+            "error": format!(
+                "Backend '{backend_id}' is a decision-only (/v1/systemone) backend and cannot be used as an AI-Agent chat/VLM backend"
+            ),
+        }));
+    }
+
     // Test the connection
     let test_result = manager.test_connection(&backend_id).await;
 
     match test_result {
-        Ok(_) => {
+        Ok(res) if res.success => {
             // Get backend info
             let instances = manager.list_instances();
             if let Some(backend) = instances.iter().find(|b| b.id == backend_id) {
@@ -3752,6 +3796,12 @@ pub async fn validate_llm_backend(
                 }))
             }
         }
+        Ok(res) => ok(json!({
+            "valid": false,
+            "error": res
+                .error
+                .unwrap_or_else(|| "Backend connection test failed".to_string()),
+        })),
         Err(e) => ok(json!({
             "valid": false,
             "error": e.to_string(),

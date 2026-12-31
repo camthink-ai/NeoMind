@@ -337,7 +337,11 @@ pub async fn evaluate_tool_output_injection_with_config(
                 "runtime_error",
                 latency_ms,
             );
-            tracing::warn!(tool_name, error = %e, latency_ms, "System One injection guard failed — failing open");
+            if e.is_gateway_bypass() {
+                tracing::debug!(tool_name, error = %e, latency_ms, "System One injection guard bypassed by gateway — failing open");
+            } else {
+                tracing::warn!(tool_name, error = %e, latency_ms, "System One injection guard failed — failing open");
+            }
             InjectionVerdict::FailOpen {
                 reason: "runtime_error",
             }
@@ -762,7 +766,11 @@ pub async fn evaluate_destructive_prompt_injection_with_config_and_context(
                 "destructive_runtime_error",
                 latency_ms,
             );
-            tracing::warn!(error = %e, latency_ms, "System One destructive delete guard failed — failing open");
+            if e.is_gateway_bypass() {
+                tracing::debug!(error = %e, latency_ms, "System One destructive delete guard bypassed by gateway — failing open");
+            } else {
+                tracing::warn!(error = %e, latency_ms, "System One destructive delete guard failed — failing open");
+            }
             InjectionVerdict::FailOpen {
                 reason: "runtime_error",
             }
