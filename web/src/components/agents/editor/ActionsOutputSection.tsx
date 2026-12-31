@@ -163,6 +163,7 @@ export interface ActionsOutputSectionProps {
   availableTools: AgentToolCatalogItem[]
   devices: Device[]
   deviceTypes: DeviceType[]
+  sysoneActive?: boolean
 }
 
 export function ActionsOutputSection({
@@ -176,6 +177,7 @@ export function ActionsOutputSection({
   availableTools,
   devices,
   deviceTypes,
+  sysoneActive = false,
 }: ActionsOutputSectionProps) {
   const { t } = useTranslation('agents')
   const safePolicy = normalizeToolPolicy(toolPolicy)
@@ -663,13 +665,22 @@ export function ActionsOutputSection({
               />
             </div>
 
-            {isStructuredFastPathReady && (
+            {isStructuredFastPathReady && sysoneActive && (
               <div
                 data-testid="sysone-fastpath-hint"
                 className="flex items-center gap-2 rounded-lg border border-primary/25 bg-primary-light px-3 py-2 text-xs text-primary"
               >
                 <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{t('editorV2.output.sysoneFastPathReady')}</span>
+              </div>
+            )}
+            {isStructuredFastPathReady && !sysoneActive && (
+              <div
+                data-testid="sysone-fastpath-fallback-hint"
+                className="flex items-center gap-2 rounded-lg border border-border bg-muted-20 px-3 py-2 text-xs text-muted-foreground"
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                <span>{t('editorV2.output.sysoneFastPathFallback')}</span>
               </div>
             )}
 

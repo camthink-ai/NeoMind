@@ -14,7 +14,8 @@ import { Button, IconButton } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { cn } from '@/lib/utils'
 import { formatStorageBytes } from '@/lib/utils/format'
-import type { BuiltinLlmStatus, LlmBackendInstance } from '@/types'
+import type { BuiltinLlmStatus, LlmBackendInstance, SystemOneStatsResponse } from '@/types'
+import { BuiltinDecisionChip } from './BuiltinDecisionChip'
 import {
   BUILTIN_MODEL_NAMES,
   fmtCtx,
@@ -27,6 +28,7 @@ import {
 interface BuiltinLlmSectionProps {
   builtinStatus: BuiltinLlmStatus
   externalDecisionInstance?: LlmBackendInstance | null
+  systemOneStats?: SystemOneStatsResponse | null
   builtinIsActive: boolean
   isAdmin: boolean
   builtinBusyAction: BuiltinAction | null
@@ -45,6 +47,7 @@ const CHIP_BUTTON_CLASS =
 export function BuiltinLlmSection({
   builtinStatus,
   externalDecisionInstance,
+  systemOneStats,
   builtinIsActive,
   isAdmin,
   builtinBusyAction,
@@ -72,9 +75,13 @@ export function BuiltinLlmSection({
     isDownloading ||
     (isError && !!builtinStatus.error) ||
     (builtinStatus.installed && builtinStatus.memory_ok === false)
+  const envDecisionConfigured = Boolean(
+    !builtinStatus.decision && !externalDecisionInstance && systemOneStats?.runtime?.configured,
+  )
   const hasFooter =
     (builtinStatus.installed && !isDownloading) ||
-    (!isDownloading && (!!builtinStatus.decision || !!externalDecisionInstance || isAdmin)) ||
+    (!isDownloading &&
+      (!!builtinStatus.decision || !!externalDecisionInstance || envDecisionConfigured || isAdmin)) ||
     !!builtinStatus.runtime
 
   const downloadedBytes = builtinStatus.downloaded_bytes
@@ -364,84 +371,18 @@ export function BuiltinLlmSection({
             </button>
           )}
 
-          {!isDownloading && builtinStatus.decision && (
-            <button
-              type="button"
-              disabled={!isAdmin || !!builtinBusyAction}
-              title={`${t('plugins:llm.decisionCompanionSettings')} · ${builtinStatus.decision.name} (:${builtinStatus.decision.port}${builtinStatus.decision.ctx ? `, ctx ${fmtCtx(builtinStatus.decision.ctx)}` : ''})`}
-              onClick={() => {
-                if (isAdmin) onOpenDecisionSettings()
-              }}
-              className={CHIP_BUTTON_CLASS}
-            >
-              <span
-                className={cn(
-                  'h-1.5 w-1.5 shrink-0 rounded-full',
-                  builtinStatus.decision.running ? 'bg-success' : 'bg-muted-foreground'
-                )}
-              />
-              <span className="font-medium text-foreground">
-                {t('plugins:llm.decisionCompanionLabel')}
-              </span>
-              <span className="max-w-[140px] truncate font-mono text-mini">
-                {builtinStatus.decision.name}
-              </span>
-              {isAdmin && <Settings2 className="h-3 w-3 shrink-0 opacity-65" />}
-            </button>
+          {!isDownloading && (
+            <BuiltinDecisionChip
+              builtinStatus={builtinStatus}
+              externalDecisionInstance={externalDecisionInstance}
+              systemOneStats={systemOneStats}
+              isAdmin={isAdmin}
+              disabled={!!builtinBusyAction}
+              chipClassName={CHIP_BUTTON_CLASS}
+              onOpenDecisionSettings={onOpenDecisionSettings}
+              onOpenWizardPicker={onOpenWizardPicker}
+            />
           )}
-
-          {!isDownloading && !builtinStatus.decision && externalDecisionInstance && (
-            <button
-              type="button"
-              disabled={!isAdmin || !!builtinBusyAction}
-              title={`${t('plugins:llm.decisionCompanionSettings')} · ${externalDecisionInstance.name || externalDecisionInstance.model}`}
-              onClick={() => {
-                if (isAdmin) onOpenDecisionSettings()
-              }}
-              className={CHIP_BUTTON_CLASS}
-            >
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
-              <span className="font-medium text-foreground">
-                {t('plugins:llm.decisionCompanionLabel')}
-              </span>
-              <span className="max-w-[140px] truncate font-mono text-mini">
-                {externalDecisionInstance.name || externalDecisionInstance.model}
-              </span>
-              {isAdmin && <Settings2 className="h-3 w-3 shrink-0 opacity-65" />}
-            </button>
-          )}
-
-          {!isDownloading && !builtinStatus.decision && !externalDecisionInstance && isAdmin && (() => {
-            const disabledCount = builtinStatus.installed_decision_models?.length ?? 0
-            return (
-              <button
-                type="button"
-                disabled={!!builtinBusyAction}
-                title={
-                  disabledCount > 0
-                    ? t('plugins:llm.decisionCompanionDisabledHint')
-                    : t('plugins:llm.decisionCompanionSetupHint')
-                }
-                onClick={onOpenWizardPicker}
-                className={CHIP_BUTTON_CLASS}
-              >
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
-                <span className="font-medium text-foreground">
-                  {t('plugins:llm.decisionCompanionLabel')}
-                </span>
-                <span className="font-mono text-mini">
-                  {disabledCount > 0
-                    ? t('plugins:llm.decisionCompanionDisabled', { count: disabledCount })
-                    : t('plugins:llm.decisionCompanionNotInstalled')}
-                </span>
-                {disabledCount > 0 ? (
-                  <Settings2 className="h-3 w-3 shrink-0 opacity-65" />
-                ) : (
-                  <Download className="h-3 w-3 shrink-0 opacity-65" />
-                )}
-              </button>
-            )
-          })()}
 
           {builtinStatus.runtime && (
             <button

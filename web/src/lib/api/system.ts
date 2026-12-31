@@ -46,12 +46,14 @@ export const systemApi = {
   }>('/stats/system'),
   getRuleStats: () => fetchAPI<{ stats: { total_rules: number; enabled_rules: number; disabled_rules: number; by_type: Record<string, number> } }>('/stats/rules'),
   /** GET /api/stats/systemone — decision runtime capabilities, 10-pillar config, gateway, and telemetry. */
-  getSystemOneStats: () => fetchAPI<SystemOneStatsResponse>('/stats/systemone'),
+  getSystemOneStats: () =>
+    fetchAPI<SystemOneStatsResponse>('/stats/systemone', { skipErrorToast: true }),
   /** PUT /api/stats/systemone — hot-toggle global switch, pillar overrides, CB reset, or digest flush. */
   updateSystemOnePolicy: (body: import('@/types').SystemOnePolicyUpdate) =>
     fetchAPI<SystemOneStatsResponse>('/stats/systemone', {
       method: 'PUT',
       body: JSON.stringify(body),
+      skipErrorToast: true,
     }),
   /**
    * Recompute the data-directory footprint on demand. The walk is expensive

@@ -39,6 +39,7 @@ interface WizardModelPickerProps {
   onStartCompanionInstall: (id: string) => void
   onDeleteCompanion: (id: string) => void
   switchingDecisionId?: string | null
+  deletingCompanionId?: string | null
   onSwitchDecisionCompanion?: (id: string) => void
   onOpenImportLocal: () => void
   onOpenImportDecisionLocal?: () => void
@@ -62,6 +63,7 @@ export function WizardModelPicker({
   onStartCompanionInstall,
   onDeleteCompanion,
   switchingDecisionId,
+  deletingCompanionId,
   onSwitchDecisionCompanion,
   onOpenImportLocal,
   onOpenImportDecisionLocal,
@@ -298,9 +300,13 @@ export function WizardModelPicker({
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={deletingCompanionId != null}
                       className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive sm:h-7"
                       onClick={() => onDeleteCompanion(m.id)}
                     >
+                      {deletingCompanionId === m.id && (
+                        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                      )}
                       {t('common:delete', 'Delete')}
                     </Button>
                   ) : (
@@ -344,6 +350,7 @@ export function WizardModelPicker({
           getModelName={getModelName}
           getModelNotes={getModelNotes}
           switchingDecisionId={switchingDecisionId}
+          deletingCompanionId={deletingCompanionId}
           onSwitchDecisionCompanion={onSwitchDecisionCompanion}
           onDeleteCompanion={onDeleteCompanion}
           onStartCompanionInstall={onStartCompanionInstall}

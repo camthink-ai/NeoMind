@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from '@/hooks/use-toast'
+import { notifySuccess } from '@/lib/notify'
 import { useStore } from '@/store'
 import { fetchCache } from '@/lib/utils/async'
 import { api } from '@/lib/api'
@@ -17,6 +17,7 @@ import {
   type RetryAction,
   type WizardPhase,
 } from './types'
+import { useWizardCompanionActions } from './useWizardCompanionActions'
 import { useWizardLocalImport } from './useWizardLocalImport'
 
 export { isCompanionModelRole, selectPreferredMainModel }
@@ -27,6 +28,7 @@ interface UseBuiltinWizardStateParams {
   isBuiltinActive: boolean
   startInPicker: boolean
   onActivated?: () => void
+  onModelsChanged?: () => void
 }
 
 export function useBuiltinWizardState({
@@ -35,10 +37,13 @@ export function useBuiltinWizardState({
   isBuiltinActive,
   startInPicker,
   onActivated,
+  onModelsChanged,
 }: UseBuiltinWizardStateParams) {
   const { t } = useTranslation(['plugins', 'common'])
   const onActivatedRef = useRef(onActivated)
   onActivatedRef.current = onActivated
+  const onModelsChangedRef = useRef(onModelsChanged)
+  onModelsChangedRef.current = onModelsChanged
 
   const [phase, setPhase] = useState<WizardPhase>('loading')
   const [status, setStatus] = useState<BuiltinLlmStatus | null>(null)
@@ -48,7 +53,6 @@ export function useBuiltinWizardState({
 
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
   const [alsoInstallCompanionId, setAlsoInstallCompanionId] = useState<string | null>(null)
-  const [switchingDecisionId, setSwitchingDecisionId] = useState<string | null>(null)
   const [downloadingModelName, setDownloadingModelName] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [retryAction, setRetryAction] = useState<RetryAction>('download')
@@ -66,21 +70,35 @@ export function useBuiltinWizardState({
   const browsingPickerRef = useRef(open && startInPicker)
   const queuedCompanionIdRef = useRef<string | null>(null)
   const downloadingModelIdRef = useRef<string | null>(null)
+  const downloadingIsCompanionRef = useRef(false)
+  const lastFailedModelIdRef = useRef<string | null>(null)
   const launchingDownloadRef = useRef(false)
   const refreshedAfterDownloadRef = useRef(false)
   const downloadSessionRef = useRef(0)
 
-  const failWith = useCallback((action: RetryAction, error: unknown) => {
+  const resetDownloadTracking = useCallback(() => {
     queuedCompanionIdRef.current = null
     downloadingModelIdRef.current = null
-    setRetryAction(action)
-    setErrorMsg(extractErrorMessage(error))
-    setPhase('error')
+    downloadingIsCompanionRef.current = false
   }, [])
+
+  const failWith = useCallback(
+    (action: RetryAction, error: unknown, modelId?: string | null) => {
+      const targetId = modelId !== undefined ? modelId : downloadingModelIdRef.current
+      lastFailedModelIdRef.current = targetId ?? null
+      downloadFailedRef.current = true
+      resetDownloadTracking()
+      setRetryAction(action)
+      setErrorMsg(extractErrorMessage(error))
+      setPhase('error')
+    },
+    [resetDownloadTracking],
+  )
 
   const handleActivate = useCallback(async () => {
     if (activatedRef.current) return
     activatedRef.current = true
+    downloadFailedRef.current = false
     setPhase('activating')
     setErrorMsg(null)
     try {
@@ -89,7 +107,7 @@ export function useBuiltinWizardState({
       onActivatedRef.current?.()
     } catch (error) {
       activatedRef.current = false
-      failWith('activate', error)
+      failWith('activate', error, null)
     }
   }, [failWith])
 
@@ -103,8 +121,8 @@ export function useBuiltinWizardState({
       downloadFailedRef.current = false
       browsingPickerRef.current = startInPicker
       wsProgressAtRef.current = 0
-      queuedCompanionIdRef.current = null
-      downloadingModelIdRef.current = null
+      resetDownloadTracking()
+      lastFailedModelIdRef.current = null
       launchingDownloadRef.current = false
       refreshedAfterDownloadRef.current = false
       setAlsoInstallCompanionId(null)
@@ -138,12 +156,11 @@ export function useBuiltinWizardState({
           totalBytes: d.total ?? null,
         })
       } else if (d.status === 'cancelled') {
-        queuedCompanionIdRef.current = null
-        downloadingModelIdRef.current = null
+        resetDownloadTracking()
         setPhase('idle')
       } else if (d.status === 'error') {
-        queuedCompanionIdRef.current = null
-        downloadingModelIdRef.current = null
+        lastFailedModelIdRef.current = downloadingModelIdRef.current
+        resetDownloadTracking()
         downloadFailedRef.current = true
         setRetryAction('download')
         setErrorMsg(d.error ?? t('plugins:llm.builtinDownloadFailed'))
@@ -198,17 +215,41 @@ export function useBuiltinWizardState({
       })
   }, [])
 
+  const syncBackendStores = useCallback(() => {
+    fetchCache.invalidate('llmBackends')
+    reloadModels()
+    onModelsChangedRef.current?.()
+    void useStore.getState().loadBackends?.()
+  }, [reloadModels])
+
   const localImport = useWizardLocalImport({
     setStatus,
-    onActivatedRef,
+    onModelsChangedRef,
     reloadModels,
+    failWith,
+  })
+
+  const {
+    switchingDecisionId,
+    deletingCompanionId,
+    switchDecisionCompanion,
+    deleteCompanionModel,
+  } = useWizardCompanionActions({
+    setStatus,
+    setModels,
+    setCatalogFallback,
+    setErrorMsg,
+    setPhase,
+    browsingPickerRef,
+    downloadFailedRef,
+    onModelsChangedRef,
     failWith,
   })
 
   const handleStartDownload = useCallback(
     async (
       modelId?: string,
-      opts?: { queueCompanionId?: string | null; retryOnBusy?: boolean }
+      opts?: { queueCompanionId?: string | null; retryOnBusy?: boolean },
     ) => {
       setErrorMsg(null)
       downloadFailedRef.current = false
@@ -217,13 +258,15 @@ export function useBuiltinWizardState({
         queuedCompanionIdRef.current = opts.queueCompanionId
       }
       const targetDef = models.find((m) => m.id === modelId)
+      const isCompanion = isCompanionModelRole(targetDef?.role)
       setDownloadingModelName(
         targetDef
           ? t(`plugins:llm.models.${targetDef.id}.name`, { defaultValue: targetDef.name })
-          : null
+          : null,
       )
       downloadSessionRef.current += 1
       downloadingModelIdRef.current = modelId ?? null
+      downloadingIsCompanionRef.current = isCompanion
       completedAtRef.current = 0
       refreshedAfterDownloadRef.current = false
       launchingDownloadRef.current = true
@@ -240,17 +283,23 @@ export function useBuiltinWizardState({
         }
         if (res.already_installed) {
           sawDownloadingRef.current = false
-          fetchCache.invalidate('llmBackends')
-          setStatus(await api.getBuiltinLlmStatus())
+          resetDownloadTracking()
+          const fresh = await api.getBuiltinLlmStatus()
+          setStatus(fresh)
+          syncBackendStores()
+          if (isCompanion || res.companion) {
+            browsingPickerRef.current = true
+            setPhase('idle')
+          }
           return
         }
       } catch (error) {
-        failWith('download', error)
+        failWith('download', error, modelId ?? null)
       } finally {
         launchingDownloadRef.current = false
       }
     },
-    [models, t, failWith]
+    [models, t, failWith, resetDownloadTracking, syncBackendStores],
   )
 
   useEffect(() => {
@@ -271,12 +320,63 @@ export function useBuiltinWizardState({
     }
 
     if (s.server_state === 'error') {
-      queuedCompanionIdRef.current = null
+      lastFailedModelIdRef.current = downloadingModelIdRef.current
+      resetDownloadTracking()
       downloadFailedRef.current = true
       setRetryAction('download')
       setErrorMsg((e) => e ?? t('plugins:llm.builtinDownloadFailed'))
       setPhase('error')
       return
+    }
+
+    // Companion install (decision or VLM) — MUST run BEFORE `if (s.installed)`
+    // so downloading a companion while a main builtin model is already installed
+    // waits for the companion engine (never skipping to main ready or hijacking
+    // the active Cloud/Ollama chat backend), and a companion-only install never
+    // lands on the main-model "Activate Now" CTA that 404s without a main model.
+    if (sawDownloadingRef.current && (downloadingIsCompanionRef.current || !s.installed)) {
+      if (browsingPickerRef.current || launchingDownloadRef.current) return
+      const targetId = downloadingModelIdRef.current
+      const companion = targetId
+        ? s.decision?.model_id === targetId
+          ? s.decision
+          : s.companion?.model_id === targetId
+            ? s.companion
+            : null
+        : (s.decision ?? s.companion)
+      if (!companion && targetId) {
+        if (completedAtRef.current === 0) completedAtRef.current = Date.now()
+        if (!s.deliberately_stopped && Date.now() - completedAtRef.current < 90_000) {
+          setPhase('starting')
+          return
+        }
+      }
+      if (companion) {
+        if (completedAtRef.current === 0) completedAtRef.current = Date.now()
+        setProgress({
+          percent: 100,
+          downloadedBytes: s.downloaded_bytes ?? 0,
+          totalBytes: s.total_bytes,
+        })
+        if (
+          !companion.running &&
+          !s.deliberately_stopped &&
+          Date.now() - completedAtRef.current < 90_000
+        ) {
+          setPhase('starting')
+          return
+        }
+        if (!refreshedAfterDownloadRef.current) {
+          refreshedAfterDownloadRef.current = true
+          syncBackendStores()
+          notifySuccess(t('plugins:llm.builtinImported', { name: companion.name || companion.model_id }))
+        }
+        sawDownloadingRef.current = false
+        resetDownloadTracking()
+        browsingPickerRef.current = true
+        setPhase('idle')
+        return
+      }
     }
 
     if (s.installed) {
@@ -308,20 +408,11 @@ export function useBuiltinWizardState({
         void handleStartDownload(nextCompanionId, { retryOnBusy: true })
         return
       }
-      if (
-        sawDownloadingRef.current &&
-        s.server_state === 'running' &&
-        !refreshedAfterDownloadRef.current
-      ) {
+      if (sawDownloadingRef.current && s.server_state === 'running' && !refreshedAfterDownloadRef.current) {
         refreshedAfterDownloadRef.current = true
-        reloadModels()
+        syncBackendStores()
       }
-      if (
-        sawDownloadingRef.current &&
-        !activatedRef.current &&
-        s.server_state === 'running' &&
-        !hasActiveBackend
-      ) {
+      if (sawDownloadingRef.current && !activatedRef.current && s.server_state === 'running' && !hasActiveBackend) {
         void handleActivate()
         return
       }
@@ -329,135 +420,65 @@ export function useBuiltinWizardState({
       return
     }
 
-    // Companion-only install (no main builtin model installed): track companion
-    // startup and refresh the model catalog + backend cache once ready so the
-    // picker immediately shows Installed/Running without activating chat.
-    if (sawDownloadingRef.current) {
-      if (browsingPickerRef.current || launchingDownloadRef.current) return
-      const targetId = downloadingModelIdRef.current
-      const companion = targetId
-        ? s.decision?.model_id === targetId
-          ? s.decision
-          : s.companion?.model_id === targetId
-            ? s.companion
-            : null
-        : (s.decision ?? s.companion)
-      if (!companion && targetId) {
-        if (completedAtRef.current === 0) completedAtRef.current = Date.now()
-        if (Date.now() - completedAtRef.current < 90_000) {
-          setPhase('starting')
-          return
-        }
-      }
-      if (companion) {
-        if (completedAtRef.current === 0) completedAtRef.current = Date.now()
-        setProgress({
-          percent: 100,
-          downloadedBytes: s.downloaded_bytes ?? 0,
-          totalBytes: s.total_bytes,
-        })
-        if (
-          !companion.running &&
-          !s.deliberately_stopped &&
-          Date.now() - completedAtRef.current < 90_000
-        ) {
-          setPhase('starting')
-          return
-        }
-        if (!refreshedAfterDownloadRef.current) {
-          refreshedAfterDownloadRef.current = true
-          fetchCache.invalidate('llmBackends')
-          reloadModels()
-        }
-        downloadingModelIdRef.current = null
-        setPhase('ready')
-        return
-      }
-    }
-
     if (!downloadFailedRef.current) {
       setPhase('idle')
     }
-  }, [status, open, hasActiveBackend, handleActivate, handleStartDownload, reloadModels, t])
+  }, [status, open, hasActiveBackend, handleActivate, handleStartDownload, syncBackendStores, resetDownloadTracking, t])
 
   const handleSwitchModel = async (modelId: string) => {
+    downloadFailedRef.current = false
     setErrorMsg(null)
     try {
       setPhase('starting')
       await api.switchBuiltinModel(modelId)
       fetchCache.invalidate('llmBackends')
       setStatus(await api.getBuiltinLlmStatus())
+      onModelsChangedRef.current?.()
       setPhase('ready')
     } catch (error) {
-      setPhase('idle')
-      failWith('download', error)
+      failWith('download', error, modelId)
     }
   }
 
   const handleRestartEngine = async () => {
+    downloadFailedRef.current = false
     setErrorMsg(null)
     try {
       await api.restartBuiltinLlm()
+      setStatus(await api.getBuiltinLlmStatus())
+      onModelsChangedRef.current?.()
     } catch (error) {
-      failWith('restart', error)
+      failWith('restart', error, null)
     }
   }
 
   const handleRetry = () => {
-    if (retryAction === 'activate') void handleActivate()
-    else if (retryAction === 'restart') void handleRestartEngine()
-    else void handleStartDownload()
-  }
-
-  const deleteCompanionModel = async (modelId: string) => {
-    setErrorMsg(null)
-    try {
-      await api.deleteBuiltinLlmModel(modelId)
-      fetchCache.invalidate('llmBackends')
-      const [s, r] = await Promise.all([api.getBuiltinLlmStatus(), api.getBuiltinModels()])
-      setStatus(s)
-      setModels(r.models)
-      setCatalogFallback(r.catalog_fallback === true)
-      onActivatedRef.current?.()
-      void useStore.getState().loadBackends?.()
-    } catch (error) {
-      const msg = extractErrorMessage(error)
-      setErrorMsg(msg)
-      toast({ title: msg, variant: 'destructive' })
+    if (retryAction === 'activate') {
+      void handleActivate()
+    } else if (retryAction === 'restart') {
+      void handleRestartEngine()
+    } else if (retryAction === 'switch-decision' && lastFailedModelIdRef.current) {
+      void switchDecisionCompanion(lastFailedModelIdRef.current)
+    } else {
+      void handleStartDownload(lastFailedModelIdRef.current ?? undefined)
     }
   }
 
   const cancelDownload = () => {
-    queuedCompanionIdRef.current = null
+    resetDownloadTracking()
     api.cancelModelDownload().catch(() => {})
   }
 
   const enterModelPicker = () => {
+    downloadFailedRef.current = false
     browsingPickerRef.current = true
+    setErrorMsg(null)
     setPhase('idle')
   }
 
   const startCompanionInstall = (modelId: string) => {
     queuedCompanionIdRef.current = null
     void handleStartDownload(modelId)
-  }
-
-  const switchDecisionCompanion = async (modelId: string) => {
-    setErrorMsg(null)
-    setSwitchingDecisionId(modelId)
-    try {
-      await api.switchDecisionCompanion(modelId)
-      fetchCache.invalidate('llmBackends')
-      const [s, r] = await Promise.all([api.getBuiltinLlmStatus(), api.getBuiltinModels()])
-      setStatus(s)
-      setModels(r.models)
-      setCatalogFallback(r.catalog_fallback === true)
-      onActivatedRef.current?.()
-    } catch (error) {
-      failWith('restart', error)
-    } finally {
-      setSwitchingDecisionId(null)
-    }
   }
 
   const shownModel = models.find((m) => m.id === (status?.model_id ?? selectedModelId))
@@ -475,23 +496,24 @@ export function useBuiltinWizardState({
     setSelectedModelId,
     alsoInstallCompanionId,
     setAlsoInstallCompanionId,
+    switchingDecisionId,
+    deletingCompanionId,
     downloadingModelName,
-    shownModel,
     errorMsg,
     progress,
+    shownModel,
     readyActivated,
     engineStopped,
     reloadModels,
     handleStartDownload,
-    handleSwitchModel,
     handleActivate,
+    handleSwitchModel,
     handleRestartEngine,
     handleRetry,
     deleteCompanionModel,
     cancelDownload,
     enterModelPicker,
     startCompanionInstall,
-    switchingDecisionId,
     switchDecisionCompanion,
   }
 }

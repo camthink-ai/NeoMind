@@ -42,12 +42,14 @@ interface WizardStatusPhaseViewProps {
   downloadingModelName: string | null
   progress: DownloadProgressState
   readyActivated: boolean
+  canActivateMain?: boolean
   engineStopped: boolean
   errorMsg: string | null
   onCancelDownload: () => void
   onRestartEngine: () => void
   onActivate: () => void
   onRetry: () => void
+  onBackToPicker?: () => void
 }
 
 export function WizardStatusPhaseView({
@@ -55,12 +57,14 @@ export function WizardStatusPhaseView({
   downloadingModelName,
   progress,
   readyActivated,
+  canActivateMain = true,
   engineStopped,
   errorMsg,
   onCancelDownload,
   onRestartEngine,
   onActivate,
   onRetry,
+  onBackToPicker,
 }: WizardStatusPhaseViewProps) {
   const { t } = useTranslation(['plugins', 'common'])
 
@@ -148,7 +152,7 @@ export function WizardStatusPhaseView({
             </Button>
           </div>
         )}
-        {!readyActivated && !engineStopped && (
+        {canActivateMain && !readyActivated && !engineStopped && (
           <Button size="lg" className="w-full" onClick={onActivate}>
             <Power className="mr-2 h-4 w-4" />
             {t('plugins:llm.builtinWizardActivate')}
@@ -179,10 +183,17 @@ export function WizardStatusPhaseView({
           )}
         </div>
       </div>
-      <Button size="lg" className="w-full" variant="secondary" onClick={onRetry}>
-        <RotateCcw className="mr-2 h-4 w-4" />
-        {t('common:retry')}
-      </Button>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Button size="lg" className="w-full flex-1" variant="secondary" onClick={onRetry}>
+          <RotateCcw className="mr-2 h-4 w-4" />
+          {t('common:retry')}
+        </Button>
+        {onBackToPicker && (
+          <Button size="lg" className="w-full sm:w-auto" variant="outline" onClick={onBackToPicker}>
+            {t('plugins:llm.switchModel')}
+          </Button>
+        )}
+      </div>
     </div>
   )
 }
@@ -195,6 +206,7 @@ interface ImportLocalModelDialogProps {
   onPathChange: (path: string) => void
   importRole?: 'main' | 'vlm' | 'decision'
   onRoleChange?: (role: 'main' | 'vlm' | 'decision') => void
+  submitError?: string | null
   onConfirm: () => Promise<void>
 }
 
@@ -206,6 +218,7 @@ export function ImportLocalModelDialog({
   onPathChange,
   importRole = 'main',
   onRoleChange,
+  submitError,
   onConfirm,
 }: ImportLocalModelDialogProps) {
   const { t } = useTranslation(['plugins'])
@@ -252,6 +265,16 @@ export function ImportLocalModelDialog({
             }
           }}
         />
+        {submitError && (
+          <div
+            role="alert"
+            data-testid="import-local-error"
+            className="flex items-start gap-2 rounded-md border border-error-light bg-error-light px-3 py-2 text-xs text-error"
+          >
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="break-words">{submitError}</span>
+          </div>
+        )}
       </div>
     </UnifiedFormDialog>
   )

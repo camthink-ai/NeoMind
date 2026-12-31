@@ -34,6 +34,9 @@ vi.mock('@/lib/api', () => ({
   api: {
     getBuiltinLlmStatus: vi.fn(),
     getBuiltinModels: vi.fn(),
+    downloadBuiltinLlm: vi.fn(),
+    activateBuiltinLlm: vi.fn(),
+    switchDecisionCompanion: vi.fn(),
     deleteBuiltinLlmModel: vi.fn(),
     getSystemOneStats: vi.fn(),
     updateSystemOnePolicy: vi.fn(),
@@ -150,6 +153,7 @@ describe('Decision companion post-delete lifecycle & status sync', () => {
     vi.mocked(api.deleteBuiltinLlmModel).mockResolvedValueOnce({ deleted: true })
 
     const onActivated = vi.fn()
+    const onModelsChanged = vi.fn()
     const { result, unmount } = renderHook(() =>
       useBuiltinWizardState({
         open: true,
@@ -157,6 +161,7 @@ describe('Decision companion post-delete lifecycle & status sync', () => {
         isBuiltinActive: true,
         startInPicker: true,
         onActivated,
+        onModelsChanged,
       }),
     )
 
@@ -168,7 +173,9 @@ describe('Decision companion post-delete lifecycle & status sync', () => {
 
     expect(api.deleteBuiltinLlmModel).toHaveBeenCalledWith('d1-2b')
     expect(mockInvalidate).toHaveBeenCalledWith('llmBackends')
-    expect(onActivated).toHaveBeenCalledTimes(1)
+    // Companion delete must refresh via onModelsChanged without firing main-model onActivated.
+    expect(onModelsChanged).toHaveBeenCalledTimes(1)
+    expect(onActivated).not.toHaveBeenCalled()
     expect(mockLoadBackends).toHaveBeenCalledTimes(1)
 
     vi.mocked(api.deleteBuiltinLlmModel).mockRejectedValueOnce(new Error('409 upgrade active'))
@@ -179,6 +186,192 @@ describe('Decision companion post-delete lifecycle & status sync', () => {
       expect.objectContaining({ title: '409 upgrade active', variant: 'destructive' }),
     )
     unmount()
+  })
+
+  it('companion-only install and companion install with existing main model never auto-activate chat or land on broken ready CTA', async () => {
+    const decisionCatalog = [
+      {
+        id: 'd1-2b',
+        name: 'd1-2B',
+        file_name: 'd1-2b.gguf',
+        size_bytes: 1_500_000_000,
+        quant: 'Q4_K_M',
+        default_ctx: 4096,
+        min_ram_mb: 2048,
+        memory_ok: true,
+        recommended: true,
+        vision: true,
+        role: 'decision' as const,
+        notes: 'Decision companion',
+        installed: false,
+        eligible: true,
+      },
+    ]
+    // Main builtin model IS installed & running, while Cloud AI is active (hasActiveBackend=false simulates indicator worst case).
+    vi.mocked(api.getBuiltinModels).mockResolvedValue({
+      models: decisionCatalog,
+      default_model_id: null,
+      catalog_fallback: false,
+    })
+    vi.mocked(api.downloadBuiltinLlm).mockResolvedValue({
+      started: true,
+      already_running: false,
+      already_installed: false,
+    })
+    vi.mocked(api.getBuiltinLlmStatus)
+      .mockResolvedValueOnce({
+        installed: true,
+        model_id: 'sparkx2.6-1.7b',
+        server_state: 'running',
+        decision: null,
+        installed_decision_models: [],
+        downloaded_bytes: null,
+        total_bytes: null,
+      })
+      .mockResolvedValue({
+        installed: true,
+        model_id: 'sparkx2.6-1.7b',
+        server_state: 'running',
+        decision: {
+          model_id: 'd1-2b',
+          name: 'd1-2B',
+          running: true,
+          port: 29395,
+        },
+        installed_decision_models: ['d1-2b'],
+        downloaded_bytes: 100,
+        total_bytes: 100,
+      })
+
+    const onActivated = vi.fn()
+    const onModelsChanged = vi.fn()
+    const { result, unmount } = renderHook(() =>
+      useBuiltinWizardState({
+        open: true,
+        hasActiveBackend: false,
+        isBuiltinActive: false,
+        startInPicker: true,
+        onActivated,
+        onModelsChanged,
+      }),
+    )
+
+    await waitFor(() => expect(result.current.modelsLoaded).toBe(true))
+    await act(async () => {
+      await result.current.handleStartDownload('d1-2b')
+    })
+
+    // Trigger next status poll resolution
+    await waitFor(() => expect(result.current.phase).toBe('idle'), { timeout: 4000 })
+    expect(api.activateBuiltinLlm).not.toHaveBeenCalled()
+    expect(onActivated).not.toHaveBeenCalled()
+    expect(onModelsChanged).toHaveBeenCalled()
+    unmount()
+  })
+
+  it('retries the exact failed decision switch instead of restarting main engine', async () => {
+    vi.mocked(api.getBuiltinLlmStatus).mockResolvedValue({
+      installed: false,
+      model_id: null,
+      server_state: 'not_configured',
+      decision: null,
+      installed_decision_models: ['d1-2b'],
+      downloaded_bytes: null,
+      total_bytes: null,
+    })
+    vi.mocked(api.getBuiltinModels).mockResolvedValue({
+      models: [],
+      default_model_id: null,
+      catalog_fallback: false,
+    })
+    vi.mocked(api.switchDecisionCompanion)
+      .mockRejectedValueOnce(new Error('decision spawn failed'))
+      .mockResolvedValueOnce({ restarted: true, already_running: false })
+
+    const { result, unmount } = renderHook(() =>
+      useBuiltinWizardState({
+        open: true,
+        hasActiveBackend: false,
+        isBuiltinActive: false,
+        startInPicker: true,
+      }),
+    )
+
+    await waitFor(() => expect(result.current.modelsLoaded).toBe(true))
+    await act(async () => {
+      await result.current.switchDecisionCompanion('d1-2b')
+    })
+    expect(result.current.phase).toBe('error')
+
+    await act(async () => {
+      result.current.handleRetry()
+    })
+    await waitFor(() => expect(api.switchDecisionCompanion).toHaveBeenCalledTimes(2))
+    expect(api.switchDecisionCompanion).toHaveBeenLastCalledWith('d1-2b')
+    expect(result.current.phase).toBe('idle')
+    unmount()
+  })
+
+  it('renders Detached badge and disables pillar controls when runtime_detached is true, and disables vision_fastpath when supports_vision is false', async () => {
+    vi.mocked(api.getSystemOneStats).mockResolvedValueOnce({
+      ...unconfiguredStats,
+      runtime: {
+        configured: true,
+        active: false,
+        model: 'd1-2b-text',
+        supports_vision: false,
+        decision_only: true,
+        primitives: ['noul', 'choice'],
+      },
+      pillars_config: {
+        alert_triage: { mode: 'auto', threshold: 0.75, timeout_ms: 5000 },
+        vision_fastpath: { mode: 'auto', threshold: 0.55, timeout_ms: 5000 },
+      },
+      gateway: {
+        ...unconfiguredStats.gateway,
+        global_enabled: true,
+        runtime_detached: true,
+      },
+    })
+
+    const { unmount } = render(<DecisionGatewaySection isAdmin />)
+    expect(await screen.findByTestId('decision-gateway-detached-badge')).toBeTruthy()
+    expect(screen.getByTestId('pillar-mode-alert_triage').hasAttribute('data-disabled')).toBe(true)
+    expect(screen.getByTestId('pillar-mode-vision_fastpath').hasAttribute('data-disabled')).toBe(
+      true,
+    )
+    expect(screen.getByTestId('pillar-vision-unsupported-vision_fastpath')).toBeTruthy()
+    unmount()
+
+    // Attached text-only model: alert_triage is enabled, but vision_fastpath stays disabled.
+    vi.mocked(api.getSystemOneStats).mockResolvedValueOnce({
+      ...unconfiguredStats,
+      runtime: {
+        configured: true,
+        active: true,
+        model: 'd1-2b-text',
+        supports_vision: false,
+        decision_only: true,
+        primitives: ['noul', 'choice'],
+      },
+      pillars_config: {
+        alert_triage: { mode: 'auto', threshold: 0.75, timeout_ms: 5000 },
+        vision_fastpath: { mode: 'auto', threshold: 0.55, timeout_ms: 5000 },
+      },
+      gateway: {
+        ...unconfiguredStats.gateway,
+        global_enabled: true,
+        runtime_detached: false,
+      },
+    })
+
+    render(<DecisionGatewaySection isAdmin />)
+    await screen.findByTestId('decision-telemetry-card')
+    expect(screen.getByTestId('pillar-mode-alert_triage').hasAttribute('data-disabled')).toBe(false)
+    expect(screen.getByTestId('pillar-mode-vision_fastpath').hasAttribute('data-disabled')).toBe(
+      true,
+    )
+    expect(screen.getByTestId('pillar-vision-unsupported-vision_fastpath')).toBeTruthy()
   })
 
   it('re-fetches DecisionGatewaySection on window focus and hides after external deletion, and never renders an ON switch when runtime is unconfigured', async () => {

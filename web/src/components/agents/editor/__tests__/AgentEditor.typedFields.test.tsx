@@ -5,6 +5,7 @@ import { AgentEditor } from '../AgentEditor'
 import { specToDraft } from '../defaults'
 
 const mockTestAgentPreview = vi.fn()
+const mockGetSystemOneStats = vi.fn()
 const mockConfirm = vi.fn(async (_opts?: unknown) => true)
 
 vi.mock('@/hooks/useMobile', () => ({
@@ -28,6 +29,7 @@ vi.mock('@/lib/api', () => ({
     listExtensions: vi.fn(async () => []),
     listAgents: vi.fn(async () => ({ agents: [], count: 0 })),
     getAgentTools: vi.fn(async () => ({ tools: [], count: 0 })),
+    getSystemOneStats: (...args: unknown[]) => mockGetSystemOneStats(...args),
     testAgentPreview: (...args: unknown[]) => mockTestAgentPreview(...args),
   },
 }))
@@ -77,6 +79,9 @@ vi.mock('react-i18next', async (importOriginal) => {
 describe('AgentEditor structured output field_type handling', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockGetSystemOneStats.mockResolvedValue({
+      runtime: { configured: true, active: true, model: 'd1-2b', supports_vision: true },
+    })
     mockTestAgentPreview.mockResolvedValue({
       dry_run: true,
       execution: {
@@ -133,7 +138,7 @@ describe('AgentEditor structured output field_type handling', () => {
     ])
 
     render(<AgentEditor open agent={typedAgent} onOpenChange={vi.fn()} onSave={onSave} />)
-    expect(screen.getByTestId('sysone-fastpath-hint')).toBeTruthy()
+    expect(await screen.findByTestId('sysone-fastpath-hint')).toBeTruthy()
     fireEvent.click(screen.getByTestId('agent-editor-save'))
 
     await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
@@ -201,8 +206,8 @@ describe('AgentEditor structured output field_type handling', () => {
 
     render(<AgentEditor open agent={sysoneAgent} onOpenChange={vi.fn()} onSave={onSave} />)
 
-    // System One structured fast-path hint is shown for boolean/enum zero-tool schema.
-    expect(screen.getByTestId('sysone-fastpath-hint')).toBeTruthy()
+    // System One structured fast-path hint is shown for boolean/enum zero-tool schema when active.
+    expect(await screen.findByTestId('sysone-fastpath-hint')).toBeTruthy()
 
     // Editing enum options supports Chinese commas and deduplication without losing field_type.
     const enumInput = screen.getByDisplayValue('closed, open') as HTMLInputElement
@@ -358,5 +363,38 @@ describe('AgentEditor structured output field_type handling', () => {
       { type: 'enum', values: ['warn', 'warning'] },
       { type: 'bounded_int', values: [-40, 50] },
     ])
+  })
+
+  it('shows muted fallback note instead of primary fast-path banner when System One is absent or inactive', async () => {
+    mockGetSystemOneStats.mockResolvedValue({
+      runtime: { configured: false, active: false, model: null, supports_vision: false },
+    })
+    const l0Agent = {
+      id: 'no-sysone-1',
+      name: 'No SysOne Scorer',
+      user_prompt: 'Check status',
+      trigger: { kind: 'manual' },
+      tool_policy: 'disabled',
+      controlled_actions: [],
+      input: { requirements: [] },
+      output: {
+        publish: true,
+        fields: [
+          { name: 'ok', description: 'Safe?', field_type: { type: 'boolean' }, depends_on: [] },
+        ],
+      },
+      notify: {
+        channels: [],
+        on_complete: false,
+        on_alert: false,
+        alert_depends_on: [],
+        on_failure: true,
+        pending_confirmation: false,
+      },
+    } as unknown as AgentSpec
+
+    render(<AgentEditor open agent={l0Agent} onOpenChange={vi.fn()} onSave={vi.fn()} />)
+    expect(await screen.findByTestId('sysone-fastpath-fallback-hint')).toBeTruthy()
+    expect(screen.queryByTestId('sysone-fastpath-hint')).toBeNull()
   })
 })

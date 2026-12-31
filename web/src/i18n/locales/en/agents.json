@@ -1232,7 +1232,8 @@
       "duplicateFieldName": "Duplicate output field name: {{field}}",
       "writeTargetDeviceRequired": "{{field}}: write target device is required.",
       "writeTargetMetricInvalid": "{{field}}: invalid write target metric \"{{metric}}\".",
-      "sysoneFastPathReady": "All output fields are L0 decision types (boolean/enum/score/bounded int) with tools disabled — eligible for the System One fast-path."
+      "sysoneFastPathReady": "All output fields are L0 decision types (boolean/enum/score/bounded int) with tools disabled — eligible for the System One fast-path.",
+      "sysoneFastPathFallback": "All output fields are L0 decision types with tools disabled. No System One companion is active, so runs will use the main LLM with schema validation."
     },
     "flow": {
       "stepWhat": "1. Mission & Data Sources",

@@ -82,6 +82,10 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
           void state.loadData(true)
           void state.refreshBuiltinStatus()
         }}
+        onModelsChanged={() => {
+          void state.loadData(true)
+          void state.refreshBuiltinStatus()
+        }}
       />
     )
 
@@ -110,12 +114,14 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
 
     const hasInstalledDecisionOnDisk =
       (state.builtinStatus?.installed_decision_models?.length ?? 0) > 0
+    const hasEnvDecisionRuntime = Boolean(state.systemOneStats?.runtime?.configured)
     const isFirstRunIdle =
       state.builtinStatus != null &&
       !state.builtinStatus.installed &&
       !state.builtinStatus.decision &&
       !hasInstalledDecisionOnDisk &&
       !externalDecisionInstance &&
+      !hasEnvDecisionRuntime &&
       state.instances.length === 0 &&
       state.builtinStatus.server_state !== 'downloading'
     const showBuiltinCard = state.builtinStatus != null && !isFirstRunIdle
@@ -126,6 +132,7 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
           <BuiltinLlmSection
             builtinStatus={state.builtinStatus}
             externalDecisionInstance={externalDecisionInstance}
+            systemOneStats={state.systemOneStats}
             builtinIsActive={builtinIsActive}
             isAdmin={state.isAdmin}
             builtinBusyAction={state.builtinBusyAction}

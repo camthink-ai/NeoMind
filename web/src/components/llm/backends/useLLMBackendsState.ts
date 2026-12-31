@@ -14,6 +14,7 @@ import type {
   CreateLlmBackendRequest,
   LlmBackendInstance,
   LlmBackendType,
+  SystemOneStatsResponse,
   UpdateLlmBackendRequest,
 } from '@/types'
 import { cloudAiCardType } from './providerConfig'
@@ -50,6 +51,7 @@ export function useLLMBackendsState({
   const [refreshing, setRefreshing] = useState(false)
 
   const [builtinStatus, setBuiltinStatus] = useState<BuiltinLlmStatus | null>(null)
+  const [systemOneStats, setSystemOneStats] = useState<SystemOneStatsResponse | null>(null)
   const [builtinBusyAction, setBuiltinBusyAction] = useState<BuiltinAction | null>(null)
   const builtinBusyActionRef = useRef<BuiltinAction | null>(null)
 
@@ -91,7 +93,7 @@ export function useLLMBackendsState({
     void loadData()
   }, [loadData])
 
-  // Poll the built-in LLM status while the list view is visible.
+  // Poll the built-in LLM status (and System One gateway state) while the list view is visible.
   useEffect(() => {
     if (view !== 'list') return
     let cancelled = false
@@ -101,6 +103,14 @@ export function useLLMBackendsState({
         if (!cancelled) setBuiltinStatus(data)
       } catch {
         if (!cancelled) setBuiltinStatus(null)
+      }
+      if (typeof api.getSystemOneStats === 'function') {
+        try {
+          const stats = await api.getSystemOneStats()
+          if (!cancelled) setSystemOneStats(stats)
+        } catch {
+          // Optional endpoint on older servers — ignore silently.
+        }
       }
     }
     void poll()
@@ -116,6 +126,13 @@ export function useLLMBackendsState({
       setBuiltinStatus(await api.getBuiltinLlmStatus())
     } catch {
       setBuiltinStatus(null)
+    }
+    if (typeof api.getSystemOneStats === 'function') {
+      try {
+        setSystemOneStats(await api.getSystemOneStats())
+      } catch {
+        setSystemOneStats(null)
+      }
     }
   }, [])
 
@@ -329,6 +346,7 @@ export function useLLMBackendsState({
     testingId,
     refreshing,
     builtinStatus,
+    systemOneStats,
     builtinBusyAction,
     wizardOpen,
     setWizardOpen,

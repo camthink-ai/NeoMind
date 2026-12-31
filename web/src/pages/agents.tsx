@@ -661,6 +661,7 @@ export function AgentsPage() {
                   open={agentWizardOpen}
                   onOpenChange={setAgentWizardOpen}
                   onActivated={() => { setAgentWizardOpen(false); loadBackends() }}
+                  onModelsChanged={() => { loadBackends() }}
                 />
               </div>
             ) : (

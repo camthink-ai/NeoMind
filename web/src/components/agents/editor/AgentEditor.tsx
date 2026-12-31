@@ -237,6 +237,7 @@ export function AgentEditor({
   const [agentsList, setAgentsList] = useState<AiAgent[]>([])
   const [toolsCatalog, setToolsCatalog] = useState<AgentToolCatalogItem[]>([])
   const [channels, setChannels] = useState<AlertChannel[]>([])
+  const [sysoneActive, setSysoneActive] = useState(false)
 
   // Dry-run state
   const [dryRunning, setDryRunning] = useState(false)
@@ -284,6 +285,7 @@ export function AgentEditor({
         agentsResp,
         toolsResp,
         channelsResp,
+        sysoneStatsResp,
       ] = await Promise.all([
         typeof api.listLlmBackends === 'function'
           ? api.listLlmBackends({ include_vlm: true }).catch(() => ({ backends: [] as LlmBackendInstance[] }))
@@ -306,8 +308,12 @@ export function AgentEditor({
         typeof channelsApi.listMessageChannels === 'function'
           ? channelsApi.listMessageChannels().catch(() => ({ channels: [] as AlertChannel[] }))
           : Promise.resolve({ channels: [] as AlertChannel[] }),
+        typeof api.getSystemOneStats === 'function'
+          ? api.getSystemOneStats().catch(() => null)
+          : Promise.resolve(null),
       ])
       if (cancelled) return
+      setSysoneActive(Boolean(sysoneStatsResp?.runtime?.active))
       setBackends(backendsResp.backends ?? [])
       if (!isEditOrLoadingRef.current) {
         const list = backendsResp.backends ?? []
@@ -804,6 +810,7 @@ export function AgentEditor({
           availableTools={toolsCatalog}
           devices={devices}
           deviceTypes={deviceTypes}
+          sysoneActive={sysoneActive}
         />
       </FlowCard>
 

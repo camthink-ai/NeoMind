@@ -25,6 +25,7 @@ export function LlmSetupGuide() {
       open={wizardOpen}
       onOpenChange={setWizardOpen}
       onActivated={() => { setWizardOpen(false); loadBackends() }}
+      onModelsChanged={() => { loadBackends() }}
     />
   )
 

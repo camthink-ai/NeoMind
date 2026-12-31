@@ -1232,7 +1232,8 @@
       "duplicateFieldName": "输出字段名重复：{{field}}",
       "writeTargetDeviceRequired": "{{field}}：请选择回写目标设备。",
       "writeTargetMetricInvalid": "{{field}}：回写指标名「{{metric}}」无效。",
-      "sysoneFastPathReady": "当前结构化字段均为 L0 决策类型（布尔/枚举/评分/范围整数）且未启用工具，运行可走 System One 毫秒级极速路径。"
+      "sysoneFastPathReady": "当前结构化字段均为 L0 决策类型（布尔/枚举/评分/范围整数）且未启用工具，运行可走 System One 毫秒级极速路径。",
+      "sysoneFastPathFallback": "当前结构化字段均为 L0 决策类型且未启用工具；未启用 System One 决策伴侣时，运行将自动由主 LLM 按强类型 Schema 执行。"
     },
     "flow": {
       "stepWhat": "1. 做什么与看什么",

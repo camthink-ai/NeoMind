@@ -199,6 +199,9 @@ export function OnboardingDialog({ open, onOpenChange, status, onDismiss }: Onbo
         open={builtinWizardOpen}
         onOpenChange={setBuiltinWizardOpen}
         onActivated={() => setBuiltinWizardOpen(false)}
+        onModelsChanged={() => {
+          void useStore.getState().loadBackends()
+        }}
       />
     </div>,
     root,

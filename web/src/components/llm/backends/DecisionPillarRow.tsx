@@ -64,34 +64,42 @@ export function DecisionPillarRow({
   onResetTuning,
 }: DecisionPillarRowProps) {
   const { t } = useTranslation(['plugins'])
+  const controlsDisabled = disabled || visionUnavailable
 
   return (
-    <div data-settings-row className="py-3">
+    <div data-settings-row className={controlsDisabled ? 'py-3 opacity-75' : 'py-3'}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <Label className="truncate text-sm font-medium text-foreground">{label}</Label>
-          {visionUnavailable && (
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <Label className="truncate text-sm font-medium text-foreground">{label}</Label>
+            {visionUnavailable && (
+              <Badge
+                variant="outline"
+                data-testid={`pillar-vision-unsupported-${pillarKey}`}
+                title={t('plugins:llm.pillarRequiresVisionHint')}
+                className="shrink-0 text-nano font-normal text-muted-foreground"
+              >
+                {t('plugins:llm.pillarRequiresVision')}
+              </Badge>
+            )}
             <Badge
               variant="outline"
-              data-testid={`pillar-vision-unsupported-${pillarKey}`}
-              title={t('plugins:llm.pillarRequiresVisionHint')}
-              className="shrink-0 text-nano font-normal text-muted-foreground"
+              className="shrink-0 font-mono text-mini font-normal text-muted-foreground tabular-nums"
             >
-              {t('plugins:llm.pillarRequiresVision')}
+              {calls}/{applied}
             </Badge>
+          </div>
+          {visionUnavailable && (
+            <p className="mt-1 text-nano text-muted-foreground">
+              {t('plugins:llm.pillarRequiresVisionHint')}
+            </p>
           )}
-          <Badge
-            variant="outline"
-            className="shrink-0 font-mono text-mini font-normal text-muted-foreground tabular-nums"
-          >
-            {calls}/{applied}
-          </Badge>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
           {mode &&
             (canEdit ? (
-              <Select value={mode} onValueChange={onModeChange} disabled={disabled}>
+              <Select value={mode} onValueChange={onModeChange} disabled={controlsDisabled}>
                 <SelectTrigger
                   data-testid={`pillar-mode-${pillarKey}`}
                   aria-label={label}
@@ -134,7 +142,7 @@ export function DecisionPillarRow({
                 aria-label={`${label} ${t('plugins:llm.decisionPillarThreshold')}`}
                 data-testid={`pillar-threshold-${pillarKey}`}
                 value={draft.threshold}
-                disabled={disabled}
+                disabled={controlsDisabled}
                 onChange={(e) => onDraftChange({ ...draft, threshold: e.target.value })}
                 className="h-8 w-24 font-mono text-xs tabular-nums"
               />
@@ -156,7 +164,7 @@ export function DecisionPillarRow({
                 aria-label={`${label} ${t('plugins:llm.decisionPillarTimeoutMs')}`}
                 data-testid={`pillar-timeout-${pillarKey}`}
                 value={draft.timeoutMs}
-                disabled={disabled}
+                disabled={controlsDisabled}
                 onChange={(e) => onDraftChange({ ...draft, timeoutMs: e.target.value })}
                 className="h-8 w-28 font-mono text-xs tabular-nums"
               />
@@ -168,7 +176,7 @@ export function DecisionPillarRow({
                 size="sm"
                 variant="outline"
                 data-testid={`pillar-apply-${pillarKey}`}
-                disabled={disabled}
+                disabled={controlsDisabled}
                 onClick={onApplyTuning}
               >
                 {t('plugins:llm.decisionPillarApply')}
@@ -178,7 +186,7 @@ export function DecisionPillarRow({
                 size="sm"
                 variant="ghost"
                 data-testid={`pillar-reset-${pillarKey}`}
-                disabled={disabled}
+                disabled={controlsDisabled}
                 className="text-muted-foreground hover:text-foreground"
                 onClick={onResetTuning}
               >

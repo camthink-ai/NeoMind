@@ -101,6 +101,8 @@ export function DecisionGatewaySection({
     isAdmin && runtimeConfigured && typeof api.updateSystemOnePolicy === 'function'
   const globalEnabled = runtimeConfigured && stats.gateway?.global_enabled !== false
   const globalDisabled = !runtimeConfigured || stats.gateway?.global_enabled === false
+  const runtimeDetached = Boolean(stats.gateway?.runtime_detached)
+  const pillarsDisabled = busy || globalDisabled || runtimeDetached
   const digestPendingCount =
     stats.digest_pending_count ?? stats.gateway?.digest_pending_count ?? 0
 
@@ -201,6 +203,24 @@ export function DecisionGatewaySection({
               {stats.runtime?.model && (
                 <Badge variant="outline" className="font-mono text-mini font-normal">
                   {stats.runtime.model}
+                </Badge>
+              )}
+              {runtimeConfigured && runtimeDetached && (
+                <Badge
+                  variant="outline"
+                  data-testid="decision-gateway-detached-badge"
+                  className="text-mini font-normal text-warning border-warning/40"
+                >
+                  {t('plugins:llm.decisionCompanionStatusDetached')}
+                </Badge>
+              )}
+              {runtimeConfigured && !runtimeDetached && globalDisabled && (
+                <Badge
+                  variant="outline"
+                  data-testid="decision-gateway-bypassed-badge"
+                  className="text-mini font-normal text-muted-foreground"
+                >
+                  {t('plugins:llm.decisionCompanionStatusBypassed')}
                 </Badge>
               )}
             </span>
@@ -357,7 +377,7 @@ export function DecisionGatewaySection({
                 draft={draft}
                 tuningOpen={tuningOpen}
                 canEdit={canUpdatePolicy}
-                disabled={busy || globalDisabled}
+                disabled={pillarsDisabled}
                 visionUnavailable={
                   key === 'vision_fastpath' && stats.runtime?.supports_vision === false
                 }

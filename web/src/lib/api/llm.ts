@@ -190,7 +190,7 @@ export const llmApi = {
     }),
 
   downloadBuiltinLlm: (modelId?: string) =>
-    fetchAPI<{ started: boolean; already_running: boolean; already_installed?: boolean; switched?: boolean }>('/builtin-llm/download', {
+    fetchAPI<{ started: boolean; already_running: boolean; already_installed?: boolean; switched?: boolean; companion?: boolean }>('/builtin-llm/download', {
       method: 'POST',
       body: modelId ? JSON.stringify({ model_id: modelId }) : undefined,
     }),
@@ -211,6 +211,7 @@ export const llmApi = {
       modelId ? `/builtin-llm/model?model=${encodeURIComponent(modelId)}` : '/builtin-llm/model',
       {
         method: 'DELETE',
+        skipErrorToast: true,
       },
     ),
   /**

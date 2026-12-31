@@ -139,14 +139,17 @@ export function DecisionCompanionDialog({
 
   // Match backend resolve_decision_runtime(None) priority: external decision
   // instances take precedence over builtin-decision-* when both are present.
+  // When a builtin decision companion is shown, require its process to be
+  // running rather than falling back to stats.runtime.configured.
   const canTestRuntime =
     !globalDisabled &&
     !runtimeDetached &&
     (focusExternal
       ? Boolean(externalDecisionInstance)
       : Boolean(externalDecisionInstance) ||
-        Boolean(builtinStatus?.decision?.running) ||
-        Boolean(stats?.runtime?.configured))
+        (builtinStatus?.decision
+          ? Boolean(builtinStatus.decision.running)
+          : Boolean(stats?.runtime?.configured)))
 
   const handleTest = async () => {
     const target = builtinStatus?.decision

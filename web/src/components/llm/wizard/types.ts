@@ -16,7 +16,7 @@ export type WizardPhase =
   | 'ready'
   | 'error'
 
-export type RetryAction = 'download' | 'activate' | 'restart'
+export type RetryAction = 'download' | 'activate' | 'restart' | 'switch-decision'
 
 export interface DownloadProgressState {
   percent: number | null
@@ -31,8 +31,10 @@ export interface BuiltinModelWizardProps {
   hasActiveBackend?: boolean
   /** Whether the builtin is currently the active backend. */
   isBuiltinActive?: boolean
-  /** Called after the builtin backend is successfully activated (parent refreshes). */
+  /** Called after the main builtin chat backend is successfully activated (may close wizard). */
   onActivated?: () => void
+  /** Called after any model/companion install, switch, import, or delete (refresh parent without closing). */
+  onModelsChanged?: () => void
   /** Open directly at the model picker (switch model entry) instead of the ready screen. */
   startInPicker?: boolean
 }

@@ -77,7 +77,11 @@ export function DecisionRuntimeCards({
                   externalActive ? 'bg-success' : 'bg-muted-foreground'
                 }`}
               />
-              {t('plugins:llm.decisionCompanionExternalBadge')}
+              {globalDisabled
+                ? t('plugins:llm.decisionCompanionStatusBypassed')
+                : runtimeDetached
+                  ? t('plugins:llm.decisionCompanionStatusDetached')
+                  : t('plugins:llm.decisionCompanionExternalBadge')}
             </span>
           </div>
           {(externalDecisionInstance?.model || stats?.runtime?.model) && (

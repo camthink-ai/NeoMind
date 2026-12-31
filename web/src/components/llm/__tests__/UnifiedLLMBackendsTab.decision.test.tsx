@@ -380,6 +380,26 @@ describe('UnifiedLLMBackendsTab decision companion', () => {
       downloaded_bytes: null,
       total_bytes: null,
     })
+    vi.mocked(api.getSystemOneStats).mockResolvedValueOnce({
+      runtime: {
+        configured: false,
+        active: false,
+        model: null,
+        supports_vision: false,
+        decision_only: false,
+        primitives: [],
+      },
+      telemetry: {
+        total_calls: 0,
+        total_applied: 0,
+        total_skipped: 0,
+        total_errors: 0,
+        avg_latency_ms: 0,
+        by_pillar: {},
+        recent: [],
+      },
+      pillars_config: {},
+    })
 
     const { container } = render(
       <UnifiedLLMBackendsTab

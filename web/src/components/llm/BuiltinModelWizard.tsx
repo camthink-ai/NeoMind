@@ -30,6 +30,7 @@ export function BuiltinModelWizard({
   hasActiveBackend = false,
   isBuiltinActive = false,
   onActivated,
+  onModelsChanged,
   startInPicker = false,
 }: BuiltinModelWizardProps) {
   const { t } = useTranslation(['plugins', 'common'])
@@ -39,6 +40,7 @@ export function BuiltinModelWizard({
     isBuiltinActive,
     startInPicker,
     onActivated,
+    onModelsChanged,
   })
 
   const close = () => onOpenChange(false)
@@ -112,6 +114,7 @@ export function BuiltinModelWizard({
                 onStartCompanionInstall={state.startCompanionInstall}
                 onDeleteCompanion={(id) => void state.deleteCompanionModel(id)}
                 switchingDecisionId={state.switchingDecisionId}
+                deletingCompanionId={state.deletingCompanionId}
                 onSwitchDecisionCompanion={(id) => void state.switchDecisionCompanion(id)}
                 onOpenImportLocal={state.openImportLocalModal}
                 onOpenImportDecisionLocal={state.openImportDecisionLocalModal}
@@ -123,12 +126,14 @@ export function BuiltinModelWizard({
                 downloadingModelName={state.downloadingModelName}
                 progress={state.progress}
                 readyActivated={state.readyActivated}
+                canActivateMain={Boolean(state.status?.installed)}
                 engineStopped={state.engineStopped}
                 errorMsg={state.errorMsg}
                 onCancelDownload={state.cancelDownload}
                 onRestartEngine={() => void state.handleRestartEngine()}
                 onActivate={() => void state.handleActivate()}
                 onRetry={state.handleRetry}
+                onBackToPicker={state.enterModelPicker}
               />
             )}
           </div>
@@ -164,6 +169,7 @@ export function BuiltinModelWizard({
         onPathChange={state.setImportLocalPath}
         importRole={state.importLocalRole}
         onRoleChange={state.setImportLocalRole}
+        submitError={state.importError}
         onConfirm={state.confirmImportLocalModel}
       />
     </FullScreenDialog>
