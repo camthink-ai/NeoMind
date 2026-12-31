@@ -807,9 +807,14 @@ fn normalize_value(schema: &Value, raw: &Value, path: &str) -> Result<Value, Str
                     .iter()
                     .any(|k| schema.get(*k).is_some());
                 if !has_string_constraint {
-                    let coerced = Value::String(raw.to_string());
-                    validate_scalar(schema, &coerced, t, path)?;
-                    return Ok(coerced);
+                    // Extension SDK `MetricDataType` has no Object/Array variant, so
+                    // extensions declare structured JSON params (e.g. `device`,
+                    // `registers`, `values`, `node_ids`, `objects`, `data`,
+                    // `roi_regions`, `config`, `schema`) as unconstrained
+                    // `MetricDataType::String` while parsing native JSON values.
+                    // Preserve the original JSON object/array rather than stringifying
+                    // it; callers passing a JSON string still pass through as a string.
+                    return Ok(raw.clone());
                 }
             }
             validate_scalar(schema, raw, t, path)?;
@@ -2865,13 +2870,14 @@ mod tests {
     }
 
     #[test]
-    fn unconstrained_string_normalizes_json_array_and_object() {
+    fn unconstrained_string_preserves_json_array_and_object() {
         let schema = json!({
             "type": "object",
             "properties": {
                 "steps": {"type": "string"},
                 "range": {"type": "string"},
                 "state": {"type": "string"},
+                "encoded": {"type": "string"},
                 "mode": {"type": "string", "enum": ["a", "b"]},
                 "code": {"type": "string", "pattern": "^[a-z]+$"}
             }
@@ -2881,13 +2887,15 @@ mod tests {
             &json!({
                 "steps": [{"id": "s1"}],
                 "range": [0, 100],
-                "state": {"a": 1}
+                "state": {"a": 1},
+                "encoded": "{\"k\":1}"
             }),
         )
         .expect("unconstrained string should accept array/object");
-        assert_eq!(out["steps"], json!(r#"[{"id":"s1"}]"#));
-        assert_eq!(out["range"], json!("[0,100]"));
-        assert_eq!(out["state"], json!(r#"{"a":1}"#));
+        assert_eq!(out["steps"], json!([{"id": "s1"}]));
+        assert_eq!(out["range"], json!([0, 100]));
+        assert_eq!(out["state"], json!({"a": 1}));
+        assert_eq!(out["encoded"], json!("{\"k\":1}"));
 
         // Still reject numbers, booleans, null.
         assert!(validate_and_normalize(&schema, &json!({"steps": 123})).is_err());

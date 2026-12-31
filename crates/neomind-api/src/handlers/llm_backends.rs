@@ -921,7 +921,9 @@ pub async fn delete_backend_handler(
     // the instance-manager record would leave zombie processes and cause silent
     // resurrection on restart. Direct callers to DELETE /api/builtin-llm/model.
     if crate::builtin_llm::handlers::is_any_companion_instance_id(&id)
-        || manager.get_instance(&id).is_some_and(|inst| inst.is_builtin)
+        || manager
+            .get_instance(&id)
+            .is_some_and(|inst| inst.is_builtin)
     {
         return Err(ErrorResponse::bad_request(format!(
             "{id} is managed by the built-in LLM engine — remove it via DELETE /api/builtin-llm/model instead"

@@ -5571,26 +5571,50 @@ mod tests {
     #[test]
     fn parse_decision_priority_meta_enforces_interactive_and_background_lanes() {
         let def = parse_decision_priority_meta(None).unwrap();
-        assert_eq!(def.priority, neomind_core::decision::DecisionPriority::P1Interactive);
+        assert_eq!(
+            def.priority,
+            neomind_core::decision::DecisionPriority::P1Interactive
+        );
         assert_eq!(def.pillar, "extension_decision");
 
         let nul = parse_decision_priority_meta(Some(&Value::Null)).unwrap();
-        assert_eq!(nul.priority, neomind_core::decision::DecisionPriority::P1Interactive);
+        assert_eq!(
+            nul.priority,
+            neomind_core::decision::DecisionPriority::P1Interactive
+        );
 
         let inter = parse_decision_priority_meta(Some(&json!("Interactive"))).unwrap();
-        assert_eq!(inter.priority, neomind_core::decision::DecisionPriority::P1Interactive);
+        assert_eq!(
+            inter.priority,
+            neomind_core::decision::DecisionPriority::P1Interactive
+        );
 
         let p1 = parse_decision_priority_meta(Some(&json!("p1"))).unwrap();
-        assert_eq!(p1.priority, neomind_core::decision::DecisionPriority::P1Interactive);
+        assert_eq!(
+            p1.priority,
+            neomind_core::decision::DecisionPriority::P1Interactive
+        );
 
         let bg = parse_decision_priority_meta(Some(&json!("background"))).unwrap();
-        assert_eq!(bg.priority, neomind_core::decision::DecisionPriority::P2Background);
+        assert_eq!(
+            bg.priority,
+            neomind_core::decision::DecisionPriority::P2Background
+        );
         assert_eq!(bg.pillar, "extension_decision_bg");
 
         let p2 = parse_decision_priority_meta(Some(&json!("P2"))).unwrap();
-        assert_eq!(p2.priority, neomind_core::decision::DecisionPriority::P2Background);
+        assert_eq!(
+            p2.priority,
+            neomind_core::decision::DecisionPriority::P2Background
+        );
 
-        for bad in [json!("p0"), json!("safety"), json!("p0_safety"), json!("urgent"), json!(1)] {
+        for bad in [
+            json!("p0"),
+            json!("safety"),
+            json!("p0_safety"),
+            json!("urgent"),
+            json!(1),
+        ] {
             let err = parse_decision_priority_meta(Some(&bad))
                 .expect_err("must reject P0/safety escalation and invalid values");
             assert!(matches!(err, CapabilityError::InvalidParameters(_)));

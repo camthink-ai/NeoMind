@@ -106,21 +106,15 @@ impl PromptBuilder {
             } else if self.native_vision {
                 prompt = strip_inline_sentinels(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
                 prompt = strip_line_block(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
-                prompt = strip_line_block(
-                    &prompt,
-                    SYSONE_VISION_ONLY_BEGIN,
-                    SYSONE_VISION_ONLY_END,
-                );
+                prompt =
+                    strip_line_block(&prompt, SYSONE_VISION_ONLY_BEGIN, SYSONE_VISION_ONLY_END);
                 prompt = strip_inline_sentinels(&prompt, FULL_VLM_BEGIN, FULL_VLM_END);
             } else {
                 prompt = strip_line_block(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
                 prompt =
                     strip_inline_sentinels(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
-                prompt = strip_line_block(
-                    &prompt,
-                    SYSONE_VISION_ONLY_BEGIN,
-                    SYSONE_VISION_ONLY_END,
-                );
+                prompt =
+                    strip_line_block(&prompt, SYSONE_VISION_ONLY_BEGIN, SYSONE_VISION_ONLY_END);
                 prompt = strip_inline_sentinels(&prompt, FULL_VLM_BEGIN, FULL_VLM_END);
             }
         } else {
