@@ -264,7 +264,7 @@ export const MarkdownMessage = React.memo<MarkdownMessageProps>(
       >
         <ErrorBoundary resetKey={displayContent}>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+            remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
             rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
             components={MARKDOWN_COMPONENTS}
           >

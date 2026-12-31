@@ -66,7 +66,7 @@ export function ConclusionContent({ content, className }: ConclusionContentProps
 
   return (
     <div className={cn('prose prose-sm dark:prose-invert max-w-none break-words prose-code:break-all prose-p:my-1', className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} components={MARKDOWN_COMPONENTS}>{content}</ReactMarkdown>
     </div>
   )
 }

@@ -135,7 +135,7 @@ const MarkdownContent = memo(({
       maxLines && LINE_CLAMP_CLASS[maxLines],
       className
     )}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+      <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} components={markdownComponents}>
         {content}
       </ReactMarkdown>
     </div>

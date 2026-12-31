@@ -68,4 +68,16 @@ describe('MarkdownMessage', () => {
     expect(container.querySelector("pre code")?.textContent?.trim()).toBe("result")
     expect(container.querySelector(".animate-blink")).toBeNull()
   })
+
+  it('does not render single-tilde numeric ranges as strikethrough while preserving double-tilde strikethrough', () => {
+    const { container } = render(
+      <MarkdownMessage
+        content={'数据波动正常（温度 28~33.9 区间、湿度 48~59、土壤活动 5~55、电导率 3.2~3.38），已废弃 ~~旧阈值~~。'}
+      />
+    )
+    const dels = container.querySelectorAll('del')
+    expect(dels).toHaveLength(1)
+    expect(dels[0]?.textContent).toBe('旧阈值')
+    expect(container.textContent).toContain('温度 28~33.9 区间、湿度 48~59、土壤活动 5~55、电导率 3.2~3.38')
+  })
 })

@@ -831,7 +831,7 @@ function ExtensionDetailView({
             </h3>
             <div className="prose prose-sm dark:prose-invert max-w-none">
               <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
+                remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
                 components={{
                   img: ({ node: _node, ...props }) => {
                     const safeSrc = resolveReadmeUrl(props.src, "image")

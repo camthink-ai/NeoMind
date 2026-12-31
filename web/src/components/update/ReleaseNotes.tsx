@@ -9,7 +9,7 @@ import type { Components } from 'react-markdown'
 
 export function ReleaseNotes({ body, components }: { body: string; components?: Components }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+    <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} components={components}>
       {body}
     </ReactMarkdown>
   )
