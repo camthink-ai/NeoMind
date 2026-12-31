@@ -281,6 +281,8 @@
     "decisionCompanionHint": "与主模型并行做快速决策分类,不参与对话",
     "decisionCompanionLabel": "决策伴侣",
     "decisionCompanionNotInstalled": "未安装",
+    "decisionCompanionDisabled": "已停用（已装 {{count}} 个）",
+    "decisionCompanionDisabledHint": "磁盘上仍有已安装的决策模型；打开模型选择器可重新启用或删除",
     "decisionCompanionSetupHint": "安装或导入快速 /v1/systemone 决策模型",
     "decisionCompanionSettings": "决策伴侣设置",
     "decisionCompanionEndpoint": "端点地址",

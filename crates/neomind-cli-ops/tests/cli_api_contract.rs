@@ -1289,6 +1289,125 @@ async fn agent_create_event_schedule_config_json_acts_as_event_filter_and_binds_
 }
 
 #[tokio::test]
+async fn agent_update_focused_and_event_schedule_config_sets_tool_policy_and_binds_inputs() {
+    let (client, stop, thread) = mock_api(vec![
+        (
+            200,
+            leak(envelope(json!({
+                "agents": [{ "id": "agt_upd_foc", "name": "Cam Watcher" }]
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": {
+                    "id": "agt_upd_foc",
+                    "input": { "requirements": [] },
+                    "output": { "fields": [], "publish": false },
+                    "notify": { "on_alert": false }
+                }
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": { "id": "agt_upd_foc", "name": "Cam Watcher" }
+            }))),
+        ),
+    ]);
+
+    let resp = agent_cmd::update_agent(
+        &client,
+        "agt_upd_foc",
+        None,                                                   // name
+        None,                                                   // description
+        None,                                                   // llm_backend
+        None,                                                   // system_prompt
+        None,                                                   // user_prompt
+        Some("event"),                                          // schedule_type
+        Some(r#"{"sources":[{"type":"device","id":"9999"}]}"#), // schedule_config
+        None,                                                   // event_filter
+        None,                                                   // timezone
+        Some("focused"),                                        // execution_mode
+        None,                                                   // output_schema
+        None,                                                   // memory_mode
+        None,                                                   // notify
+        false,                                                  // no_tools
+        None,                                                   // allowed_tools
+        None,                                                   // device_ids
+        None,                                                   // resources
+        None,                                                   // metrics
+        None,                                                   // commands
+        None,                                                   // max_chain_depth
+        None,                                                   // priority
+        None,                                                   // context_window_size
+        None,                                                   // tool_policy
+        None,                                                   // input
+    )
+    .await
+    .expect("update_agent");
+    assert!(resp.success, "expected success, got: {:?}", resp.error);
+
+    let reqs = finish(stop, thread);
+    let body: Value =
+        serde_json::from_str(reqs[2].body.as_deref().expect("PUT body")).expect("json body");
+    assert_eq!(body["tool_policy"], json!("disabled"));
+    assert_eq!(body["trigger"]["kind"], json!("event"));
+    assert_eq!(body["input"]["requirements"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        body["input"]["requirements"][0]["source"],
+        json!({"kind": "whole_device", "device_id": "9999"})
+    );
+}
+
+#[tokio::test]
+async fn agent_create_explicit_disabled_tool_policy_with_schema_infers_structured_publish() {
+    let (client, stop, thread) = mock_api(vec![(
+        200,
+        leak(envelope(json!({
+            "agent": { "id": "agt_struct_dis", "name": "Scorer" }
+        }))),
+    )]);
+
+    let resp = agent_cmd::create_agent(
+        &client,
+        "Scorer",
+        "Check camera 9999",
+        None,                                        // description
+        Some("manual"),                              // schedule_type
+        None,                                        // schedule_config
+        None,                                        // event_filter
+        None,                                        // timezone
+        None,                                        // llm_backend
+        None,                                        // system_prompt
+        None,                                        // execution_mode omitted
+        Some(r#"[{"name":"ok","type":"boolean"}]"#), // output_schema
+        None,                                        // memory_mode
+        None,                                        // notify
+        false,                                       // no_tools
+        None,                                        // allowed_tools
+        Some("9999"),                                // device_ids
+        None,                                        // resources
+        None,                                        // metrics
+        None,                                        // commands
+        None,                                        // max_chain_depth
+        None,                                        // priority
+        None,                                        // context_window_size
+        Some("disabled"),                            // tool_policy
+        None,                                        // input
+    )
+    .await
+    .expect("create_agent");
+    assert!(resp.success, "expected success, got: {:?}", resp.error);
+
+    let reqs = finish(stop, thread);
+    let body: Value =
+        serde_json::from_str(reqs[0].body.as_deref().expect("POST body")).expect("json body");
+    assert_eq!(body["tool_policy"], json!("disabled"));
+    assert_eq!(body["output"]["publish"], json!(true));
+}
+
+#[tokio::test]
 async fn agent_update_preserves_explicit_publish_in_output_schema() {
     let (client, stop, thread) = mock_api(vec![
         (

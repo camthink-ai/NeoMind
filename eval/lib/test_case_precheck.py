@@ -258,6 +258,25 @@ def test_composite_pro_query_contracts_and_turn_checks():
     assert any("escape.txt" in e for e in errs), errs
 
 
+def test_extension_installed_accepts_name_contains():
+    assert cp.check_state_query_params({
+        "type": "extension_installed",
+        "params": {"name_contains": "ocr"},
+        "expected": True,
+    }) == []
+    assert cp.check_state_query_params({
+        "type": "extension_installed",
+        "params": {"id": "ocr-device-inference"},
+        "expected": True,
+    }) == []
+    errs = cp.check_state_query_params({
+        "type": "extension_installed",
+        "params": {},
+        "expected": True,
+    })
+    assert any("need one of" in e for e in errs), errs
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

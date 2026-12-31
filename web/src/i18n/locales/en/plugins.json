@@ -281,6 +281,8 @@
     "decisionCompanionHint": "fast /v1/systemone classification alongside the main model; never chats",
     "decisionCompanionLabel": "Decision companion",
     "decisionCompanionNotInstalled": "Not installed",
+    "decisionCompanionDisabled": "Inactive ({{count}} installed)",
+    "decisionCompanionDisabledHint": "Decision model files remain installed on disk; open the picker to enable or delete them",
     "decisionCompanionSetupHint": "Install or import a fast /v1/systemone decision model",
     "decisionCompanionSettings": "Decision companion settings",
     "decisionCompanionEndpoint": "Endpoint",

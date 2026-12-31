@@ -1684,28 +1684,25 @@ async fn import_rknn3_from_dir(
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
         match get_instance_manager() {
-            Ok(manager) => {
-                match spawn_decision_companion_server(&state.data_dir, &cfg, &manager).await {
-                    Ok(endpoint) => {
-                        let _ = std::fs::remove_dir_all(&backup_dir);
-                        Some(endpoint)
-                    }
-                    Err(e) => {
-                        let _ = std::fs::remove_dir_all(&model_dir);
-                        if had_existing {
-                            let _ = std::fs::rename(&backup_dir, &model_dir);
-                        }
-                        restore_active_decision_pointer(&mdir, &prev_active_decision);
-                        if let Ok(manager) = get_instance_manager() {
-                            let _ =
-                                ensure_decision_companion(&state.data_dir, &cfg, &manager).await;
-                        }
-                        return Err(ErrorResponse::internal(format!(
-                            "imported rknn3 decision companion could not start ({e}) — rolled back"
-                        )));
-                    }
+            Ok(manager) => match ensure_decision_companion(&state.data_dir, &cfg, &manager).await {
+                Ok(endpoint) => {
+                    let _ = std::fs::remove_dir_all(&backup_dir);
+                    Some(endpoint)
                 }
-            }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&model_dir);
+                    if had_existing {
+                        let _ = std::fs::rename(&backup_dir, &model_dir);
+                    }
+                    restore_active_decision_pointer(&mdir, &prev_active_decision);
+                    if let Ok(manager) = get_instance_manager() {
+                        let _ = ensure_decision_companion(&state.data_dir, &cfg, &manager).await;
+                    }
+                    return Err(ErrorResponse::internal(format!(
+                        "imported rknn3 decision companion could not start ({e}) — rolled back"
+                    )));
+                }
+            },
             Err(e) => {
                 return Err(ErrorResponse::internal(format!(
                     "instance manager unavailable ({e}) — rknn3 decision companion installed but not started"
@@ -2378,6 +2375,11 @@ pub async fn status_handler(
         }
     };
 
+    let installed_decision_models: Vec<String> = installed_model_ids(&mdir)
+        .into_iter()
+        .filter(|id| is_installed_decision(&mdir, id))
+        .collect();
+
     // Downloading overrides running/stopped/not_configured. The lock is the
     // authoritative single-flight gate (per the task design decision); the
     // atomic covers the brief window between lock acquisition and the spawned
@@ -2393,6 +2395,7 @@ pub async fn status_handler(
             "server_state": "downloading",
             "companion": companion,
             "decision": decision_companion,
+            "installed_decision_models": installed_decision_models,
             "runtime": runtime,
             "downloaded_bytes": downloaded,
             "total_bytes": if total > 0 { json!(total) } else { serde_json::Value::Null },
@@ -2406,6 +2409,7 @@ pub async fn status_handler(
             "server_state": "not_configured",
             "companion": companion,
             "decision": decision_companion,
+            "installed_decision_models": installed_decision_models,
             "runtime": runtime,
             "downloaded_bytes": serde_json::Value::Null,
             "total_bytes": serde_json::Value::Null,
@@ -2464,6 +2468,7 @@ pub async fn status_handler(
         // pointer selects, so the picker can offer instant switches
         // (restart?model=<id>) instead of a re-download for downloaded ones.
         "installed_models": installed_model_ids(&mdir),
+        "installed_decision_models": installed_decision_models,
         "active_model": read_active_model(&mdir),
         // Registry display name for the installed model — the frontend used
         // to guess it from a hardcoded id→name map that drifted from the
@@ -3342,8 +3347,16 @@ async fn run_builtin_download(
             // 1.5 GB re-download; observed 2026-10-15 lfm↔minicpm).
             // The pointer is a MAIN-model concept — a companion download
             // must never move it.
+            let prev_decision = (companion_role.as_deref() == Some("decision"))
+                .then(|| read_active_decision(&mdir))
+                .flatten();
             if !companion {
                 write_active_model(&mdir, model_id);
+            } else if companion_role.as_deref() == Some("decision") {
+                // Persist active decision pointer even when the engine is
+                // deliberately stopped so any prior `__none__` sentinel is
+                // cleared and a subsequent Start brings up the fresh model.
+                write_active_decision(&mdir, model_id);
             }
 
             // Hold ENGINE_CHANGE_LOCK across the port-stop + fresh-spawn bring-up so
@@ -3396,8 +3409,6 @@ async fn run_builtin_download(
                     "builtin llm: engine deliberately stopped — model kept on disk, not started");
             } else if let Ok(manager) = get_instance_manager() {
                 if companion_role.as_deref() == Some("decision") {
-                    let prev_decision = read_active_decision(&mdir);
-                    write_active_decision(&mdir, model_id);
                     if prev_decision.as_deref() != Some(model_id)
                         && health_check(cfg.decision_port).await
                     {
@@ -4564,15 +4575,7 @@ async fn stop_single_port(port: u16) {
 /// `decision_port` (so deleting it should stop the port, while deleting an
 /// inactive secondary decision model must leave the running companion alive).
 fn is_active_decision_model(mdir: &Path, model_id: &str) -> bool {
-    let active_decision_id = read_active_decision(mdir);
-    let decision_installed: Vec<String> = installed_model_ids(mdir)
-        .into_iter()
-        .filter(|id| is_installed_decision(mdir, id))
-        .collect();
-    active_decision_id.as_deref() == Some(model_id)
-        || (active_decision_id.is_none()
-            && installed_decision_companion(mdir).is_some_and(|m| m.manifest.id == model_id))
-        || (decision_installed.len() <= 1 && decision_installed.iter().any(|id| id == model_id))
+    installed_decision_companion(mdir).is_some_and(|m| m.manifest.id == model_id)
 }
 
 /// Stop all managed llama/rkllm child processes, signal any remaining listeners
@@ -4748,13 +4751,32 @@ pub async fn delete_model_handler(
             stop_single_port(cfg.decision_port).await;
         }
         if let Ok(manager) = get_instance_manager() {
-            let id = decision_instance_id(&model_id);
-            if manager.get_instance(&id).is_some()
-                && let Err(e) = manager.force_remove_instance(&id).await
-            {
-                return Err(ErrorResponse::internal(format!(
-                    "Failed to remove decision companion instance: {e}"
-                )));
+            if is_active_dec {
+                // Prune every builtin-decision-* instance (not just `model_id`) so
+                // previously stopped/switched legacy decision entries cannot linger
+                // in LlmBackendInstanceManager after the active companion is deleted.
+                let stale_ids: Vec<String> = manager
+                    .list_instances()
+                    .into_iter()
+                    .filter(|i| is_decision_instance_id(&i.id))
+                    .map(|i| i.id)
+                    .collect();
+                for stale_id in stale_ids {
+                    if let Err(e) = manager.force_remove_instance(&stale_id).await {
+                        return Err(ErrorResponse::internal(format!(
+                            "Failed to remove decision companion instance '{stale_id}': {e}"
+                        )));
+                    }
+                }
+            } else {
+                let id = decision_instance_id(&model_id);
+                if manager.get_instance(&id).is_some()
+                    && let Err(e) = manager.force_remove_instance(&id).await
+                {
+                    return Err(ErrorResponse::internal(format!(
+                        "Failed to remove decision companion instance: {e}"
+                    )));
+                }
             }
         }
         let model_dir = mdir.join(&model_id);
@@ -5230,6 +5252,9 @@ pub async fn restart_handler(
             Err(skip) => {
                 if requested_decision_model.is_some() {
                     restore_active_decision_pointer(&mdir_switch, &prev_active_decision);
+                    if prev_active_decision != ActiveDecisionPointer::Disabled {
+                        let _ = ensure_decision_companion(&state.data_dir, &cfg, &manager).await;
+                    }
                 }
                 return match skip {
                     CompanionSkip::NotInstalled => Err(ErrorResponse::not_found(
@@ -6809,6 +6834,29 @@ mod rknn3_tests {
             installed_decision_companion(&dir).map(|m| m.manifest.id),
             Some("dec-alpha".to_string())
         );
+
+        // Stale `.active-decision` pointing at a nonexistent model falls back to
+        // an installed decision model; `is_active_decision_model` must agree with
+        // that fallback so deleting the live fallback stops its port.
+        write_active_decision(&dir, "dec-missing");
+        let fallback_id = installed_decision_companion(&dir)
+            .expect("stale pointer falls back to remaining decision model")
+            .manifest
+            .id;
+        assert!(is_active_decision_model(&dir, &fallback_id));
+        let other_id = if fallback_id == "dec-alpha" {
+            "dec-beta"
+        } else {
+            "dec-alpha"
+        };
+        assert!(!is_active_decision_model(&dir, other_id));
+
+        // Even when only ONE decision model remains on disk, the `__none__`
+        // disable sentinel must keep `is_active_decision_model` false.
+        let _ = std::fs::remove_dir_all(dir.join("dec-beta"));
+        disable_active_decision(&dir);
+        assert!(installed_decision_companion(&dir).is_none());
+        assert!(!is_active_decision_model(&dir, "dec-alpha"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

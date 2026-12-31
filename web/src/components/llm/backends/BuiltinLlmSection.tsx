@@ -411,24 +411,37 @@ export function BuiltinLlmSection({
             </button>
           )}
 
-          {!isDownloading && !builtinStatus.decision && !externalDecisionInstance && isAdmin && (
-            <button
-              type="button"
-              disabled={!!builtinBusyAction}
-              title={t('plugins:llm.decisionCompanionSetupHint')}
-              onClick={onOpenWizardPicker}
-              className={CHIP_BUTTON_CLASS}
-            >
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
-              <span className="font-medium text-foreground">
-                {t('plugins:llm.decisionCompanionLabel')}
-              </span>
-              <span className="font-mono text-mini">
-                {t('plugins:llm.decisionCompanionNotInstalled')}
-              </span>
-              <Download className="h-3 w-3 shrink-0 opacity-65" />
-            </button>
-          )}
+          {!isDownloading && !builtinStatus.decision && !externalDecisionInstance && isAdmin && (() => {
+            const disabledCount = builtinStatus.installed_decision_models?.length ?? 0
+            return (
+              <button
+                type="button"
+                disabled={!!builtinBusyAction}
+                title={
+                  disabledCount > 0
+                    ? t('plugins:llm.decisionCompanionDisabledHint')
+                    : t('plugins:llm.decisionCompanionSetupHint')
+                }
+                onClick={onOpenWizardPicker}
+                className={CHIP_BUTTON_CLASS}
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
+                <span className="font-medium text-foreground">
+                  {t('plugins:llm.decisionCompanionLabel')}
+                </span>
+                <span className="font-mono text-mini">
+                  {disabledCount > 0
+                    ? t('plugins:llm.decisionCompanionDisabled', { count: disabledCount })
+                    : t('plugins:llm.decisionCompanionNotInstalled')}
+                </span>
+                {disabledCount > 0 ? (
+                  <Settings2 className="h-3 w-3 shrink-0 opacity-65" />
+                ) : (
+                  <Download className="h-3 w-3 shrink-0 opacity-65" />
+                )}
+              </button>
+            )
+          })()}
 
           {builtinStatus.runtime && (
             <button

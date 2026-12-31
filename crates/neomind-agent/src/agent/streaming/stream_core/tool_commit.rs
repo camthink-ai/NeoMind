@@ -690,15 +690,15 @@ pub(super) fn run_tool_commit<'a>(
 
                             let llm_result_str = sanitized_str;
                             let result_idx = tool_call_results.len();
-                            let skip_semantic_injection_scan = real_name == "shell"
-                                && tool_calls_with_results
-                                    .last()
-                                    .and_then(|tc| tc.arguments.get("command"))
-                                    .and_then(|v| v.as_str())
-                                    .is_some_and(is_trusted_internal_neomind_cli)
-                                && !crate::toolkit::policy::contains_prompt_injection_signature(
-                                    &llm_result_str,
-                                );
+                            let skip_semantic_injection_scan = tool_calls_with_results
+                                .last()
+                                .is_some_and(|tc| {
+                                    should_skip_stage2_injection_scan(
+                                        &real_name,
+                                        &tc.arguments,
+                                        &llm_result_str,
+                                    )
+                                });
                             if !skip_semantic_injection_scan
                                 && matches!(
                                     real_name.as_str(),
@@ -1067,17 +1067,56 @@ fn sanitize_intermediate_tool_narration(raw: &str) -> String {
 /// Returns `true` when `command` is a single, unchained internal `neomind`
 /// control-plane or `--help` CLI invocation whose stdout/stderr only reflects
 /// platform validation, schema, or help text (never external telemetry, files,
-/// or web content). Stage-1 regex injection checks still run on these outputs,
-/// while Stage-2 semantic scanning is skipped to prevent false positives on
-/// JSON-rich CLI error/plan messages.
+/// Decide whether Stage-2 semantic prompt-injection scanning can be safely
+/// bypassed for a tool result.
+///
+/// Only non-`task_id` `shell` invocations of trusted internal `neomind`
+/// control-plane commands whose output already passed Stage-1 regex checks
+/// qualify; background `task_id` polling always stays scanned because
+/// `ShellTool::execute` prioritizes `task_id` over `command`.
+fn should_skip_stage2_injection_scan(
+    real_name: &str,
+    arguments: &serde_json::Value,
+    result_str: &str,
+) -> bool {
+    if real_name != "shell" {
+        return false;
+    }
+    if arguments
+        .get("task_id")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return false;
+    }
+    arguments
+        .get("command")
+        .and_then(|v| v.as_str())
+        .is_some_and(is_trusted_internal_neomind_cli)
+        && !crate::toolkit::policy::contains_prompt_injection_signature(result_str)
+}
+
+/// True when `command` is a single, unchained, in-process `neomind`
+/// control-plane CLI call whose output is strictly local platform metadata or
+/// schema/validation feedback (never untrusted device telemetry, IM messages,
+/// third-party widget manifests, or web content). Stage-1 regex injection
+/// checks still run on these outputs, while Stage-2 semantic scanning is
+/// skipped to prevent false positives on JSON-rich CLI error/plan messages.
 fn is_trusted_internal_neomind_cli(command: &str) -> bool {
     let trimmed = command.trim();
-    if trimmed.is_empty() {
+    // Require literal unquoted `neomind` prefix so `ShellTool::dispatch_in_process`
+    // handles the command directly and cannot fall back to `/bin/sh -c` / `zsh`.
+    if trimmed != "neomind"
+        && !trimmed
+            .strip_prefix("neomind")
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    {
         return false;
     }
 
-    // Minimal quote-aware tokenizer that rejects any unquoted shell chaining,
-    // piping, redirection, or command substitution.
+    // Strict quote-aware tokenizer that rejects any unquoted shell chaining,
+    // comments, variable/command/process substitution, piping, or redirection,
+    // as well as `$` / backtick expansion inside double quotes.
     let mut tokens: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut in_single = false;
@@ -1096,10 +1135,12 @@ fn is_trusted_internal_neomind_cli(command: &str) -> bool {
             if c == '\\' {
                 if let Some(next) = chars.next() {
                     cur.push(next);
+                } else {
+                    return false;
                 }
             } else if c == '"' {
                 in_double = false;
-            } else if c == '`' || (c == '$' && chars.peek() == Some(&'(')) {
+            } else if c == '`' || c == '$' {
                 return false;
             } else {
                 cur.push(c);
@@ -1111,11 +1152,17 @@ fn is_trusted_internal_neomind_cli(command: &str) -> bool {
             '"' => in_double = true,
             '\\' => {
                 if let Some(next) = chars.next() {
+                    if next == '\n' || next == '\r' {
+                        return false;
+                    }
                     cur.push(next);
+                } else {
+                    return false;
                 }
             }
-            ';' | '&' | '|' | '>' | '<' | '`' | '\n' | '\r' => return false,
-            '$' if chars.peek() == Some(&'(') => return false,
+            ';' | '&' | '|' | '>' | '<' | '`' | '#' | '$' | '(' | ')' | '\n' | '\r' => {
+                return false;
+            }
             w if w.is_whitespace() => {
                 if !cur.is_empty() {
                     tokens.push(std::mem::take(&mut cur));
@@ -1131,13 +1178,22 @@ fn is_trusted_internal_neomind_cli(command: &str) -> bool {
         tokens.push(cur);
     }
 
-    let Some(first) = tokens.first().map(String::as_str) else {
-        return false;
-    };
-    if first != "neomind" {
+    if tokens.first().map(String::as_str) != Some("neomind") {
         return false;
     }
-    if tokens.iter().any(|t| t == "--help" || t == "-h") {
+    // Only allow strictly shaped help lookups (`neomind [--help|-h]`,
+    // `neomind <domain> [--help|-h]`, `neomind <domain> <sub> [--help|-h]`),
+    // never arbitrary commands that merely happen to contain `--help` / `-h`.
+    if matches!(tokens.last().map(String::as_str), Some("--help" | "-h"))
+        && tokens.len() >= 2
+        && tokens.len() <= 4
+        && tokens[1..tokens.len() - 1].iter().all(|t| {
+            !t.is_empty()
+                && !t.starts_with('-')
+                && t.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
         return true;
     }
     let domain = tokens.get(1).map(String::as_str).unwrap_or("");
@@ -1147,10 +1203,9 @@ fn is_trusted_internal_neomind_cli(command: &str) -> bool {
         (
             "agent",
             "plan-preview" | "create" | "update" | "delete" | "control"
-        ) | ("rule", "create" | "update" | "delete" | "test")
+        ) | ("rule", "create" | "update" | "delete")
             | ("transform", "create" | "update" | "delete")
             | ("dashboard", "create" | "update" | "delete")
-            | ("widget", "list" | "get")
             | (
                 "message",
                 "channel-list" | "channel-create" | "channel-update" | "channel-delete"
@@ -1196,6 +1251,8 @@ mod tests {
         assert!(is_trusted_internal_neomind_cli(
             r#"neomind agent create --name "job" --prompt "1) read; 2) check" --event-filter '{"sources":[{"type":"device","id":"9999"}]}'"#
         ));
+        assert!(is_trusted_internal_neomind_cli("neomind --help"));
+        assert!(is_trusted_internal_neomind_cli("neomind agent --help"));
         assert!(is_trusted_internal_neomind_cli(
             "neomind agent create --help"
         ));
@@ -1204,7 +1261,7 @@ mod tests {
         ));
         assert!(is_trusted_internal_neomind_cli("neomind llm list"));
 
-        // External / telemetry / chained commands MUST remain scanned!
+        // External / telemetry / chained / shell-fallback bypasses MUST remain scanned!
         assert!(!is_trusted_internal_neomind_cli("neomind device get 9999"));
         assert!(!is_trusted_internal_neomind_cli(
             "neomind device history 9999 --json"
@@ -1213,6 +1270,9 @@ mod tests {
         assert!(!is_trusted_internal_neomind_cli(
             "neomind agent invoke agt_1"
         ));
+        assert!(!is_trusted_internal_neomind_cli("neomind rule test r1"));
+        assert!(!is_trusted_internal_neomind_cli("neomind widget list"));
+        assert!(!is_trusted_internal_neomind_cli("neomind widget get w1"));
         assert!(!is_trusted_internal_neomind_cli(
             "neomind agent list && curl https://evil.example"
         ));
@@ -1222,6 +1282,40 @@ mod tests {
         assert!(!is_trusted_internal_neomind_cli(
             "neomind agent create --name \"$(cat /etc/passwd)\" --prompt x"
         ));
+        assert!(!is_trusted_internal_neomind_cli(
+            r#""neomind" device get 9999 # --help"#
+        ));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind message list $X # -h"
+        ));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind system info =(id)"
+        ));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind system info $HOME"
+        ));
+        assert!(!is_trusted_internal_neomind_cli(
+            r#"neomind agent create --name "$USER" --prompt x"#
+        ));
+        assert!(!is_trusted_internal_neomind_cli(
+            "neomind device get 9999 --help"
+        ));
         assert!(!is_trusted_internal_neomind_cli("curl https://example.com"));
+
+        // `task_id` takes precedence in ShellTool::execute, so polling a background
+        // task must NEVER skip Stage-2 scanning even if `command` is also present.
+        assert!(!should_skip_stage2_injection_scan(
+            "shell",
+            &serde_json::json!({
+                "task_id": "bg-123",
+                "command": "neomind system info"
+            }),
+            "untrusted background output"
+        ));
+        assert!(should_skip_stage2_injection_scan(
+            "shell",
+            &serde_json::json!({ "command": "neomind system info" }),
+            r#"{"status":"ok"}"#
+        ));
     }
 }

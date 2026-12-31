@@ -1999,21 +1999,33 @@ async fn maybe_autoselect_vlm_backend(
     None
 }
 
-/// When an event-triggered draft names concrete `device`/`extension`/`ai`
-/// sources in `trigger.filter` (`sources`/`any`/`all` or flat `device_id`) but
-/// leaves `input.requirements` empty, auto-populate matching input requirements
-/// so event-driven agents actually receive the triggering device's data/images.
-fn populate_missing_event_inputs(draft: &mut AgentSpecDraft) {
+/// Derive concrete `device`/`extension`/`ai` `InputRequirement`s from an event
+/// trigger's `filter` (object or stringified JSON object with `sources`/`any`/
+/// `all` or flat `device_id`).
+fn derive_event_input_requirements(
+    trigger: &neomind_ai_agent::model::TriggerSpec,
+) -> Vec<neomind_ai_agent::model::InputRequirement> {
     use neomind_ai_agent::model::{
         FreshnessPolicy, InputModality, InputRequirement, InputSourceRef, MissingPolicy,
         TriggerSpec,
     };
-    if !draft.input.requirements.is_empty() {
-        return;
-    }
-    let TriggerSpec::Event { filter } = &draft.trigger else {
-        return;
+    let TriggerSpec::Event { filter } = trigger else {
+        return Vec::new();
     };
+    let owned_obj;
+    let obj = match filter {
+        Value::Object(map) => map,
+        Value::String(raw) => match serde_json::from_str::<Value>(raw.trim()) {
+            Ok(Value::Object(map)) => {
+                owned_obj = map;
+                &owned_obj
+            }
+            _ => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+
+    let mut requirements = Vec::new();
     let mut seen_keys = std::collections::HashSet::new();
     let mut seen_sources = std::collections::HashSet::new();
 
@@ -2083,7 +2095,7 @@ fn populate_missing_event_inputs(draft: &mut AgentSpecDraft) {
             key = format!("{base_key}_{suffix}");
             suffix += 1;
         }
-        draft.input.requirements.push(InputRequirement {
+        requirements.push(InputRequirement {
             key,
             source,
             operation,
@@ -2096,35 +2108,68 @@ fn populate_missing_event_inputs(draft: &mut AgentSpecDraft) {
         });
     };
 
-    if let Some(obj) = filter.as_object() {
-        if let Some(dev_id) = obj.get("device_id").and_then(|v| v.as_str()) {
-            let field = obj.get("field").and_then(|v| v.as_str());
-            push_source("device", dev_id, field);
-        }
-        for key in ["sources", "any", "all"] {
-            if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
-                for entry in arr {
-                    let Some(eobj) = entry.as_object() else {
-                        continue;
-                    };
-                    let stype = eobj
-                        .get("type")
-                        .or_else(|| eobj.get("source_type"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("device");
-                    let id = eobj
-                        .get("id")
-                        .or_else(|| eobj.get("device_id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let field = eobj
-                        .get("field")
-                        .or_else(|| eobj.get("metric"))
-                        .and_then(|v| v.as_str());
-                    push_source(stype, id, field);
-                }
+    if let Some(dev_id) = obj.get("device_id").and_then(|v| v.as_str()) {
+        let field = obj.get("field").and_then(|v| v.as_str());
+        push_source("device", dev_id, field);
+    }
+    for key in ["sources", "any", "all"] {
+        if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+            for entry in arr {
+                let Some(eobj) = entry.as_object() else {
+                    continue;
+                };
+                let stype = eobj
+                    .get("type")
+                    .or_else(|| eobj.get("source_type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("device");
+                let id = eobj
+                    .get("id")
+                    .or_else(|| eobj.get("device_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let field = eobj
+                    .get("field")
+                    .or_else(|| eobj.get("metric"))
+                    .and_then(|v| v.as_str());
+                push_source(stype, id, field);
             }
         }
+    }
+
+    requirements
+}
+
+/// When an event-triggered draft names concrete `device`/`extension`/`ai`
+/// sources in `trigger.filter` (`sources`/`any`/`all` or flat `device_id`) but
+/// leaves `input.requirements` empty, auto-populate matching input requirements
+/// so event-driven agents actually receive the triggering device's data/images.
+fn populate_missing_event_inputs(draft: &mut AgentSpecDraft) {
+    if !draft.input.requirements.is_empty() {
+        return;
+    }
+    draft.input.requirements = derive_event_input_requirements(&draft.trigger);
+}
+
+/// Same auto-derivation for `PUT /api/agents/{id}` when updating an agent's
+/// trigger to an event filter while effective `input.requirements` is empty
+/// (never clobbering existing non-empty inputs).
+fn populate_missing_event_inputs_for_patch(patch: &mut AgentSpecPatch, existing_has_inputs: bool) {
+    let Some(trigger) = patch.trigger.as_ref() else {
+        return;
+    };
+    let effective_empty = match patch.input.as_ref() {
+        Some(inp) => inp.requirements.is_empty(),
+        None => !existing_has_inputs,
+    };
+    if !effective_empty {
+        return;
+    }
+    let derived = derive_event_input_requirements(trigger);
+    if !derived.is_empty() {
+        patch.input = Some(neomind_ai_agent::model::InputContract {
+            requirements: derived,
+        });
     }
 }
 
@@ -2175,9 +2220,16 @@ pub async fn create_agent(
 pub async fn update_agent(
     State(state): State<ServerState>,
     Path(id): Path<String>,
-    Json(patch): Json<AgentSpecPatch>,
+    Json(mut patch): Json<AgentSpecPatch>,
 ) -> HandlerResult<AgentSpecResponse> {
     let rt = state.require_clean_slate().await?;
+    if patch.trigger.is_some() {
+        let existing_has_inputs = rt
+            .get(&id)
+            .map(|(spec, _)| !spec.input.requirements.is_empty())
+            .unwrap_or(false);
+        populate_missing_event_inputs_for_patch(&mut patch, existing_has_inputs);
+    }
     let (agent, effective_plan) = rt.update(&id, patch).map_err(map_agent_error)?;
     let (channel_readiness, warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
     ok(AgentSpecResponse {
@@ -4145,5 +4197,30 @@ mod tests {
         let prev_len = draft.input.requirements.len();
         populate_missing_event_inputs(&mut draft);
         assert_eq!(draft.input.requirements.len(), prev_len);
+
+        // Stringified JSON event filters also auto-derive inputs, and update
+        // patches derive inputs when existing requirements are empty while
+        // preserving non-empty existing bindings.
+        let mut patch = AgentSpecPatch {
+            trigger: Some(TriggerSpec::Event {
+                filter: json!(r#"{"sources":[{"type":"device","id":"cam-99"}]}"#),
+            }),
+            ..Default::default()
+        };
+        populate_missing_event_inputs_for_patch(&mut patch, false);
+        assert_eq!(patch.input.as_ref().map(|i| i.requirements.len()), Some(1));
+        assert!(matches!(
+            &patch.input.as_ref().unwrap().requirements[0].source,
+            InputSourceRef::WholeDevice { device_id } if device_id == "cam-99"
+        ));
+
+        let mut keep_existing = AgentSpecPatch {
+            trigger: Some(TriggerSpec::Event {
+                filter: json!({"sources": [{"type": "device", "id": "cam-99"}]}),
+            }),
+            ..Default::default()
+        };
+        populate_missing_event_inputs_for_patch(&mut keep_existing, true);
+        assert!(keep_existing.input.is_none());
     }
 }

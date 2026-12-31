@@ -101,6 +101,7 @@ export function ProviderCardsGrid({
         builtinStatus &&
         !builtinStatus.installed &&
         !builtinStatus.decision &&
+        !(builtinStatus.installed_decision_models?.length) &&
         builtinStatus.server_state !== 'downloading' && (
           <div className="mb-4 rounded-xl border border-border bg-card">
             <div className="p-4">

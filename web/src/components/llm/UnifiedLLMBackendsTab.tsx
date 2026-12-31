@@ -108,10 +108,13 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
       )
     }
 
+    const hasInstalledDecisionOnDisk =
+      (state.builtinStatus?.installed_decision_models?.length ?? 0) > 0
     const isFirstRunIdle =
       state.builtinStatus != null &&
       !state.builtinStatus.installed &&
       !state.builtinStatus.decision &&
+      !hasInstalledDecisionOnDisk &&
       !externalDecisionInstance &&
       state.instances.length === 0 &&
       state.builtinStatus.server_state !== 'downloading'

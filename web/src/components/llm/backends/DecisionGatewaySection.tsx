@@ -44,23 +44,36 @@ export function DecisionGatewaySection({
   const requestSeqRef = useRef(0)
 
   useEffect(() => {
-    const seq = ++requestSeqRef.current
-    setBusy(false)
-    if (typeof api.getSystemOneStats !== 'function') return
-    api
-      .getSystemOneStats()
-      .then((res) => {
-        if (requestSeqRef.current !== seq) return
-        setStats(res)
-        setPillarDrafts(buildPillarDrafts(res.pillars_config))
-        setError(null)
-      })
-      .catch((e) => {
-        if (requestSeqRef.current !== seq) return
-        if (!isNotFoundError(e)) {
-          setError(e instanceof Error ? e.message : String(e))
-        }
-      })
+    const fetchStats = () => {
+      const seq = ++requestSeqRef.current
+      setBusy(false)
+      if (typeof api.getSystemOneStats !== 'function') return
+      api
+        .getSystemOneStats()
+        .then((res) => {
+          if (requestSeqRef.current !== seq) return
+          setStats(res)
+          setPillarDrafts(buildPillarDrafts(res.pillars_config))
+          setError(null)
+        })
+        .catch((e) => {
+          if (requestSeqRef.current !== seq) return
+          if (!isNotFoundError(e)) {
+            setError(e instanceof Error ? e.message : String(e))
+          }
+        })
+    }
+    fetchStats()
+    const onFocus = () => fetchStats()
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') fetchStats()
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [refreshKey])
 
   if (!stats) {
@@ -80,12 +93,14 @@ export function DecisionGatewaySection({
   // keep an apparently "enabled" panel visible after the decision model is deleted.
   // Manual Bypass All / Detach still report `stats.runtime.configured === true`
   // via `peek_configured_decision_runtime()`.
-  const shouldShow = hasDecisionBackend || Boolean(stats.runtime?.configured)
+  const runtimeConfigured = Boolean(stats.runtime?.configured)
+  const shouldShow = hasDecisionBackend || runtimeConfigured
   if (!shouldShow) return null
 
-  const canUpdatePolicy = isAdmin && typeof api.updateSystemOnePolicy === 'function'
-  const globalEnabled = stats.gateway?.global_enabled !== false
-  const globalDisabled = stats.gateway?.global_enabled === false
+  const canUpdatePolicy =
+    isAdmin && runtimeConfigured && typeof api.updateSystemOnePolicy === 'function'
+  const globalEnabled = runtimeConfigured && stats.gateway?.global_enabled !== false
+  const globalDisabled = !runtimeConfigured || stats.gateway?.global_enabled === false
   const digestPendingCount =
     stats.digest_pending_count ?? stats.gateway?.digest_pending_count ?? 0
 
@@ -196,7 +211,7 @@ export function DecisionGatewaySection({
             ms: Math.round(stats.telemetry.avg_latency_ms || 0),
           })}
         >
-          {stats.gateway ? (
+          {stats.gateway && runtimeConfigured ? (
             <Switch
               data-testid="decision-gateway-global-switch"
               aria-label={t('plugins:llm.decisionGatewayGlobalLabel')}
@@ -208,7 +223,7 @@ export function DecisionGatewaySection({
             />
           ) : (
             <Badge variant="outline" className="font-mono text-mini font-normal">
-              {stats.runtime?.configured
+              {runtimeConfigured
                 ? t('plugins:llm.decisionCompanionStatusRunning')
                 : t('plugins:llm.decisionCompanionNotInstalled')}
             </Badge>

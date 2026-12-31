@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from '@/hooks/use-toast'
+import { useStore } from '@/store'
 import { fetchCache } from '@/lib/utils/async'
 import { api } from '@/lib/api'
 import { useEvents } from '@/hooks/useEvents'
@@ -61,7 +63,7 @@ export function useBuiltinWizardState({
   const downloadFailedRef = useRef(false)
   const wsProgressAtRef = useRef(0)
   const completedAtRef = useRef(0)
-  const browsingPickerRef = useRef(false)
+  const browsingPickerRef = useRef(open && startInPicker)
   const queuedCompanionIdRef = useRef<string | null>(null)
   const downloadingModelIdRef = useRef<string | null>(null)
   const launchingDownloadRef = useRef(false)
@@ -408,13 +410,20 @@ export function useBuiltinWizardState({
   }
 
   const deleteCompanionModel = async (modelId: string) => {
+    setErrorMsg(null)
     try {
       await api.deleteBuiltinLlmModel(modelId)
-      setStatus(await api.getBuiltinLlmStatus())
-      const r = await api.getBuiltinModels()
+      fetchCache.invalidate('llmBackends')
+      const [s, r] = await Promise.all([api.getBuiltinLlmStatus(), api.getBuiltinModels()])
+      setStatus(s)
       setModels(r.models)
-    } catch {
-      // Ignore errors from delete retry.
+      setCatalogFallback(r.catalog_fallback === true)
+      onActivatedRef.current?.()
+      void useStore.getState().loadBackends?.()
+    } catch (error) {
+      const msg = extractErrorMessage(error)
+      setErrorMsg(msg)
+      toast({ title: msg, variant: 'destructive' })
     }
   }
 

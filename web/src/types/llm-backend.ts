@@ -216,6 +216,8 @@ export interface BuiltinLlmStatus {
    * switches) and the one the active-model pointer selects. Switching a
    * downloaded model is instant (restart?model=<id>) — never a re-download. */
   installed_models?: string[]
+  /** Installed decision companion model ids on disk (even when currently disabled). */
+  installed_decision_models?: string[]
   active_model?: string | null
   /** KV cache quantization of the current spawn. */
   kv_cache?: 'q8_0' | 'f16'

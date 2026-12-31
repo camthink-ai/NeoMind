@@ -27,7 +27,10 @@ _QUERY_PARAM_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
     "agent_exists": {"required_any": _ID_OR_NAME, "allowed": _ID_OR_NAME},
     "transform_exists": {"required_any": _ID_OR_NAME, "allowed": _ID_OR_NAME},
     "dashboard_exists": {"required_any": _ID_OR_NAME, "allowed": _ID_OR_NAME},
-    "extension_installed": {"required_any": _ID_OR_NAME, "allowed": _ID_OR_NAME},
+    "extension_installed": {
+        "required_any": _ID_OR_NAME | frozenset({"name_contains"}),
+        "allowed": _ID_OR_NAME | frozenset({"name_contains"}),
+    },
     "connector_exists": {"required_any": _ID_OR_NAME, "allowed": _ID_OR_NAME},
     "widget_exists": {"required_any": _ID_OR_NAME, "allowed": _ID_OR_NAME},
     "llm_backend_exists": {"required_any": _ID_OR_NAME, "allowed": _ID_OR_NAME},

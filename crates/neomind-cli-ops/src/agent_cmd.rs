@@ -1029,33 +1029,46 @@ fn derive_inputs_from_event_filter(filter: &serde_json::Value) -> Vec<serde_json
         }
     };
 
-    if let Some(obj) = filter.as_object() {
-        if let Some(dev_id) = obj.get("device_id").and_then(|v| v.as_str()) {
-            let field = obj.get("field").and_then(|v| v.as_str());
-            push_source("device", dev_id, field);
-        }
-        for key in ["sources", "any", "all"] {
-            if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
-                for entry in arr {
-                    let Some(eobj) = entry.as_object() else {
-                        continue;
-                    };
-                    let stype = eobj
-                        .get("type")
-                        .or_else(|| eobj.get("source_type"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("device");
-                    let id = eobj
-                        .get("id")
-                        .or_else(|| eobj.get("device_id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let field = eobj
-                        .get("field")
-                        .or_else(|| eobj.get("metric"))
-                        .and_then(|v| v.as_str());
-                    push_source(stype, id, field);
+    let owned_obj;
+    let obj = match filter {
+        serde_json::Value::Object(map) => map,
+        serde_json::Value::String(raw) => {
+            match serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                Ok(serde_json::Value::Object(map)) => {
+                    owned_obj = map;
+                    &owned_obj
                 }
+                _ => return requirements,
+            }
+        }
+        _ => return requirements,
+    };
+
+    if let Some(dev_id) = obj.get("device_id").and_then(|v| v.as_str()) {
+        let field = obj.get("field").and_then(|v| v.as_str());
+        push_source("device", dev_id, field);
+    }
+    for key in ["sources", "any", "all"] {
+        if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+            for entry in arr {
+                let Some(eobj) = entry.as_object() else {
+                    continue;
+                };
+                let stype = eobj
+                    .get("type")
+                    .or_else(|| eobj.get("source_type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("device");
+                let id = eobj
+                    .get("id")
+                    .or_else(|| eobj.get("device_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let field = eobj
+                    .get("field")
+                    .or_else(|| eobj.get("metric"))
+                    .and_then(|v| v.as_str());
+                push_source(stype, id, field);
             }
         }
     }
@@ -1241,16 +1254,26 @@ pub async fn create_agent(
         }
         "manual" => json!({ "kind": "manual" }),
         _ => {
-            // event (default) — also accept JSON passed via --schedule-config when
-            // --event-filter is omitted (common small-model flag confusion).
-            let raw_filter = event_filter.or_else(|| {
-                schedule_config
-                    .map(str::trim)
-                    .filter(|s| s.starts_with('{'))
-            });
-            let filter = if let Some(ef) = raw_filter {
+            // event (default) — also accept a JSON object passed via
+            // --schedule-config when --event-filter is omitted (common
+            // small-model flag confusion). Reject non-object/invalid
+            // --schedule-config explicitly rather than silently dropping it.
+            let filter = if let Some(ef) = event_filter {
                 crate::json_arg::parse_json_arg(ef)
                     .map_err(|e| anyhow::anyhow!("--event-filter is not valid JSON: {}", e))?
+            } else if let Some(sc) = schedule_config.map(str::trim).filter(|s| !s.is_empty()) {
+                let parsed = crate::json_arg::parse_json_arg(sc).map_err(|e| {
+                    anyhow::anyhow!(
+                        "--schedule-config is not valid event filter JSON (for --schedule-type event, pass a JSON object via --event-filter): {}",
+                        e
+                    )
+                })?;
+                if !parsed.is_object() {
+                    anyhow::bail!(
+                        "--schedule-config for --schedule-type event must be a JSON object (e.g. '{{\"sources\":[{{\"type\":\"device\",\"id\":\"...\"}}]}}'); prefer --event-filter"
+                    );
+                }
+                parsed
             } else {
                 json!({})
             };
@@ -1283,13 +1306,16 @@ pub async fn create_agent(
         .is_some_and(|arr| !arr.is_empty());
 
     // When the caller omits --execution-mode but provides both bound inputs and
-    // --output-schema (without explicit tool flags), infer `structured` so schema
-    // outputs publish automatically and small/vision models avoid tool loops.
+    // --output-schema (without explicit tool enablement), infer `structured` so
+    // schema outputs publish automatically and small/vision models avoid tool loops.
     let exec_mode = execution_mode.unwrap_or_else(|| {
+        let tool_policy_allows_structured = tool_policy
+            .map(str::trim)
+            .is_none_or(|p| p.eq_ignore_ascii_case("disabled"));
         if output_schema.is_some()
             && has_resources
             && allowed_tools.is_none()
-            && tool_policy.is_none()
+            && tool_policy_allows_structured
         {
             "structured"
         } else {
@@ -2121,12 +2147,20 @@ pub async fn update_agent(
             }
             "event" => {
                 if event_filter.is_none()
-                    && let Some(config) = schedule_config
-                        .map(str::trim)
-                        .filter(|s| s.starts_with('{'))
+                    && let Some(config) = schedule_config.map(str::trim).filter(|s| !s.is_empty())
                 {
-                    schedule["event_filter"] = crate::json_arg::parse_json_arg(config)
-                        .map_err(|e| anyhow::anyhow!("--event-filter is not valid JSON: {}", e))?;
+                    let parsed = crate::json_arg::parse_json_arg(config).map_err(|e| {
+                        anyhow::anyhow!(
+                            "--schedule-config is not valid event filter JSON (for --schedule-type event, pass a JSON object via --event-filter): {}",
+                            e
+                        )
+                    })?;
+                    if !parsed.is_object() {
+                        anyhow::bail!(
+                            "--schedule-config for --schedule-type event must be a JSON object (e.g. '{{\"sources\":[{{\"type\":\"device\",\"id\":\"...\"}}]}}'); prefer --event-filter"
+                        );
+                    }
+                    schedule["event_filter"] = parsed;
                 }
             }
             _ => {}
@@ -2293,12 +2327,20 @@ pub async fn update_agent(
         s.get("schedule_type").and_then(|v| v.as_str()) == Some("cron")
             && s.get("timezone").is_none()
     });
+    let event_missing_explicit_inputs = body.get("schedule").is_some_and(|s| {
+        s.get("schedule_type").and_then(|v| v.as_str()) == Some("event")
+            && s.get("event_filter").is_some()
+    }) && body.get("input").is_none()
+        && body.get("device_ids").is_none()
+        && body.get("metrics").is_none()
+        && body.get("resources").is_none();
     let needs_existing_for_merge = (body.get("system_prompt").is_some()
         && body.get("user_prompt").is_none())
         || cron_missing_tz
+        || event_missing_explicit_inputs
         || (body.get("output").is_some() && body.get("execution_mode").is_none())
         || (body.get("execution_mode").is_some() && body.get("output").is_none())
-        || (execution_mode == Some("structured")
+        || (matches!(execution_mode, Some("structured" | "focused"))
             && body.get("tool_policy").is_none()
             && body.get("tool_config").is_none()
             && notify.is_none());
@@ -2369,7 +2411,7 @@ pub async fn update_agent(
                     patch["tool_policy"] = json!("unrestricted");
                 }
             }
-        } else if execution_mode == Some("structured") {
+        } else if matches!(execution_mode, Some("structured" | "focused")) {
             let existing_on_alert = notify.is_none()
                 && existing_agent_snapshot
                     .as_ref()
@@ -2434,6 +2476,20 @@ pub async fn update_agent(
             }),
         };
         patch["trigger"] = trigger;
+        if patch.get("input").is_none() && st == "event" {
+            let existing_has_inputs = existing_agent_snapshot
+                .as_ref()
+                .and_then(|a| a.get("input"))
+                .and_then(|i| i.get("requirements"))
+                .and_then(|r| r.as_array())
+                .is_some_and(|arr| !arr.is_empty());
+            if !existing_has_inputs {
+                let derived = derive_inputs_from_event_filter(&patch["trigger"]["filter"]);
+                if !derived.is_empty() {
+                    patch["input"] = json!({ "requirements": derived });
+                }
+            }
+        }
     }
     if let Some(mut out_obj) = body.get("output").cloned() {
         let publish = explicit_publish_from_schema.unwrap_or_else(|| {

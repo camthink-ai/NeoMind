@@ -312,4 +312,49 @@ describe('AgentEditor unified BuilderShell UX', () => {
     expect(screen.getByDisplayValue('result')).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'editorV2.output.publish' })).toBeChecked()
   })
+
+  it('hides pending_confirmation toggle normally and renders one-click unblock banner for legacy agents', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const normalAgent = {
+      id: 'norm-notify-1',
+      name: 'Normal Notify Agent',
+      user_prompt: 'Monitor sensor',
+      trigger: { kind: 'manual' },
+      tool_policy: 'disabled',
+      input: { requirements: [] },
+      output: { fields: [], publish: false },
+      notify: {
+        channels: [],
+        on_complete: false,
+        on_alert: true,
+        on_failure: true,
+        pending_confirmation: false,
+      },
+    } as unknown as AgentSpec
+
+    const { unmount } = render(
+      <AgentEditor open agent={normalAgent} onOpenChange={vi.fn()} onSave={onSave} />,
+    )
+    expect(screen.queryByText('editorV2.notify.pendingConfirmation')).toBeNull()
+    unmount()
+
+    const legacyPendingAgent = {
+      ...normalAgent,
+      id: 'legacy-pending-1',
+      notify: { ...normalAgent.notify, pending_confirmation: true },
+    } as unknown as AgentSpec
+
+    render(
+      <AgentEditor open agent={legacyPendingAgent} onOpenChange={vi.fn()} onSave={onSave} />,
+    )
+    expect(screen.getByText('editorV2.notify.pendingConfirmation')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    expect(screen.queryByText('editorV2.notify.pendingConfirmation')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('agent-editor-save'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    const saved = onSave.mock.calls[0][0] as { notify?: { pending_confirmation?: boolean } }
+    expect(saved.notify?.pending_confirmation).toBe(false)
+  })
 })
