@@ -64,6 +64,37 @@ describe('CJK Markdown normalization and remark plugins', () => {
       )
     })
 
+    it('trims synthetic bracketed autolinks, quoted autolinks, non-URL separators, and JP/KR prose while keeping balanced query brackets intact', () => {
+      const { container } = renderMarkdown(
+        [
+          '参考 [http://192.168.31.25:9375/webhook]）',
+          '输入 "http://192.168.31.25:9375/webhook"）',
+          '地址 http://192.168.31.25:9375/api·查看 与 http://localhost:9375→控制台',
+          '詳細 https://example.com/docsです。 참고 https://example.com/docs입니다.',
+          '参数（https://example.com/api?filter[0]=1）',
+        ].join('\n\n')
+      )
+      const links = Array.from(container.querySelectorAll('a'))
+      expect(links.map((a) => a.getAttribute('href'))).toEqual([
+        'http://192.168.31.25:9375/webhook',
+        'http://192.168.31.25:9375/webhook',
+        'http://192.168.31.25:9375/api',
+        'http://localhost:9375',
+        'https://example.com/docs',
+        'https://example.com/docs',
+        'https://example.com/api?filter%5B0%5D=1',
+      ])
+      expect(links[6]?.textContent).toBe('https://example.com/api?filter[0]=1')
+    })
+
+    it('unwraps truncated invalid bare domains (www.测试.com, www.foo.测试, http://中文) back to plain text', () => {
+      const { container } = renderMarkdown(
+        '访问 www.测试.com 和 www.foo.测试 以及 http://中文'
+      )
+      expect(container.querySelectorAll('a')).toHaveLength(0)
+      expect(container.textContent).toBe('访问 www.测试.com 和 www.foo.测试 以及 http://中文')
+    })
+
     it('never modifies explicit Markdown links or angle-bracket autolinks with CJK paths', () => {
       const { container } = renderMarkdown(
         '显式 [文档（中文）](https://zh.wikipedia.org/wiki/传感器) 与尖括号 <https://zh.wikipedia.org/wiki/温度>'
@@ -146,6 +177,11 @@ describe('CJK Markdown normalization and remark plugins', () => {
           strongs: ['注意：'],
           expectedText: '注意：查看文档',
         },
+        {
+          md: '**接続状態：**オンラインです 和 **연결 상태:**정상입니다',
+          strongs: ['接続状態：', '연결 상태:'],
+          expectedText: '接続状態：オンラインです 和 연결 상태:정상입니다',
+        },
       ]
 
       for (const tc of cases) {
@@ -196,6 +232,32 @@ describe('CJK Markdown normalization and remark plugins', () => {
         'http://192.168.31.25:9375/webhook/'
       )
       expect(bareRes.container.innerHTML).not.toContain('\uFDD0')
+    })
+
+    it('strips sentinels from image alt text and reference link titles without leaking into HTML attributes', () => {
+      const imgRes = renderMarkdown(
+        '![**传输连接：**仅 1 台](https://example.com/a.png)'
+      )
+      const img = imgRes.container.querySelector('img')
+      expect(img?.getAttribute('alt')).toBe('传输连接：仅 1 台')
+      expect(imgRes.container.innerHTML).not.toContain('\uFDD0')
+
+      const refRes = renderMarkdown(
+        '[doc][1]\n\n[1]: https://example.com "**传输连接：**仅 1 台"'
+      )
+      const link = refRes.container.querySelector('a')
+      expect(link?.getAttribute('title')).toBe('**传输连接：**仅 1 台')
+      expect(refRes.container.innerHTML).not.toContain('\uFDD0')
+    })
+
+    it('closes unclosed fenced code blocks automatically when their enclosing blockquote ends', () => {
+      const md = '> ```\n> **inside quote**\n\n**传输连接：**仅 1 台'
+      const { container } = renderMarkdown(md)
+      expect(container.querySelector('blockquote pre code')?.textContent?.trim()).toBe(
+        '**inside quote**'
+      )
+      expect(container.querySelector('p strong')?.textContent).toBe('传输连接：')
+      expect(container.innerHTML).not.toContain('\uFDD0')
     })
 
     it('renders CJK bold inside GFM table cells', () => {
@@ -253,10 +315,23 @@ describe('CJK Markdown normalization and remark plugins', () => {
       const { container } = render(<ConclusionContent content={md} />)
       expect(container.querySelector('strong')?.textContent).toBe('状态：')
       expect(container.querySelector('del')).toBeNull()
-      expect(container.querySelector('a')?.getAttribute('href')).toBe(
+      const link = container.querySelector('a')
+      expect(link?.getAttribute('href')).toBe(
         'http://192.168.31.25:9375/api/devices/sim/webhook'
       )
+      expect(link?.getAttribute('target')).toBe('_blank')
+      expect(link?.getAttribute('rel')).toBe('noopener noreferrer')
       expect(container.querySelectorAll('table tbody tr')).toHaveLength(1)
+    })
+
+    it('keeps in-document # anchors in the same window while opening external links in a new tab', () => {
+      const { container } = render(
+        <ConclusionContent content={'[跳到标题](#sec) 与 [外链](https://example.com)'} />
+      )
+      const links = Array.from(container.querySelectorAll('a'))
+      expect(links[0]?.getAttribute('target')).toBeNull()
+      expect(links[1]?.getAttribute('target')).toBe('_blank')
+      expect(links[1]?.getAttribute('rel')).toBe('noopener noreferrer')
     })
   })
 })

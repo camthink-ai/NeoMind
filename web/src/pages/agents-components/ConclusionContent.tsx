@@ -9,10 +9,10 @@
  */
 
 import ReactMarkdown from 'react-markdown'
-import type { Components } from 'react-markdown'
 import { cn } from '@/lib/utils'
 import { resolveImageSrc } from '@/lib/imageUtils'
 import { SHARED_REMARK_PLUGINS, normalizeCjkMarkdown } from '@/lib/markdown'
+import { withSafeMarkdownLinks } from '@/components/shared/markdownComponents'
 
 interface ConclusionContentProps {
   content: string
@@ -41,12 +41,12 @@ function asFieldEntries(content: string): Array<[string, string]> | null {
 // Same img rewrite as MarkdownMessage: agent conclusions embed backend image
 // URLs as relative /api/images/... paths, which need the server origin
 // prepended outside the same-origin web build (Tauri, split-origin deploys).
-const MARKDOWN_COMPONENTS: Components = {
+const MARKDOWN_COMPONENTS = withSafeMarkdownLinks({
   img: ({ node: _node, src, alt, ...props }) => {
     const resolved = typeof src === 'string' ? resolveImageSrc(src) : null
     return <img src={resolved ?? (src as string)} alt={alt ?? ''} {...(props as React.ComponentProps<'img'>)} />
   },
-}
+})
 
 export function ConclusionContent({ content, className }: ConclusionContentProps) {
   const fields = asFieldEntries(content)
