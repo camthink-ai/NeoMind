@@ -1767,6 +1767,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn policy_snapshot_restore_roundtrip_and_sanitizes() {
         static POLICY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());

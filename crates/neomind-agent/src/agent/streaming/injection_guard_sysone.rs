@@ -935,6 +935,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn injection_guard_calibrates_threshold_per_model_family() {
         use neomind_core::decision::{
             PolicyRegistrySnapshot, restore_global_policy, snapshot_global_policy,

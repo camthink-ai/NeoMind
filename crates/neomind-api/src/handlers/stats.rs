@@ -1351,6 +1351,7 @@ mod s1_3_system_stats_tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn systemone_policy_persists_and_enforces_admin_rbac() {
         use axum::body::Body;
         use axum::http::{Method, Request, StatusCode};

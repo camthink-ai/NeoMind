@@ -819,6 +819,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn zero_hit_rescue_shadow_and_fail_open() {
         let ep = spawn_mock_server(
             200,

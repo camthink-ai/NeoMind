@@ -1830,8 +1830,15 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn peek_override_ignores_policy_gates_while_resolve_enforces_them() {
-        let prev = neomind_core::decision::snapshot_global_policy();
+        struct RestoreGuard(neomind_core::decision::PolicyRegistrySnapshot);
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                neomind_core::decision::restore_global_policy(&self.0);
+            }
+        }
+        let _restore = RestoreGuard(neomind_core::decision::snapshot_global_policy());
         neomind_core::decision::apply_global_policy_patch(
             &neomind_core::decision::PolicyRegistryPatch {
                 global_enabled: Some(false),
@@ -1855,7 +1862,6 @@ mod tests {
             false,
             false,
         );
-        neomind_core::decision::restore_global_policy(&prev);
         assert!(enforced.is_none());
         assert!(peeked.is_some());
     }
