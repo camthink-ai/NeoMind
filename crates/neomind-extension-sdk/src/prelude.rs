@@ -24,10 +24,10 @@ pub use crate::host::{
 
 // IPC types (stable ABI)
 pub use crate::ipc_types::{
-    CExtensionMetadata, CommandDefinition, CommandDescriptor, ExtensionCommand,
-    ExtensionDescriptor, ExtensionError, ExtensionMetadata, ExtensionMetricValue,
-    ExtensionRuntimeState, ExtensionStats, MetricDataType, MetricDescriptor, MetricValue,
-    ParamMetricValue, ParameterDefinition, ParameterGroup, PushOutputMessage, Result,
+    CExtensionMetadata, CommandDefinition, CommandDescriptor, CommandEffect, CommandExecutionKind,
+    CommandReplaySafety, ExtensionCommand, ExtensionDescriptor, ExtensionError, ExtensionMetadata,
+    ExtensionMetricValue, ExtensionRuntimeState, ExtensionStats, MetricDataType, MetricDescriptor,
+    MetricValue, ParamMetricValue, ParameterDefinition, ParameterGroup, PushOutputMessage, Result,
     ValidationRule, ABI_VERSION,
 };
 

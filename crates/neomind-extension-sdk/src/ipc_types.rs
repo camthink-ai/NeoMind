@@ -667,12 +667,15 @@ impl ExtensionDescriptor {
 
     /// Check if extension has configuration parameters.
     pub fn has_config(&self) -> bool {
-        false
+        self.metadata
+            .config_parameters
+            .as_ref()
+            .is_some_and(|p| !p.is_empty())
     }
 
     /// Get configuration parameters (if any).
     pub fn config_parameters(&self) -> Option<&[ParameterDefinition]> {
-        None
+        self.metadata.config_parameters.as_deref()
     }
 }
 

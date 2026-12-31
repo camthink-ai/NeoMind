@@ -159,7 +159,7 @@ impl From<DecisionImage> for DecisionImageInput {
 }
 
 /// Request payload for `llm_decision` (stateless `/v1/systemone` call).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DecisionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_id: Option<String>,
@@ -180,6 +180,10 @@ pub struct DecisionRequest {
     /// Optional packed question set size (`>= 1`) for supported `llama.cpp` models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_size: Option<u32>,
+    /// Optional traffic priority lane: `"interactive"` (default, P1) or `"background"` (P2).
+    /// Escalation to P0/safety is never permitted for extensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
 }
@@ -683,10 +687,12 @@ mod tests {
             score_readout: None,
             abstain_below: None,
             set_size: None,
+            priority: None,
             timeout_secs: Some(30),
         };
         let raw = serde_json::to_string(&req).unwrap();
         assert!(!raw.contains("\"multiple\""));
+        assert!(!raw.contains("\"priority\""));
         let z_pos = raw.find("\"z_helmet\"").unwrap();
         let a_pos = raw.find("\"a_severity\"").unwrap();
         assert!(z_pos < a_pos, "IndexMap question order lost: {raw}");
@@ -750,6 +756,7 @@ mod tests {
             score_readout: Some("median".into()),
             abstain_below: Some(0.3),
             set_size: Some(2),
+            priority: None,
             timeout_secs: None,
         };
         let v = serde_json::to_value(&req).unwrap();
@@ -861,5 +868,36 @@ mod tests {
         let v_json = serde_json::to_value(&req_json).unwrap();
         assert_eq!(v_json["json_mode"], true);
         assert_eq!(v_json["json_schema"], schema);
+    }
+
+    #[test]
+    fn test_decision_request_priority_serialization() {
+        let default_req = DecisionRequest::default();
+        let v_default = serde_json::to_value(&default_req).unwrap();
+        assert_eq!(v_default["state"], Value::Null);
+        assert_eq!(v_default["questions"], json!({}));
+        for omitted in [
+            "backend_id",
+            "model",
+            "images",
+            "temperature",
+            "score_readout",
+            "abstain_below",
+            "set_size",
+            "priority",
+            "timeout_secs",
+        ] {
+            assert!(
+                v_default.get(omitted).is_none(),
+                "expected '{omitted}' to be omitted from default DecisionRequest"
+            );
+        }
+
+        let req = DecisionRequest {
+            priority: Some("background".into()),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(v["priority"], "background");
     }
 }

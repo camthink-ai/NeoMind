@@ -3225,6 +3225,7 @@ impl LlmCompleteCapabilityProvider {
             .and_then(|v| v.as_u64())
             .map(|s| s.clamp(1, 60))
             .unwrap_or(60);
+        let meta = parse_decision_priority_meta(params.get("priority"))?;
 
         let dec_req = neomind_core::decision::DecisionRequest {
             model,
@@ -3236,7 +3237,7 @@ impl LlmCompleteCapabilityProvider {
             abstain_below,
             set_size,
             timeout_ms: Some(timeout_secs * 1000),
-            meta: neomind_core::decision::DecisionRequestMeta::default(),
+            meta,
         };
         neomind_core::decision::validate_decision_request(&dec_req)
             .map_err(CapabilityError::InvalidParameters)?;
@@ -3303,6 +3304,33 @@ impl LlmCompleteCapabilityProvider {
             |id| manager.get_health_status(id),
             params,
         ))
+    }
+}
+
+fn parse_decision_priority_meta(
+    raw: Option<&Value>,
+) -> Result<neomind_core::decision::DecisionRequestMeta, CapabilityError> {
+    match raw {
+        None | Some(Value::Null) => Ok(neomind_core::decision::DecisionRequestMeta::p1(
+            "extension_decision",
+        )),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim().to_ascii_lowercase();
+            match trimmed.as_str() {
+                "" | "interactive" | "p1" => Ok(neomind_core::decision::DecisionRequestMeta::p1(
+                    "extension_decision",
+                )),
+                "background" | "p2" => Ok(neomind_core::decision::DecisionRequestMeta::p2(
+                    "extension_decision_bg",
+                )),
+                _ => Err(CapabilityError::InvalidParameters(
+                    "priority must be 'interactive' or 'background'".to_string(),
+                )),
+            }
+        }
+        Some(_) => Err(CapabilityError::InvalidParameters(
+            "priority must be 'interactive' or 'background'".to_string(),
+        )),
     }
 }
 
@@ -5528,5 +5556,34 @@ mod tests {
 
         assert!(parse_complete_json_options(&json!({ "json_schema": [1, 2] })).is_err());
         assert!(parse_complete_json_options(&json!({ "json_schema": "{bad json" })).is_err());
+    }
+
+    #[test]
+    fn parse_decision_priority_meta_enforces_interactive_and_background_lanes() {
+        let def = parse_decision_priority_meta(None).unwrap();
+        assert_eq!(def.priority, neomind_core::decision::DecisionPriority::P1Interactive);
+        assert_eq!(def.pillar, "extension_decision");
+
+        let nul = parse_decision_priority_meta(Some(&Value::Null)).unwrap();
+        assert_eq!(nul.priority, neomind_core::decision::DecisionPriority::P1Interactive);
+
+        let inter = parse_decision_priority_meta(Some(&json!("Interactive"))).unwrap();
+        assert_eq!(inter.priority, neomind_core::decision::DecisionPriority::P1Interactive);
+
+        let p1 = parse_decision_priority_meta(Some(&json!("p1"))).unwrap();
+        assert_eq!(p1.priority, neomind_core::decision::DecisionPriority::P1Interactive);
+
+        let bg = parse_decision_priority_meta(Some(&json!("background"))).unwrap();
+        assert_eq!(bg.priority, neomind_core::decision::DecisionPriority::P2Background);
+        assert_eq!(bg.pillar, "extension_decision_bg");
+
+        let p2 = parse_decision_priority_meta(Some(&json!("P2"))).unwrap();
+        assert_eq!(p2.priority, neomind_core::decision::DecisionPriority::P2Background);
+
+        for bad in [json!("p0"), json!("safety"), json!("p0_safety"), json!("urgent"), json!(1)] {
+            let err = parse_decision_priority_meta(Some(&bad))
+                .expect_err("must reject P0/safety escalation and invalid values");
+            assert!(matches!(err, CapabilityError::InvalidParameters(_)));
+        }
     }
 }

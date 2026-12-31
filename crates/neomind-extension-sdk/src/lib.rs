@@ -770,4 +770,42 @@ mod tests {
         let parsed: ParameterDefinition = serde_json::from_value(legacy).unwrap();
         assert!(!parsed.secret);
     }
+
+    #[test]
+    fn test_extension_descriptor_config_delegation() {
+        let none_desc = ExtensionDescriptor::new(ExtensionMetadata::new("e1", "E1", "1.0.0"));
+        assert!(!none_desc.has_config());
+        assert!(none_desc.config_parameters().is_none());
+
+        let empty_desc = ExtensionDescriptor::new(
+            ExtensionMetadata::new("e2", "E2", "1.0.0").with_config_parameters(vec![]),
+        );
+        assert!(!empty_desc.has_config());
+        assert_eq!(empty_desc.config_parameters().map(<[_]>::len), Some(0));
+
+        let param = ParamBuilder::new("endpoint", MetricDataType::String).build();
+        let populated_desc = ExtensionDescriptor::new(
+            ExtensionMetadata::new("e3", "E3", "1.0.0").with_config_parameters(vec![param]),
+        );
+        assert!(populated_desc.has_config());
+        let params = populated_desc.config_parameters().unwrap();
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].name, "endpoint");
+    }
+
+    #[test]
+    fn test_prelude_exports_command_capability_enums() {
+        use crate::prelude::{CommandEffect, CommandExecutionKind, CommandReplaySafety};
+
+        let cmd = CommandBuilder::new("delete_item")
+            .capability(
+                CommandEffect::Mutating,
+                CommandReplaySafety::Unsafe,
+                CommandExecutionKind::Immediate,
+            )
+            .build();
+        assert_eq!(cmd.effect, Some(CommandEffect::Mutating));
+        assert_eq!(cmd.replay_safety, Some(CommandReplaySafety::Unsafe));
+        assert_eq!(cmd.execution, Some(CommandExecutionKind::Immediate));
+    }
 }
