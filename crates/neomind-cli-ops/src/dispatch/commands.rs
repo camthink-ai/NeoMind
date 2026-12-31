@@ -2072,8 +2072,10 @@ pub enum AgentCommand {
         /// data sources. Required for structured mode; optional ride-along for
         /// free/focused (published in a post-run step).
         /// Supports typed fields (`"type":"boolean"`, `"type":"enum","values":["low","medium","high"]`,
-        /// `"type":"number"`, `"type":"text"`, or canonical `"field_type":{...}`). Pure
-        /// boolean/enum schemas automatically accelerate via System One when installed.
+        /// `"type":"score","values":["0 - ok","1 - warn","2 - crit"]`,
+        /// `"type":"bounded_int","values":[0,15]`, `"type":"number"`, `"type":"text"`, or canonical
+        /// `"field_type":{...}`). Pure L0 (`boolean`/`enum`/`score`/`bounded_int`) schemas
+        /// automatically accelerate via System One when installed.
         /// To write an output field back onto a device as a virtual AI metric
         /// (`source: "ai"`), add `"write_targets"` on that field:
         /// Example: --output-schema '[{"name":"risk_level","type":"enum","values":["low","medium","high"],"description":"Thermal risk","write_targets":[{"target":{"kind":"device","device_id":"sensor-001"},"metric":"ai_risk_level"}]},{"name":"is_alert","type":"boolean","description":"True on breach"}]'

@@ -354,7 +354,150 @@ fn strip_json_fence(s: &str) -> &str {
     trimmed
 }
 
-/// Keep only fields named in the output contract (plus optional confidence).
+fn score_bounds(levels: &[String]) -> (i64, i64) {
+    let zero_based = levels
+        .first()
+        .is_some_and(|s| s.trim_start().starts_with('0'));
+    let base: i64 = if zero_based { 0 } else { 1 };
+    let top = base + levels.len().saturating_sub(1) as i64;
+    (base, top)
+}
+
+const SCORE_PREFIX_SEPARATORS: [char; 7] = [' ', '-', ':', '=', '.', '—', '–'];
+
+fn format_score_rubric_entry(level_num: i64, raw_label: &str) -> String {
+    let clean = raw_label.trim();
+    let prefix = level_num.to_string();
+    if let Some(rest) = clean.strip_prefix(&prefix)
+        && rest.starts_with(SCORE_PREFIX_SEPARATORS)
+    {
+        return clean.to_string();
+    }
+    format!("{level_num}={clean}")
+}
+
+fn strip_leading_score_prefix(level_num: i64, raw_label: &str) -> &str {
+    let clean = raw_label.trim();
+    let prefix = level_num.to_string();
+    if let Some(rest) = clean.strip_prefix(&prefix) {
+        let trimmed = rest.trim_start_matches(SCORE_PREFIX_SEPARATORS);
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    clean
+}
+
+fn coerce_field_value(raw: &Value, field_type: &crate::model::OutputFieldType) -> Option<Value> {
+    use crate::model::OutputFieldType;
+    match field_type {
+        OutputFieldType::Boolean => match raw {
+            Value::Bool(b) => Some(Value::Bool(*b)),
+            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "1" => Some(Value::Bool(true)),
+                "false" | "no" | "0" => Some(Value::Bool(false)),
+                _ => None,
+            },
+            Value::Number(n) => {
+                if n.as_i64() == Some(1) {
+                    Some(Value::Bool(true))
+                } else if n.as_i64() == Some(0) {
+                    Some(Value::Bool(false))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        OutputFieldType::Number => match raw {
+            Value::Number(n) => n.as_f64().filter(|f| f.is_finite()).map(|_| raw.clone()),
+            Value::String(s) => s
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number),
+            _ => None,
+        },
+        OutputFieldType::Text => match raw {
+            Value::String(s) => Some(Value::String(s.clone())),
+            Value::Number(n) => Some(Value::String(n.to_string())),
+            Value::Bool(b) => Some(Value::String(b.to_string())),
+            _ => None,
+        },
+        OutputFieldType::Enum(vals) => {
+            let s = raw.as_str()?.trim();
+            if vals.is_empty() {
+                return Some(Value::String(s.to_string()));
+            }
+            vals.iter()
+                .find(|v| v.as_str() == s || v.trim().eq_ignore_ascii_case(s))
+                .map(|canonical| Value::String(canonical.clone()))
+        }
+        OutputFieldType::Score(levels) => {
+            if levels.len() < 2 {
+                return coerce_field_value(raw, &OutputFieldType::Number);
+            }
+            let (base, top) = score_bounds(levels);
+            let clamp_num = |n: f64| -> Option<Value> {
+                if !n.is_finite() {
+                    return None;
+                }
+                let clamped = n.clamp(base as f64, top as f64);
+                if (clamped - clamped.round()).abs() < 1e-6 {
+                    Some(Value::Number(serde_json::Number::from(
+                        clamped.round() as i64
+                    )))
+                } else {
+                    serde_json::Number::from_f64((clamped * 100.0).round() / 100.0)
+                        .map(Value::Number)
+                }
+            };
+            match raw {
+                Value::Number(n) => n.as_f64().and_then(clamp_num),
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if let Ok(parsed) = trimmed.parse::<f64>() {
+                        return clamp_num(parsed);
+                    }
+                    // Match against exact rubric label or stripped prefix label (e.g. "high" → 3).
+                    for (idx, lbl) in levels.iter().enumerate() {
+                        let level_num = base + idx as i64;
+                        let raw_lbl = lbl.trim();
+                        let stripped = strip_leading_score_prefix(level_num, raw_lbl);
+                        if raw_lbl.eq_ignore_ascii_case(trimmed)
+                            || stripped.eq_ignore_ascii_case(trimmed)
+                        {
+                            return Some(Value::Number(serde_json::Number::from(level_num)));
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        OutputFieldType::BoundedInt([lo, hi]) => {
+            let clamp_int = |n: f64| -> Option<Value> {
+                if !n.is_finite() {
+                    return None;
+                }
+                let clamped = n.round().clamp(*lo as f64, *hi as f64) as i64;
+                Some(Value::Number(serde_json::Number::from(clamped)))
+            };
+            match raw {
+                Value::Number(n) => n.as_f64().and_then(clamp_int),
+                Value::String(s) => s.trim().parse::<f64>().ok().and_then(clamp_int),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Keep only fields named in the output contract (plus optional confidence),
+/// validating and coercing typed fields (`Boolean`, `Enum`, `Score`,
+/// `BoundedInt`, `Number`, `Text`) so main-LLM fallbacks match the exact wire
+/// types expected by downstream numeric rules and alert evaluators.
 pub fn project_output_fields(raw: &Value, fields: &[OutputField]) -> Value {
     let Some(obj) = raw.as_object() else {
         return Value::Object(Map::new());
@@ -366,13 +509,99 @@ pub fn project_output_fields(raw: &Value, fields: &[OutputField]) -> Value {
                 .find(|(k, _)| k.eq_ignore_ascii_case(&f.name))
                 .map(|(_, v)| v)
         }) {
-            out.insert(f.name.clone(), v.clone());
+            let coerced = match &f.field_type {
+                Some(ft) => coerce_field_value(v, ft),
+                None => Some(v.clone()),
+            };
+            if let Some(val) = coerced {
+                out.insert(f.name.clone(), val);
+            }
         }
     }
     if let Some(c) = obj.get("confidence") {
         out.insert("confidence".into(), c.clone());
     }
     Value::Object(out)
+}
+
+/// Build a JSON Schema enforcing the agent's declared output contract (and
+/// optional `"alert"` boolean) for grammar/schema-constrained main-LLM turns.
+pub fn build_output_json_schema(fields: &[OutputField], alert_enabled: bool) -> Option<Value> {
+    if fields.is_empty() {
+        return None;
+    }
+    let has_alert_field = fields.iter().any(|f| {
+        matches!(
+            f.name.trim().to_ascii_lowercase().as_str(),
+            "alert" | "is_alert"
+        )
+    });
+    let mut properties = Map::new();
+    let mut required = Vec::with_capacity(fields.len() + 1);
+    for f in fields {
+        let mut prop = Map::new();
+        if let Some(ft) = &f.field_type {
+            match ft {
+                crate::model::OutputFieldType::Boolean => {
+                    prop.insert("type".into(), Value::String("boolean".into()));
+                }
+                crate::model::OutputFieldType::Number => {
+                    prop.insert("type".into(), Value::String("number".into()));
+                }
+                crate::model::OutputFieldType::Text => {
+                    prop.insert("type".into(), Value::String("string".into()));
+                }
+                crate::model::OutputFieldType::Enum(vals) => {
+                    prop.insert("type".into(), Value::String("string".into()));
+                    if !vals.is_empty() {
+                        prop.insert(
+                            "enum".into(),
+                            Value::Array(vals.iter().cloned().map(Value::String).collect()),
+                        );
+                    }
+                }
+                crate::model::OutputFieldType::Score(levels) => {
+                    prop.insert("type".into(), Value::String("number".into()));
+                    if levels.len() >= 2 {
+                        let (base, top) = score_bounds(levels);
+                        prop.insert("minimum".into(), Value::Number(base.into()));
+                        prop.insert("maximum".into(), Value::Number(top.into()));
+                    }
+                }
+                crate::model::OutputFieldType::BoundedInt([lo, hi]) => {
+                    prop.insert("type".into(), Value::String("integer".into()));
+                    prop.insert("minimum".into(), Value::Number((*lo).into()));
+                    prop.insert("maximum".into(), Value::Number((*hi).into()));
+                }
+            }
+        }
+        if let Some(desc) = &f.description {
+            let trimmed = desc.trim();
+            if !trimmed.is_empty() {
+                prop.insert("description".into(), Value::String(trimmed.to_string()));
+            }
+        }
+        properties.insert(f.name.clone(), Value::Object(prop));
+        required.push(Value::String(f.name.clone()));
+    }
+    if alert_enabled && !has_alert_field {
+        let mut alert_prop = Map::new();
+        alert_prop.insert("type".into(), Value::String("boolean".into()));
+        properties.insert("alert".into(), Value::Object(alert_prop));
+        required.push(Value::String("alert".into()));
+    }
+    let mut conf_prop = Map::new();
+    conf_prop.insert("type".into(), Value::String("number".into()));
+    conf_prop.insert("minimum".into(), Value::Number(0.into()));
+    conf_prop.insert("maximum".into(), Value::Number(1.into()));
+    properties.insert("confidence".into(), Value::Object(conf_prop));
+
+    Some(serde_json::json!({
+        "type": "object",
+        "properties": Value::Object(properties),
+        "required": Value::Array(required),
+        "additionalProperties": false,
+    }))
 }
 
 /// System-prompt appendix when the agent declares output fields.
@@ -415,18 +644,14 @@ pub fn structured_system_addon_with_alert(fields: &[OutputField], alert_enabled:
                 }
                 crate::model::OutputFieldType::Enum(_) => lines.push_str(" (string)"),
                 crate::model::OutputFieldType::Score(levels) if levels.len() >= 2 => {
-                    let zero_based = levels
-                        .first()
-                        .is_some_and(|s| s.trim_start().starts_with('0'));
-                    let base = if zero_based { 0 } else { 1 };
-                    let top = base + levels.len() - 1;
+                    let (base, top) = score_bounds(levels);
                     let rubric = levels
                         .iter()
                         .enumerate()
-                        .map(|(i, lbl)| format!("{}={}", base + i, lbl.trim()))
+                        .map(|(i, lbl)| format_score_rubric_entry(base + i as i64, lbl))
                         .collect::<Vec<_>>()
                         .join("; ");
-                    lines.push_str(&format!(" (score {base}..{top}: {rubric})"));
+                    lines.push_str(&format!(" (JSON number in {base}..{top}: {rubric})"));
                 }
                 crate::model::OutputFieldType::Score(_) => lines.push_str(" (number)"),
                 crate::model::OutputFieldType::BoundedInt([lo, hi]) => {
@@ -578,5 +803,107 @@ mod tests {
 
         let only_verdict = "Verdict: criteria met";
         assert!(!clean_model_response(only_verdict, None).is_empty());
+    }
+
+    #[test]
+    fn project_output_fields_coerces_and_clamps_typed_fields_for_llm_fallback() {
+        use crate::model::OutputFieldType;
+        let fields = vec![
+            OutputField {
+                name: "risk".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::Score(vec![
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                ])),
+                write_targets: vec![],
+            },
+            OutputField {
+                name: "grade".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::Score(vec![
+                    "0 - safe".into(),
+                    "1 - warn".into(),
+                    "2 - crit".into(),
+                ])),
+                write_targets: vec![],
+            },
+            OutputField {
+                name: "count".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::BoundedInt([0, 15])),
+                write_targets: vec![],
+            },
+            OutputField {
+                name: "level".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::Enum(vec![
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                ])),
+                write_targets: vec![],
+            },
+            OutputField {
+                name: "alert".into(),
+                depends_on: vec![],
+                description: None,
+                field_type: Some(OutputFieldType::Boolean),
+                write_targets: vec![],
+            },
+        ];
+
+        // String rubric label -> numeric score; numeric string -> clamped int;
+        // uppercase enum -> canonical; string bool -> bool.
+        let raw = serde_json::json!({
+            "risk": "high",
+            "grade": "warn",
+            "count": 250.4,
+            "level": "MEDIUM",
+            "alert": "true",
+        });
+        let projected = project_output_fields(&raw, &fields);
+        assert_eq!(projected["risk"], serde_json::json!(3));
+        assert_eq!(projected["grade"], serde_json::json!(1));
+        assert_eq!(projected["count"], serde_json::json!(15));
+        assert_eq!(projected["level"], serde_json::json!("medium"));
+        assert_eq!(projected["alert"], serde_json::json!(true));
+
+        // Unknown enum value and invalid score string are dropped rather than
+        // published as bogus RuleValue::Text.
+        let bad = serde_json::json!({
+            "risk": "nonsense",
+            "level": "severe",
+            "count": -5,
+        });
+        let projected_bad = project_output_fields(&bad, &fields);
+        assert!(projected_bad.get("risk").is_none());
+        assert!(projected_bad.get("level").is_none());
+        assert_eq!(projected_bad["count"], serde_json::json!(0));
+
+        // Prompt addon uses JSON number wording and avoids doubling numeric prefixes.
+        let addon = structured_system_addon_with_alert(&fields, true);
+        assert!(addon.contains("(JSON number in 1..3: 1=low; 2=medium; 3=high)"));
+        assert!(addon.contains("(JSON number in 0..2: 0 - safe; 1 - warn; 2 - crit)"));
+
+        // JSON Schema encodes numeric/integer bounds & enum constraints.
+        let schema = build_output_json_schema(&fields, true).unwrap();
+        assert_eq!(schema["properties"]["risk"]["type"], "number");
+        assert_eq!(schema["properties"]["risk"]["minimum"], 1);
+        assert_eq!(schema["properties"]["risk"]["maximum"], 3);
+        assert_eq!(schema["properties"]["grade"]["minimum"], 0);
+        assert_eq!(schema["properties"]["grade"]["maximum"], 2);
+        assert_eq!(schema["properties"]["count"]["type"], "integer");
+        assert_eq!(schema["properties"]["count"]["minimum"], 0);
+        assert_eq!(schema["properties"]["count"]["maximum"], 15);
+        assert_eq!(
+            schema["properties"]["level"]["enum"],
+            serde_json::json!(["low", "medium", "high"])
+        );
     }
 }

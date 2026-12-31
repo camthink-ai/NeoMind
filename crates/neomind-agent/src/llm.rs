@@ -2486,10 +2486,10 @@ impl LlmInterface {
         *self.task_state_prompt.write().await = section;
     }
 
-    /// True when any configured backend can accept images (active multimodal
-    /// backend, multimodal VLM companion such as `builtin-vlm-*`, or an active
-    /// non-detached vision-capable System One decision runtime).
-    async fn any_vlm_available(&self) -> bool {
+    /// True when the active chat backend or any non-decision VLM companion
+    /// (such as `builtin-vlm-*` or a cloud multimodal backend) can perform
+    /// open-ended multimodal vision analysis.
+    async fn has_chat_vlm_backend(&self) -> bool {
         if self.supports_multimodal().await {
             return true;
         }
@@ -2501,17 +2501,35 @@ impl LlmInterface {
             })
         };
         if let Some(manager) = &self.instance_manager {
-            if has_chat_vlm(manager) {
-                return true;
-            }
-        } else if let Some(manager) = crate::llm_backends::try_get_instance_manager()
-            && has_chat_vlm(&manager)
+            return has_chat_vlm(manager);
+        }
+        crate::llm_backends::try_get_instance_manager()
+            .is_some_and(|manager| has_chat_vlm(&manager))
+    }
+
+    /// True when an active, enforcing, d1-capable, non-circuit-open System One
+    /// vision decision companion is available for `locate` / `questions`.
+    fn has_active_sysone_vision(&self) -> bool {
+        if !crate::toolkit::vision::VisionFastpathConfig::from_env()
+            .mode
+            .is_enforcing()
         {
-            return true;
+            return false;
         }
         self.resolve_decision_runtime()
             .or_else(crate::llm_backends::backends::systemone::resolve_shared_decision_runtime)
-            .is_some_and(|rt| rt.capabilities().supports_vision)
+            .is_some_and(|rt| {
+                rt.capabilities().supports_vision
+                    && neomind_core::decision::is_d1_capable_runtime(rt.as_ref())
+                    && !rt.is_circuit_open()
+            })
+    }
+
+    /// True when any configured backend can accept images (active multimodal
+    /// backend, multimodal VLM companion such as `builtin-vlm-*`, or an active
+    /// enforcing d1-capable vision System One decision runtime).
+    async fn any_vlm_available(&self) -> bool {
+        self.has_chat_vlm_backend().await || self.has_active_sysone_vision()
     }
 
     /// Resolve an active `/v1/systemone` decision runtime from the bound or
@@ -2635,9 +2653,14 @@ impl LlmInterface {
     async fn build_base_system_prompt(&self) -> String {
         use crate::prompts::PromptBuilder;
 
-        let supports_vision = self.any_vlm_available().await;
+        let has_chat_vlm = self.has_chat_vlm_backend().await;
+        let sysone_vision_only = !has_chat_vlm && self.has_active_sysone_vision();
+        let supports_vision = has_chat_vlm || sysone_vision_only;
         let native_vision = self.supports_multimodal().await;
-        let cache_key = format!("base_prompt_v:{}:nv:{}", supports_vision, native_vision);
+        let cache_key = format!(
+            "base_prompt_v:{}:nv:{}:s1:{}",
+            supports_vision, native_vision, sysone_vision_only
+        );
 
         // Check cache first — key includes vision flags to invalidate on VLM/model change
         {
@@ -2654,6 +2677,7 @@ impl LlmInterface {
             .with_thinking(true)
             .with_vision(supports_vision)
             .with_native_vision(native_vision)
+            .with_sysone_vision_only(sysone_vision_only)
             .build_system_prompt();
 
         let prompt = base_prompt;

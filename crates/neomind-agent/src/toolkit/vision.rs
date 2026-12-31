@@ -408,6 +408,11 @@ impl VisionTool {
         }
 
         if candidate_ids.is_empty() {
+            if self.resolve_decision_runtime_for_vision(None).is_some() {
+                return Err(ToolError::ConfigurationError(
+                    "Only a System One visual decision companion is active (no general VLM backend configured). Use vision(locate=...) or vision(questions=...) for structured visual checks, or install a VLM companion / multimodal LLM for free-form image description, OCR, and multi-image comparison.".into(),
+                ));
+            }
             return Err(ToolError::ConfigurationError(
                 "No vision model configured. Install the built-in vision companion (Model Wizard -> Vision Companion / builtin-llm models with role vlm), or register any multimodal backend (cloud or Ollama) and it will be picked up automatically.".into(),
             ));
@@ -883,7 +888,14 @@ impl VisionTool {
 
         let rt = self
             .llm_manager
-            .resolve_decision_runtime(preferred_id.as_deref())?;
+            .resolve_decision_runtime(preferred_id.as_deref())
+            .or_else(|| {
+                if preferred_id.is_none() {
+                    crate::llm_backends::backends::systemone::resolve_shared_decision_runtime()
+                } else {
+                    None
+                }
+            })?;
         if !rt.capabilities().supports_vision || !is_d1_capable_runtime(rt.as_ref()) {
             return None;
         }
@@ -1078,6 +1090,11 @@ impl VisionTool {
         sysone_safe: bool,
         model: Option<&str>,
     ) -> Option<Value> {
+        let cfg = VisionFastpathConfig::from_env();
+        if !cfg.mode.is_enforcing() {
+            return None;
+        }
+        let runtime = self.resolve_decision_runtime_for_vision(model)?;
         if !sysone_safe {
             neomind_core::decision::record_decision_skip(
                 "vision_fastpath",
@@ -1085,11 +1102,6 @@ impl VisionTool {
             );
             return None;
         }
-        let cfg = VisionFastpathConfig::from_env();
-        if !cfg.mode.is_enforcing() {
-            return None;
-        }
-        let runtime = self.resolve_decision_runtime_for_vision(model)?;
         let req = DecisionRequest {
             model: None,
             state: serde_json::Value::String(String::new()),
@@ -1205,10 +1217,11 @@ impl VisionTool {
     ) -> Result<Value> {
         let vlm_prompt = build_vlm_structured_qa_prompt(prompt, questions);
         let single_input = [(data, mime.clone(), label)];
-        let (analysis, _used_model) = self
+        let (analysis, used_model) = self
             .analyze_images_with_rule(&single_input, &vlm_prompt, model, false)
             .await?;
-        let parsed_answers = extract_vlm_structured_answers(&analysis);
+        let parsed_answers = extract_vlm_structured_answers(&analysis)
+            .map(|ans| normalize_vlm_structured_answers(ans, questions, dims, &used_model));
 
         let mut payload = serde_json::json!({
             "analysis": analysis,
@@ -2330,6 +2343,122 @@ fn extract_vlm_structured_answers(text: &str) -> Option<Value> {
         }
     }
     None
+}
+
+/// Convert raw `0-1000` (or explicit `{x,y,width,height}`) `Box` / `Boxes`
+/// entries inside VLM structured `questions` answers into the exact pixel
+/// `{label, x, y, width, height}` schema returned by System One so callers
+/// (such as `image_edit`) get identical output regardless of backend.
+fn normalize_vlm_structured_answers(
+    mut answers: Value,
+    questions: &IndexMap<String, DecisionQuestion>,
+    dims: Option<(u32, u32)>,
+    used_model: &str,
+) -> Value {
+    let Some(obj) = answers.as_object_mut() else {
+        return answers;
+    };
+    let is_qwen = used_model.to_ascii_lowercase().contains("qwen");
+    for (qkey, qspec) in questions {
+        let is_single_box = matches!(qspec, DecisionQuestion::Box { .. });
+        let is_multi_box = matches!(qspec, DecisionQuestion::Boxes { .. });
+        if !is_single_box && !is_multi_box {
+            continue;
+        }
+        let Some(raw) = obj.get(qkey).cloned() else {
+            continue;
+        };
+        let Some((img_w, img_h)) = dims else {
+            continue;
+        };
+        let mut pixel_boxes: Vec<Value> = Vec::new();
+        let convert_quad = |vals: &[f64], x_first: bool| -> Option<Value> {
+            if vals.len() != 4 {
+                return None;
+            }
+            let (ymin, xmin, ymax, xmax) = if x_first {
+                (vals[1], vals[0], vals[3], vals[2])
+            } else {
+                (vals[0], vals[1], vals[2], vals[3])
+            };
+            norm1000_to_pixel_box(qkey, ymin, xmin, ymax, xmax, img_w, img_h)
+        };
+        let parse_item = |item: &Value| -> Option<Value> {
+            if let Some(arr) = item.as_array() {
+                let nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
+                if nums.len() == 4 {
+                    return convert_quad(&nums, is_qwen);
+                }
+            }
+            if let Some(m) = item.as_object() {
+                if let (Some(x), Some(y), Some(w), Some(h)) = (
+                    m.get("x").and_then(|v| v.as_f64()),
+                    m.get("y").and_then(|v| v.as_f64()),
+                    m.get("width").and_then(|v| v.as_f64()),
+                    m.get("height").and_then(|v| v.as_f64()),
+                ) {
+                    return clamp_pixel_box(qkey, x, y, w, h, img_w, img_h);
+                }
+                if let Some(arr) = m.get("bbox_2d").and_then(|v| v.as_array()) {
+                    let nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
+                    if nums.len() == 4 {
+                        return convert_quad(&nums, true);
+                    }
+                }
+                if let Some(arr) = m
+                    .get("box_1000")
+                    .or_else(|| m.get("box_2d"))
+                    .or_else(|| m.get("bbox"))
+                    .and_then(|v| v.as_array())
+                {
+                    let nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
+                    if nums.len() == 4 {
+                        return convert_quad(&nums, is_qwen);
+                    }
+                }
+            }
+            None
+        };
+
+        if let Some(arr) = raw.as_array() {
+            let flat_nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
+            if flat_nums.len() == 4 && flat_nums.len() == arr.len() {
+                if let Some(b) = convert_quad(&flat_nums, is_qwen) {
+                    pixel_boxes.push(b);
+                }
+            } else {
+                for item in arr {
+                    if let Some(b) = parse_item(item) {
+                        pixel_boxes.push(b);
+                    }
+                }
+            }
+        } else if let Some(b) = parse_item(&raw) {
+            pixel_boxes.push(b);
+        }
+
+        if is_single_box {
+            pixel_boxes.truncate(1);
+            obj.insert(
+                qkey.clone(),
+                serde_json::json!({
+                    "type": "box",
+                    "found": !pixel_boxes.is_empty(),
+                    "boxes": pixel_boxes,
+                }),
+            );
+        } else {
+            obj.insert(
+                qkey.clone(),
+                serde_json::json!({
+                    "type": "boxes",
+                    "count": pixel_boxes.len(),
+                    "boxes": pixel_boxes,
+                }),
+            );
+        }
+    }
+    answers
 }
 
 // ---------------------------------------------------------------------------

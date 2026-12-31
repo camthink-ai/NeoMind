@@ -232,8 +232,17 @@ pub fn alert_from_structured_result(value: &serde_json::Value) -> Option<bool> {
         "has_alert",
         "has_anomaly",
     ] {
-        if let Some(b) = get_ci(key).and_then(|v| v.as_bool()) {
-            return Some(b);
+        if let Some(v) = get_ci(key) {
+            if let Some(b) = v.as_bool() {
+                return Some(b);
+            }
+            if let Some(s) = v.as_str() {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "1" => return Some(true),
+                    "false" | "no" | "0" => return Some(false),
+                    _ => {}
+                }
+            }
         }
     }
     for key in ["status", "verdict", "level", "severity"] {

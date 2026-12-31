@@ -28,6 +28,10 @@ const NATIVE_VISION_BEGIN: &str = "<!-- BEGIN_NATIVE_VISION -->";
 const NATIVE_VISION_END: &str = "<!-- END_NATIVE_VISION -->";
 const COMPANION_VISION_BEGIN: &str = "<!-- BEGIN_COMPANION_VISION -->";
 const COMPANION_VISION_END: &str = "<!-- END_COMPANION_VISION -->";
+const SYSONE_VISION_ONLY_BEGIN: &str = "<!-- BEGIN_SYSONE_VISION_ONLY -->";
+const SYSONE_VISION_ONLY_END: &str = "<!-- END_SYSONE_VISION_ONLY -->";
+const FULL_VLM_BEGIN: &str = "<!-- BEGIN_FULL_VLM -->";
+const FULL_VLM_END: &str = "<!-- END_FULL_VLM -->";
 const THINKING_BEGIN: &str = "<!-- BEGIN_THINKING -->";
 const THINKING_END: &str = "<!-- END_THINKING -->";
 
@@ -40,6 +44,8 @@ pub struct PromptBuilder {
     supports_vision: bool,
     /// Whether the active primary model itself accepts inline image pixels
     native_vision: bool,
+    /// Whether only a System One visual decision companion (no full VLM) is available
+    sysone_vision_only: bool,
 }
 
 impl PromptBuilder {
@@ -50,6 +56,7 @@ impl PromptBuilder {
             include_thinking: true,
             supports_vision: false,
             native_vision: false,
+            sysone_vision_only: false,
         }
     }
 
@@ -73,6 +80,13 @@ impl PromptBuilder {
         self
     }
 
+    /// Indicate that vision is provided exclusively by a System One decision
+    /// companion (`locate` / structured `questions` only, no open-ended VLM).
+    pub fn with_sysone_vision_only(mut self, sysone_vision_only: bool) -> Self {
+        self.sysone_vision_only = sysone_vision_only;
+        self
+    }
+
     /// Build the enhanced system prompt.
     pub fn build_system_prompt(&self) -> String {
         let template = SYSTEM_PROMPT_TEMPLATE;
@@ -80,13 +94,34 @@ impl PromptBuilder {
         if self.supports_vision {
             // Keep content, strip only the sentinel markers.
             prompt = strip_sentinels(&prompt, VISION_BEGIN, VISION_END);
-            if self.native_vision {
+            if self.sysone_vision_only && !self.native_vision {
+                prompt = strip_line_block(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
+                prompt = strip_line_block(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
+                prompt = strip_line_block(&prompt, FULL_VLM_BEGIN, FULL_VLM_END);
+                prompt = strip_inline_sentinels(
+                    &prompt,
+                    SYSONE_VISION_ONLY_BEGIN,
+                    SYSONE_VISION_ONLY_END,
+                );
+            } else if self.native_vision {
                 prompt = strip_inline_sentinels(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
                 prompt = strip_line_block(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
+                prompt = strip_line_block(
+                    &prompt,
+                    SYSONE_VISION_ONLY_BEGIN,
+                    SYSONE_VISION_ONLY_END,
+                );
+                prompt = strip_inline_sentinels(&prompt, FULL_VLM_BEGIN, FULL_VLM_END);
             } else {
                 prompt = strip_line_block(&prompt, NATIVE_VISION_BEGIN, NATIVE_VISION_END);
                 prompt =
                     strip_inline_sentinels(&prompt, COMPANION_VISION_BEGIN, COMPANION_VISION_END);
+                prompt = strip_line_block(
+                    &prompt,
+                    SYSONE_VISION_ONLY_BEGIN,
+                    SYSONE_VISION_ONLY_END,
+                );
+                prompt = strip_inline_sentinels(&prompt, FULL_VLM_BEGIN, FULL_VLM_END);
             }
         } else {
             prompt = strip_block(&prompt, VISION_BEGIN, VISION_END);
@@ -247,6 +282,16 @@ mod tests {
         assert!(native.contains("WITHOUT calling `vision(prompt=...)`"));
         assert!(native.contains("not inline in this turn.\nFor device/camera images"));
         assert!(!native.contains("<!-- BEGIN_"));
+
+        let sysone_only = PromptBuilder::new()
+            .with_vision(true)
+            .with_sysone_vision_only(true)
+            .build_system_prompt();
+        assert!(sysone_only.contains("System One visual decision companion is active"));
+        assert!(sysone_only.contains("Do NOT call open `vision(prompt=...)`"));
+        assert!(!sysone_only.contains("Use open `prompt` for free description/OCR"));
+        assert!(!sysone_only.contains("You have native vision"));
+        assert!(!sysone_only.contains("<!-- BEGIN_"));
     }
 
     #[test]

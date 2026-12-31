@@ -1563,6 +1563,10 @@ async fn evaluate_readiness_and_warnings(
         );
     }
 
+    if let Some(vision_warning) = evaluate_vision_backend_warning(state, spec).await {
+        warnings.push(vision_warning);
+    }
+
     if !spec.notify.channels.is_empty() {
         let registry = state.core.message_manager.channels().await;
         let guard = registry.read().await;
@@ -1909,9 +1913,12 @@ fn is_vision_field_name(name: &str) -> bool {
         || lower.ends_with("_snapshot")
 }
 
-async fn draft_requires_vision(state: &ServerState, draft: &AgentSpecDraft) -> bool {
+async fn requirements_require_vision(
+    state: &ServerState,
+    requirements: &[neomind_ai_agent::model::InputRequirement],
+) -> bool {
     use neomind_ai_agent::model::{InputModality, InputSourceRef};
-    for req in &draft.input.requirements {
+    for req in requirements {
         if matches!(req.result_type, InputModality::Image) {
             return true;
         }
@@ -1961,21 +1968,31 @@ async fn draft_requires_vision(state: &ServerState, draft: &AgentSpecDraft) -> b
     false
 }
 
-/// When an agent binds a camera/image source, no explicit `llm_backend_id` was
-/// supplied, and the active default backend is text-only, auto-select an
-/// Check vision backend readiness when creating a camera/image agent without
-/// an explicit `llm_backend_id`.
-///
-/// Never mutates `draft.llm_backend_id` (especially never hard-pinning a
-/// `builtin-vlm-*` companion with `supports_tools = false`), because runtime
-/// execution (`HostLlmPort::try_complete` and `SinglePassRunner`) already routes
-/// `llm_backend_id = None` dynamically through System One L0 vision fast-path
-/// or two-stage VLM companion pre-analysis -> tool-capable primary LLM.
-async fn maybe_autoselect_vlm_backend(
-    state: &ServerState,
-    draft: &mut AgentSpecDraft,
-) -> Option<String> {
-    if draft.llm_backend_id.is_some() || !draft_requires_vision(state, draft).await {
+/// True when an agent spec's shape can execute on System One's L0 vision
+/// fast-path (`ToolPolicy::Disabled`, no controlled actions, 1..=8 L0 fields).
+fn spec_eligible_for_sysone_vision_fastpath(spec: &AgentSpec) -> bool {
+    use neomind_ai_agent::model::{OutputFieldType, ToolPolicy};
+    if !matches!(spec.tool_policy, ToolPolicy::Disabled) || !spec.controlled_actions.is_empty() {
+        return false;
+    }
+    if spec.output.fields.is_empty() || spec.output.fields.len() > 8 {
+        return false;
+    }
+    spec.output.fields.iter().all(|f| match &f.field_type {
+        Some(OutputFieldType::Boolean) => true,
+        Some(OutputFieldType::Enum(vals)) => vals.len() >= 2 && vals.len() <= 12,
+        Some(OutputFieldType::Score(levels)) => levels.len() >= 2 && levels.len() <= 10,
+        Some(OutputFieldType::BoundedInt([lo, hi])) => *hi > *lo && (*hi - *lo) <= 127,
+        _ => false,
+    })
+}
+
+/// Check vision backend readiness for any created or updated camera/image agent
+/// without an explicit `llm_backend_id`.
+async fn evaluate_vision_backend_warning(state: &ServerState, spec: &AgentSpec) -> Option<String> {
+    if spec.llm_backend_id.is_some()
+        || !requirements_require_vision(state, &spec.input.requirements).await
+    {
         return None;
     }
     let manager = get_instance_manager().ok()?;
@@ -1988,15 +2005,23 @@ async fn maybe_autoselect_vlm_backend(
         .list_instances()
         .iter()
         .any(crate::agent_ports::is_usable_vlm_instance);
+    if has_vlm {
+        return None;
+    }
     let has_vision_decision =
         neomind_agent::llm_backends::backends::systemone::resolve_shared_decision_runtime()
-            .is_some_and(|rt| rt.capabilities().supports_vision);
-    if !has_vlm && !has_vision_decision {
+            .is_some_and(|rt| {
+                rt.capabilities().supports_vision
+                    && neomind_core::decision::is_d1_capable_runtime(rt.as_ref())
+            });
+    if has_vision_decision && spec_eligible_for_sysone_vision_fastpath(spec) {
         return Some(
-            "Agent binds camera/image input, but the active LLM backend does not support multimodal vision and no VLM backend is configured.".to_string(),
+            "Agent uses System One visual fast-path without a general VLM backend: dry-runs, /api/images/ URLs, and low-certainty fallbacks still require a multimodal LLM or VLM companion.".to_string(),
         );
     }
-    None
+    Some(
+        "Agent binds camera/image input, but the active LLM backend does not support multimodal vision and no VLM backend is configured.".to_string(),
+    )
 }
 
 /// Derive concrete `device`/`extension`/`ai` `InputRequirement`s from an event
@@ -2213,12 +2238,8 @@ pub async fn create_agent(
     reject_decision_only_llm_backend(draft.llm_backend_id.as_deref())?;
     let rt = state.require_clean_slate().await?;
     populate_missing_event_inputs(&mut draft);
-    let autoselect_note = maybe_autoselect_vlm_backend(&state, &mut draft).await;
     let (agent, effective_plan) = rt.create(draft).map_err(map_agent_error)?;
-    let (channel_readiness, mut warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
-    if let Some(note) = autoselect_note {
-        warnings.push(note);
-    }
+    let (channel_readiness, warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
     ok(AgentSpecResponse {
         agent,
         effective_plan,

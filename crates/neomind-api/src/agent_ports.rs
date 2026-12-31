@@ -560,6 +560,7 @@ impl HostLlmPort {
             }
             if request.expect_json && round_tools.is_none() {
                 round_params.json_mode = Some(true);
+                round_params.json_schema = request.json_schema.clone();
             }
 
             let input = LlmInput {
@@ -687,6 +688,7 @@ impl HostLlmPort {
                     retry_params.cache_prompt = Some(false);
                     if request.expect_json {
                         retry_params.json_mode = Some(true);
+                        retry_params.json_schema = request.json_schema.clone();
                     }
                     let retry_input = LlmInput {
                         messages: vec![Message::system(system_text.clone()), compact_user],
@@ -752,6 +754,7 @@ impl HostLlmPort {
                     synth_params.cache_prompt = Some(false);
                     if request.expect_json {
                         synth_params.json_mode = Some(true);
+                        synth_params.json_schema = request.json_schema.clone();
                     }
                     let synth_input = LlmInput {
                         messages: synth_messages,
@@ -824,6 +827,7 @@ impl HostLlmPort {
                     let mut json_params = params.clone();
                     json_params.cache_prompt = Some(false);
                     json_params.json_mode = Some(true);
+                    json_params.json_schema = request.json_schema.clone();
                     let json_input = LlmInput {
                         messages: messages.clone(),
                         params: json_params,

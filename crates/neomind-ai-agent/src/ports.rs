@@ -65,6 +65,11 @@ pub struct LlmRequest {
     /// When true, request grammar-constrained JSON object output on tool-less synthesis turns.
     #[serde(default)]
     pub expect_json: bool,
+    /// Optional JSON Schema enforcing the exact output field types (e.g.
+    /// `boolean`, `enum`, `Score` numeric range, `BoundedInt` integer range)
+    /// whenever the main LLM synthesizes structured output without System One.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_schema: Option<serde_json::Value>,
     /// When true, this is a dry-run/test execution; side-effect tools must be rejected.
     #[serde(default)]
     pub dry_run: bool,

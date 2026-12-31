@@ -430,11 +430,17 @@ fn map_output(agent: &AiAgent) -> OutputContract {
             schema
                 .iter()
                 .map(|f| {
-                    serde_json::json!({
+                    let mut obj = serde_json::json!({
                         "name": f.name,
                         "depends_on": [],
                         "description": f.description,
-                    })
+                    });
+                    if let Some(map) = obj.as_object_mut()
+                        && let Ok(ft_val) = serde_json::to_value(&f.field_type)
+                    {
+                        map.insert("field_type".into(), ft_val);
+                    }
+                    obj
                 })
                 .collect()
         })

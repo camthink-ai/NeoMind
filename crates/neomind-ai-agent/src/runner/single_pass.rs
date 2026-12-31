@@ -9,7 +9,7 @@ use super::alert::{
     alert_from_model_text, alert_from_structured_result, evidence_shows_overload_for_spec,
 };
 use super::structured::{
-    clean_model_response, extract_json_for_fields, project_output_fields,
+    build_output_json_schema, clean_model_response, extract_json_for_fields, project_output_fields,
     structured_system_addon_with_alert,
 };
 use super::{AgentRunner, RunContext, RunOutcome, build_evidence_prompt_with_media};
@@ -237,6 +237,11 @@ impl AgentRunner for SinglePassRunner {
             &spec.output.fields,
             alert_enabled,
         ));
+        let json_schema = if expect_json {
+            build_output_json_schema(&spec.output.fields, alert_enabled)
+        } else {
+            None
+        };
         let resp = self
             .llm
             .complete(
@@ -249,6 +254,7 @@ impl AgentRunner for SinglePassRunner {
                     allowed_tools,
                     allowed_commands,
                     expect_json,
+                    json_schema,
                     dry_run: effective_dry_run,
                     managed_notify_enabled,
                     history_turns: prior_turns.to_vec(),
